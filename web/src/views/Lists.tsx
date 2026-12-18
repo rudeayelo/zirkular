@@ -50,6 +50,16 @@ export function Projects() {
       />
       <div className="content">
         <div className="page">
+          {/* All projects is a card of its own at the top: a view over the projects, not one of them. */}
+          <div className="m-list">
+            <Link className="m-row proj" to={path.all}>
+              <span className="proj-icon"><Icon name="kanban" /></span>
+              <span>
+                <span className="m-name">All projects</span>
+                <div className="m-role">{projects.length} projects</div>
+              </span>
+            </Link>
+          </div>
           {/* The personal project is its own card at the top, set apart from the shared ones. */}
           {[projects.filter((p) => p.owner_id === me), projects.filter((p) => p.owner_id !== me)]
             .filter((group) => group.length)

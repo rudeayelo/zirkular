@@ -4,6 +4,7 @@ import { useSession } from './session'
 import { Invite } from './screens/Invite'
 import { Login } from './screens/Login'
 import { Shell } from './shell/Shell'
+import { AllProjects } from './views/AllProjects'
 import { Inbox } from './views/Inbox'
 import { Issue } from './views/Issue'
 import { MyIssues, Projects } from './views/Lists'
@@ -26,6 +27,7 @@ export function App() {
             <Route index element={<Navigate to="/inbox" replace />} />
             <Route path="inbox/:id?" element={<Inbox />} />
             <Route path="my" element={<MyIssues />} />
+            <Route path="all" element={<AllProjects />} />
             <Route path="projects" element={<Projects />} />
             <Route path="project/:id" element={<Project />} />
             <Route path="project/:id/epic/:epicId" element={<Project />} />
