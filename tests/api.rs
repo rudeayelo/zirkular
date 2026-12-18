@@ -245,7 +245,12 @@ async fn llms_txt_is_public_plain_text_that_a_fresh_agent_can_fetch() {
         .to_str()
         .unwrap()
         .starts_with("text/plain"));
-    assert!(text_of(res).await.starts_with("# Zirkular"));
+    let text = text_of(res).await;
+    assert!(text.starts_with("# Zirkular"));
+    // Each feature is taught once: personal projects, pull request links, issue links.
+    for section in ["## Personal projects", "## Pull requests", "## Links"] {
+        assert_eq!(text.matches(section).count(), 1, "{section}");
+    }
 }
 
 #[tokio::test]

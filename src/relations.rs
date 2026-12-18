@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::error::Result;
 use crate::model::{Issue, IssueLink, LinkKind, Status};
-use crate::store::Store;
+use crate::store::{Hidden, Store};
 
 /// Whether a blocker still holds: Done and Canceled both finish it.
 pub fn is_open(status: Status) -> bool {
@@ -63,8 +63,9 @@ fn others(
 
 /// `parent`, `sub_issues`, `blocks`, `blocked_by`, `blocked`, `related`,
 /// `duplicate_of` and `mentioned_in` of an issue, as the top-level fields of
-/// its page.
-pub fn view(store: &dyn Store, issue: &Issue) -> Result<Value> {
+/// its page. An issue in a personal project the reader cannot see is not
+/// named as a mention (links never leave their project, so none can lead there).
+pub fn view(store: &dyn Store, issue: &Issue, hidden: &Hidden) -> Result<Value> {
     let key = issue.key.as_str();
     let links = store.issue_links(key)?;
     let parent = others(store, &links, key, LinkKind::Parent, true)?.pop();
@@ -75,7 +76,7 @@ pub fn view(store: &dyn Store, issue: &Issue) -> Result<Value> {
     duplicate_of.extend(others(store, &links, key, LinkKind::DuplicateOf, false)?);
     let mut mentioned_in = vec![];
     for m in store.issue_mentions(key)? {
-        if let Some(from) = store.issue(&m.from)? {
+        if let Some(from) = store.issue(&m.from)?.filter(|i| !hidden.issue(&i.key)) {
             mentioned_in.push(Mentioned {
                 key: from.key,
                 title: from.title,

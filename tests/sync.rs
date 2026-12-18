@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use tower::ServiceExt;
 use zirkular::apply::apply;
 use zirkular::auth;
-use zirkular::model::{Actor, Command};
+use zirkular::model::{Actor, Command, IssuePatch, LinkRef, Relation};
 use zirkular::server::{router_with, AppState};
 use zirkular::store::{SqliteStore, Store};
 
@@ -203,18 +203,38 @@ async fn a_stream_carries_nothing_of_a_personal_project_of_someone_else_and_goes
         .into_iter()
         .find(|p| p.owner_id.as_deref() == Some(&ana))
         .unwrap();
+    let create = |title: &str| {
+        let events = apply(
+            &*server.store,
+            &Actor::Member(ana.clone()),
+            Command::CreateIssue(zirkular::model::IssueDraft {
+                project_id: project.id.clone(),
+                title: title.into(),
+                description: None,
+                status: None,
+                assignee_id: None,
+                epic_id: None,
+                labels: vec![],
+            }),
+        )
+        .unwrap();
+        events[0].issue_key.clone().unwrap()
+    };
+    let first = create("Secret plan");
+    let second = create("Second step");
+    // A link and a mention inside the personal project are as hidden as the issues.
+    let patch = IssuePatch {
+        description: Some(format!("After {first}")),
+        add_links: vec![LinkRef {
+            relation: Relation::Blocks,
+            key: second.clone(),
+        }],
+        ..IssuePatch::default()
+    };
     apply(
         &*server.store,
         &Actor::Member(ana),
-        Command::CreateIssue(zirkular::model::IssueDraft {
-            project_id: project.id,
-            title: "Secret plan".into(),
-            description: None,
-            status: None,
-            assignee_id: None,
-            epic_id: None,
-            labels: vec![],
-        }),
+        Command::UpdateIssue { key: first, patch },
     )
     .unwrap();
 

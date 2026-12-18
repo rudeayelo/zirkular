@@ -16,8 +16,8 @@ use super::{decide_command, Decision, Who};
 use crate::error::{Error, Result};
 use crate::events::{self, Delta, IssueReleased, IssueUpdated, MemberJoined, ProjectAgent};
 use crate::model::{
-    Code, CodeKind, Command, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry, Member, NewEvent,
-    Project, ReleaseReason, Request, Status, SYSTEM_ACTOR,
+    Code, CodeKind, Command, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry, Member,
+    NewEvent, Project, ReleaseReason, Request, Status, SYSTEM_ACTOR,
 };
 use crate::store::{Hidden, IssueFilter, Tx};
 

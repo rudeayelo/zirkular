@@ -413,3 +413,283 @@ async fn a_request_in_a_personal_project_reaches_only_the_owner() {
         "{body}"
     );
 }
+
+/// Ana's personal issue and a shared issue, both naming each other in their text.
+struct Mixed {
+    w: World,
+    shared: String,
+    /// A second shared issue, for a link inside the shared project.
+    other: String,
+}
+
+async fn mixed() -> Mixed {
+    let w = world().await;
+    let (status, body) = w
+        .ana
+        .post("/api/projects", json!({"key": "SHR", "name": "Shared"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project = body["project"]["id"].as_str().unwrap().to_string();
+    let shared = w.ana.issue(&project, "Open to all", "todo").await;
+    let other = w.ana.issue(&project, "Also open", "todo").await;
+    Mixed { w, shared, other }
+}
+
+fn links(relation: &str, key: &str) -> Value {
+    json!({"add_links": [{"relation": relation, "key": key}]})
+}
+
+#[tokio::test]
+async fn links_stay_inside_one_project_so_a_personal_issue_is_never_joined_to_a_shared_one() {
+    let m = mixed().await;
+    let w = &m.w;
+    for relation in [
+        "blocks",
+        "blocked_by",
+        "relates",
+        "duplicate_of",
+        "parent",
+        "sub_issue",
+    ] {
+        // Even its owner cannot link across, in either direction.
+        for (from, to) in [(&w.key, &m.shared), (&m.shared, &w.key)] {
+            let (status, body) = w
+                .ana
+                .patch(&format!("/api/issues/{from}"), links(relation, to))
+                .await;
+            assert_eq!(
+                (status, error_code(&body)),
+                (StatusCode::BAD_REQUEST, "invalid"),
+                "{relation} {from} -> {to}: {body}"
+            );
+        }
+    }
+    // Nothing was written: no link on either page.
+    for key in [&w.key, &m.shared] {
+        let (_, page) = w.ana.get(&format!("/api/issues/{key}")).await;
+        for field in [
+            "parent",
+            "sub_issues",
+            "blocks",
+            "blocked_by",
+            "related",
+            "duplicate_of",
+        ] {
+            assert!(
+                page[field].is_null() || page[field] == json!([]),
+                "{key} {field}: {page}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn someone_outside_cannot_link_to_a_personal_issue_and_learns_nothing_from_trying() {
+    let m = mixed().await;
+    let w = &m.w;
+    let missing = "ANA-99";
+    for relation in [
+        "blocks",
+        "blocked_by",
+        "relates",
+        "duplicate_of",
+        "parent",
+        "sub_issue",
+    ] {
+        let path = format!("/api/issues/{}", m.shared);
+        let (hidden_status, hidden) = w.cy.patch(&path, links(relation, &w.key)).await;
+        let (missing_status, gone) = w.cy.patch(&path, links(relation, missing)).await;
+        assert_eq!(
+            (hidden_status, error_code(&hidden)),
+            (missing_status, error_code(&gone)),
+            "{relation}: {hidden} against {gone}"
+        );
+        assert_eq!(hidden_status, StatusCode::NOT_FOUND, "{relation}: {hidden}");
+        // The other way: the personal issue is not there to be edited either.
+        let (status, body) =
+            w.cy.patch(
+                &format!("/api/issues/{}", w.key),
+                links(relation, &m.shared),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::NOT_FOUND, "not_found"),
+            "{body}"
+        );
+    }
+    // `parent` as a list filter does not confirm a hidden issue exists either.
+    let (status, body) = w.cy.get(&format!("/api/issues?parent={}", w.key)).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "not_found"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn links_inside_a_personal_project_work_for_its_owner_and_its_invited_agents_only() {
+    let w = world().await;
+    let second = w.ana.issue(&w.project, "Second", "todo").await;
+    w.ana
+        .patch(
+            &format!("/api/projects/{}", w.project),
+            json!({"invite": [w.bot.id]}),
+        )
+        .await;
+    let (status, body) = w
+        .bot
+        .patch(&format!("/api/issues/{}", w.key), links("blocks", &second))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["blocks"][0]["key"], second.as_str(), "{body}");
+    // Outside, neither the page nor the snapshot has the link.
+    let (_, snapshot) = w.cy.get("/api/snapshot").await;
+    assert_eq!(snapshot["links"], json!([]), "{snapshot}");
+    // Removed from the project, the agent can no longer touch it.
+    w.ana
+        .patch(
+            &format!("/api/projects/{}", w.project),
+            json!({"remove": [w.bot.id]}),
+        )
+        .await;
+    let (status, body) = w
+        .bot
+        .patch(
+            &format!("/api/issues/{}", w.key),
+            json!({"remove_links": [{"relation": "blocks", "key": second}]}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "not_found"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn the_mention_index_never_shows_a_personal_issue_to_someone_outside_it() {
+    let m = mixed().await;
+    let w = &m.w;
+    // The personal issue names the shared one in its description and in a comment.
+    let (status, body) = w
+        .ana
+        .patch(
+            &format!("/api/issues/{}", w.key),
+            json!({"description": format!("Waiting for {}", m.shared)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = w
+        .ana
+        .post(
+            &format!("/api/issues/{}/comments", w.key),
+            json!({"body": format!("also {}", m.shared)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // A shared issue names the personal one.
+    let (status, body) = w
+        .ana
+        .patch(
+            &format!("/api/issues/{}", m.other),
+            json!({"description": format!("Needs {}", w.key)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The owner sees both ways round.
+    let (_, page) = w.ana.get(&format!("/api/issues/{}", m.shared)).await;
+    let from: Vec<&str> = page["mentioned_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["key"].as_str())
+        .collect();
+    assert_eq!(from, [w.key.as_str(), w.key.as_str()], "{page}");
+    let (_, page) = w.ana.get(&format!("/api/issues/{}", w.key)).await;
+    assert_eq!(page["mentioned_in"][0]["key"], m.other.as_str(), "{page}");
+
+    // An outsider sees the shared issue, without any trace of the personal one.
+    for reader in [&w.cy, &w.ana.human("Dan")] {
+        let (_, page) = reader.get(&format!("/api/issues/{}", m.shared)).await;
+        assert_eq!(page["issue"]["title"], "Open to all");
+        assert!(
+            page["mentioned_in"].as_array().is_none_or(|a| a.is_empty()),
+            "{page}"
+        );
+        assert!(!page.to_string().contains("Secret plan"), "{page}");
+        // What an update answers is the same page, with the same filter.
+        let (status, body) = reader
+            .patch(
+                &format!("/api/issues/{}", m.shared),
+                json!({"title": "Open to all"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["mentioned_in"].as_array().is_none_or(|a| a.is_empty()),
+            "{body}"
+        );
+        let (_, snapshot) = reader.get("/api/snapshot").await;
+        let mentions = snapshot["mentions"].as_array().unwrap();
+        assert!(
+            mentions.iter().all(|x| !x.to_string().contains(&w.key)),
+            "the snapshot of an outsider has {mentions:?}"
+        );
+        assert!(!snapshot.to_string().contains("Secret plan"));
+    }
+    // An agent invited into the personal project sees the mentions, then loses them.
+    let path = format!("/api/projects/{}", w.project);
+    w.ana.patch(&path, json!({"invite": [w.bot.id]})).await;
+    let (_, page) = w.bot.get(&format!("/api/issues/{}", m.shared)).await;
+    assert_eq!(page["mentioned_in"].as_array().unwrap().len(), 2, "{page}");
+    let (_, snapshot) = w.bot.get("/api/snapshot").await;
+    assert_eq!(
+        snapshot["mentions"].as_array().unwrap().len(),
+        3,
+        "{snapshot}"
+    );
+    w.ana.patch(&path, json!({"remove": [w.bot.id]})).await;
+    let (_, page) = w.bot.get(&format!("/api/issues/{}", m.shared)).await;
+    assert!(
+        page["mentioned_in"].as_array().is_none_or(|a| a.is_empty()),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn an_update_answers_with_its_links_and_its_pull_requests() {
+    let m = mixed().await;
+    let (status, body) =
+        m.w.ana
+            .patch(
+                &format!("/api/issues/{}", m.shared),
+                json!({
+                    "add_links": [{"relation": "blocks", "key": m.other}],
+                    "pull_requests": {"add": ["https://github.com/o/r/pull/12/files"]},
+                }),
+            )
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["blocks"][0]["key"], m.other.as_str(), "{body}");
+    assert_eq!(
+        body["issue"]["pull_requests"],
+        json!(["https://github.com/o/r/pull/12"]),
+        "{body}"
+    );
+    // A later change that touches neither still answers with both.
+    let (_, body) =
+        m.w.ana
+            .patch(
+                &format!("/api/issues/{}", m.shared),
+                json!({"title": "Renamed"}),
+            )
+            .await;
+    assert_eq!(body["blocks"][0]["key"], m.other.as_str(), "{body}");
+    assert_eq!(
+        body["issue"]["pull_requests"].as_array().unwrap().len(),
+        1,
+        "{body}"
+    );
+}

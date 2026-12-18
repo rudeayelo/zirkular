@@ -525,7 +525,7 @@ async fn issue(
         let comments = store.comments(&key)?;
         let requests = store.issue_requests(&key)?;
         let history = coalesce::history(&*store, &key)?;
-        let relations = relations::view(&*store, &issue)?;
+        let relations = relations::view(&*store, &issue, &hidden)?;
         Ok((issue, comments, requests, history, relations))
     })
     .await?;
@@ -622,7 +622,8 @@ async fn update_issue(
     let store = state.store.clone();
     let (issue, relations) = blocking(move || {
         let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
-        let relations = relations::view(&*store, &issue)?;
+        let hidden = store.hidden_from(&me.id)?;
+        let relations = relations::view(&*store, &issue, &hidden)?;
         Ok((issue, relations))
     })
     .await?;
