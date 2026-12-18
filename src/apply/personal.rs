@@ -186,6 +186,7 @@ pub(super) fn invite_agent(
     }
     let payload = ProjectAgent {
         id: project.id,
+        key: Some(project.key.clone()),
         member: member.into(),
     };
     Ok(Decision {
@@ -241,14 +242,22 @@ pub(super) fn set_access(
             if project.agent_access == AgentAccess::All {
                 return Ok(Decision::default());
             }
+            let had = agents_with_access(tx, &project)?;
+            let open = Project {
+                agent_access: AgentAccess::All,
+                ..project.clone()
+            };
+            let gaining = agents_with_access(tx, &open)?;
+            let mut events = let_in(who, now, &project, &had, &gaining)?;
             let payload = ProjectAgentAccess {
                 id: project.id,
                 key: project.key,
                 access,
                 agents: vec![],
             };
+            events.push(who.event(now, events::PROJECT_AGENT_ACCESS, &payload)?);
             Ok(Decision {
-                events: vec![who.event(now, events::PROJECT_AGENT_ACCESS, &payload)?],
+                events,
                 ..Decision::default()
             })
         }
@@ -265,8 +274,9 @@ pub(super) fn set_access(
     }
 }
 
-/// Close the project to all agents but `agents`. Each agent that could use it
-/// and is not one of them leaves it, in the same command.
+/// Close the project to all agents but `agents`. Each agent that comes in is
+/// told so, and each that could use it and is not one of them leaves it, in
+/// the same command.
 fn restrict(
     tx: &mut dyn Tx,
     who: &Who,
@@ -281,13 +291,14 @@ fn restrict(
     if project.agent_access == AgentAccess::Selected && same(&project.agents, &agents) {
         return Ok(Decision::default());
     }
+    let mut events = let_in(who, now, project, &had, &agents)?;
     let payload = ProjectAgentAccess {
         id: project.id.clone(),
         key: project.key.clone(),
         access: AgentAccess::Selected,
         agents: agents.clone(),
     };
-    let mut events = vec![who.event(now, events::PROJECT_AGENT_ACCESS, &payload)?];
+    events.push(who.event(now, events::PROJECT_AGENT_ACCESS, &payload)?);
     for agent in had.iter().filter(|a| !agents.contains(a)) {
         events.extend(leave(tx, who, now, project, agent)?);
     }
@@ -295,6 +306,30 @@ fn restrict(
         events,
         ..Decision::default()
     })
+}
+
+/// Each agent of `after` that is not in `had` is let in by its own event,
+/// written while the project still lists its agents, so that it learns of the
+/// project as an invited agent does.
+fn let_in(
+    who: &Who,
+    now: i64,
+    project: &Project,
+    had: &[MemberId],
+    after: &[MemberId],
+) -> Result<Vec<NewEvent>> {
+    after
+        .iter()
+        .filter(|a| !had.contains(a))
+        .map(|member| {
+            let payload = ProjectAgent {
+                id: project.id.clone(),
+                key: Some(project.key.clone()),
+                member: member.clone(),
+            };
+            who.event(now, events::PROJECT_AGENT_INVITED, &payload)
+        })
+        .collect()
 }
 
 /// The agents that can use the project now, besides its owner: every active
@@ -323,6 +358,7 @@ fn leave(
 ) -> Result<Vec<NewEvent>> {
     let payload = ProjectAgent {
         id: project.id.clone(),
+        key: Some(project.key.clone()),
         member: member.into(),
     };
     let mut events = vec![who.event(now, events::PROJECT_AGENT_REMOVED, &payload)?];

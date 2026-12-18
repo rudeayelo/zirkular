@@ -793,3 +793,98 @@ fn a_removed_agent_is_told_so_and_then_sees_nothing_more_of_the_project() {
         .collect();
     assert_eq!(in_project, [events::PROJECT_AGENT_REMOVED]);
 }
+
+#[test]
+fn closing_a_project_after_the_fact_hides_its_past_from_the_agents_left_out_and_tells_them() {
+    let team = Team::new();
+    let project = tst(&team);
+    let scout = Actor::Member(team.scout.clone());
+    team.run(&team.human(), assign(&team.issue, &team.scout), T0)
+        .unwrap();
+    team.run(
+        &Actor::Member(team.bo.clone()),
+        Command::CreateComment {
+            issue_key: team.issue.clone(),
+            body: format!("Rollout notes @{{{}}}", team.scout),
+        },
+        T0,
+    )
+    .unwrap();
+    let (before, cursor) = team
+        .store
+        .events_after_for(&team.scout, 0, usize::MAX)
+        .unwrap();
+    assert!(before
+        .iter()
+        .any(|e| e.issue_key.as_deref() == Some(&team.issue)));
+
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        T0,
+    )
+    .unwrap();
+    let late = join_agent(&team, "Late");
+
+    // Every trace of the project, its id or one of its issues.
+    let traces = |viewer: &str| -> Vec<String> {
+        let (events, _) = team.store.events_after_for(viewer, 0, usize::MAX).unwrap();
+        let feed = team.store.feed(viewer, 0, usize::MAX).unwrap().events;
+        let mut found: Vec<String> = events
+            .iter()
+            .chain(&feed)
+            .filter(|e| {
+                e.issue_key.as_deref() == Some(&team.issue)
+                    || e.payload["id"] == project.id.as_str()
+                    || e.payload["project_id"] == project.id.as_str()
+            })
+            .map(|e| e.kind.clone())
+            .collect();
+        found.extend(leaks(&team, viewer, "Rollout"));
+        found.extend(leaks(&team, viewer, "First"));
+        found
+    };
+    // Scout is told it was taken out, in the stream and in the feed, and
+    // nothing else of the project reaches it.
+    assert_eq!(
+        traces(&team.scout),
+        [events::PROJECT_AGENT_REMOVED, events::PROJECT_AGENT_REMOVED]
+    );
+    // An agent that joined after reads nothing of it from the start.
+    assert_eq!(traces(&late), Vec::<String>::new());
+    // Humans and the allowed agent keep everything.
+    for viewer in [&team.ana, &team.bo, &team.bot] {
+        assert!(!leaks(&team, viewer, "Rollout").is_empty());
+    }
+    let (ana_sees, _) = team
+        .store
+        .events_after_for(&team.ana, 0, usize::MAX)
+        .unwrap();
+    assert!(ana_sees
+        .iter()
+        .any(|e| e.kind == events::PROJECT_AGENT_ACCESS));
+
+    // Opened again: Scout learns it from where its stream stood, and from its feed.
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::All, &[]),
+        T0,
+    )
+    .unwrap();
+    let (after, _) = team
+        .store
+        .events_after_for(&team.scout, cursor, usize::MAX)
+        .unwrap();
+    let told = |e: &&crate::model::Event| {
+        e.kind == events::PROJECT_AGENT_INVITED && e.payload["member"] == team.scout.as_str()
+    };
+    assert!(after.iter().any(|e| told(&e)));
+    let feed = team.store.feed(&team.scout, 0, usize::MAX).unwrap().events;
+    assert_eq!(feed.iter().filter(told).count(), 1);
+    team.run(&scout, comment(&team.issue), T0).unwrap();
+    // The one that joined while it was closed is let in too, and told so.
+    let late_feed = team.store.feed(&late, 0, usize::MAX).unwrap().events;
+    assert!(late_feed
+        .iter()
+        .any(|e| e.kind == events::PROJECT_AGENT_INVITED && e.payload["member"] == late.as_str()));
+}
