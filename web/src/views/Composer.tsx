@@ -23,13 +23,13 @@ function StaticBox() {
   )
 }
 
-/** A chat-style box at the end of the activity: your avatar, one line, an up arrow. */
+/** A chat-style box at the end of the activity: your avatar inside it, one line, an up arrow. */
 export function Composer({ issueKey }: { issueKey: string }) {
   const me = useReplica((s) => s.view.members[useSession.getState().member!.id])
   return (
     <div className="composer">
-      <Av member={me} size="s28" />
       <div className="composer-box">
+        <Av member={me} size="s28" />
         <Suspense fallback={<StaticBox />}>
           <LazyCommentBox issueKey={issueKey} />
         </Suspense>

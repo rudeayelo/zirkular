@@ -68,7 +68,8 @@ function answerSummary(r: AgentRequest, a: Answer): string {
   }
 }
 
-export function AnswerText({ r }: { r: AgentRequest }) {
+/** `time` closes the first line, so a note or an answer under it never leaves the time alone on a line. */
+export function AnswerText({ r, time }: { r: AgentRequest; time?: ReactNode }) {
   const a = r.answer
   const options = r.options
   if (!a) return null
@@ -76,6 +77,7 @@ export function AnswerText({ r }: { r: AgentRequest }) {
     return (
       <>
         <Mention id={a.by} /> recorded <Mention id={r.to} tight />’s answer: {answerSummary(r, a)}
+        {time}
         {a.where && <q className="sub">{a.where}</q>}
       </>
     )
@@ -83,15 +85,15 @@ export function AnswerText({ r }: { r: AgentRequest }) {
   const note = a.note ? <q>{a.note}</q> : null
   switch (a.kind) {
     case 'approve':
-      return <>{who} approved{note}</>
+      return <>{who} approved{time}{note}</>
     case 'reject':
-      return <>{who} rejected{note}</>
+      return <>{who} rejected{time}{note}</>
     case 'choose':
-      return <>{who} chose “{options[a.index ?? 0]?.label}”{note}</>
+      return <>{who} chose “{options[a.index ?? 0]?.label}”{time}{note}</>
     case 'other':
       return (
         <>
-          {who} answered something else
+          {who} answered something else{time}
           <q>{a.text}</q>
           {a.note && <q className="sub">{a.note}</q>}
         </>
@@ -99,7 +101,7 @@ export function AnswerText({ r }: { r: AgentRequest }) {
     default:
       return (
         <>
-          {who} answered
+          {who} answered{time}
           {a.text ? <q>{a.text}</q> : note}
         </>
       )
@@ -314,7 +316,7 @@ export function ReqCard({ id, me }: { id: string; me: string }) {
     r.state === 'answered' && r.answer ? (
       <div className="req-ans">
         <div>
-          <AnswerText r={r} /> <span className="t" data-tip={abs(r.answer.at)}>· {rel(r.answer.at)}</span>
+          <AnswerText r={r} time={<span className="t" data-tip={abs(r.answer.at)}> · {rel(r.answer.at)}</span>} />
         </div>
       </div>
     ) : r.state === 'withdrawn' && r.withdrawal ? (
