@@ -91,14 +91,14 @@ Release it when you hand the issue back (Done and Canceled release it for you)."
     ),
     line(
         &["ask_human"],
-        "When you are blocked or need a decision, do not guess: `ask_human` sends a human a request, then carry on with other work. \
-Types: `question` (free text), `choice` (2 to 9 `options`, for example `[{\"label\": \"SQLite\", \"recommended\": true}, {\"label\": \"Postgres\"}]`; the human may also write their own) and `approval` (approve or reject). \
+        "When you are blocked or need a decision, do not guess: `ask_human` sends a human one decision, then carry on with other work. \
+A request is `blocks`: context first (`text`, `image`, `compare`, `demo`), then up to 4 to answer (`choice`, `multi`, `number`, `range`, `variants`, `free_text`, or `approval` or `draft` alone). \
 Only humans can be asked, and the request shows in their inbox.",
     ),
     line(
         &["ask_human"],
-        "The answer arrives in your feed as a `request.answered` event, and on the issue. `payload.request_type` says what you asked and `payload.kind` what the human did. \
-approval: `approve` or `reject` (+ optional `note`). choice: `choose` (`index` is 0-based into your `options`, `label` is that option's text) or `other` (`text` is their own words). question: `answer` (`text`).",
+        "The answer arrives in your feed as a `request.answered` event, and on the issue: `payload.values` has one typed value per answer block, by its `id`, for example `{\"db\": {\"type\": \"choice\", \"option\": \"1\", \"label\": \"SQLite\"}}`, \
+or `payload.words` has the human's own words instead. On an `approval` or `draft`, own words come as the value's `note`.",
     ),
     line(
         &["resolve_request"],

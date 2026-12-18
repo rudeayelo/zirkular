@@ -381,7 +381,8 @@ async fn a_request_in_a_personal_project_reaches_only_the_owner() {
     let dan = w.ana.human("Dan");
     let path = format!("/api/projects/{}", w.project);
     w.ana.patch(&path, json!({"invite": [w.bot.id]})).await;
-    let ask = |to: &str| json!({"to": to, "type": "question", "title": "Which one?"});
+    let ask =
+        |to: &str| json!({"to": to, "title": "Which one?", "blocks": [{"type": "free_text"}]});
     let requests = format!("/api/issues/{}/requests", w.key);
 
     // An agent in the project asks the owner; nobody else can be asked.
@@ -403,10 +404,7 @@ async fn a_request_in_a_personal_project_reaches_only_the_owner() {
     }
     // Answering is for humans, and one outside cannot tell the request exists.
     let (status, body) = dan
-        .post(
-            &format!("/api/requests/{id}/answer"),
-            json!({"kind": "other", "text": "x"}),
-        )
+        .post(&format!("/api/requests/{id}/answer"), json!({"words": "x"}))
         .await;
     assert_eq!(
         (status, error_code(&body)),

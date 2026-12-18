@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     Comment, Epic, EpicId, Issue, IssueLink, Kind, LinkKind, MemberId, Mention, Project, ProjectId,
-    ReleaseReason, Request, RequestKind, RequestOption, Status,
+    ReleaseReason, Request, Status,
 };
 
 pub const MEMBER_JOINED: &str = "member.joined";
@@ -313,23 +313,17 @@ pub struct RequestReopened {
 pub struct RequestCreated {
     pub id: String,
     pub to: MemberId,
-    #[serde(rename = "type")]
-    pub kind: RequestKind,
     pub title: String,
-    pub body: String,
-    pub options: Vec<RequestOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::model::App>,
+    pub blocks: Vec<crate::model::Block>,
 }
 
 /// The answer itself; who and when are the event's actor and time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAnswered {
     pub id: String,
-    /// What was asked, so the answer reads without the request. Absent in old events.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_type: Option<crate::model::RequestKind>,
-    /// The chosen option's text, for a `choose` answer. Absent in old events.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// Values carry their option labels, so the answer reads without the request.
     #[serde(flatten)]
     pub answer: crate::model::AnswerDraft,
 }
@@ -349,14 +343,9 @@ pub enum ResolveOutcome {
 pub struct RequestResolved {
     pub id: String,
     pub outcome: ResolveOutcome,
-    /// What was asked, so the event reads without the request.
-    pub request_type: crate::model::RequestKind,
     /// `answered_elsewhere`: the answer, in the shape of a normal one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<crate::model::AnswerDraft>,
-    /// The chosen option's text, for a `choose` answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
     /// `answered_elsewhere`: where the human answered, in the asker's words.
     #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
     pub where_: Option<String>,

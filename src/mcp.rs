@@ -26,7 +26,10 @@ use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use tower::ServiceExt;
+
+use crate::decision::{App, Block, BlockValue};
 
 mod catalog;
 mod instructions;
@@ -344,44 +347,34 @@ struct CommentArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct OptionArg {
-    /// The option's text; returned as `label` in the answer.
-    label: String,
-    /// Optional, default false: at most one option should be recommended.
-    #[serde(default)]
-    recommended: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct AskArgs {
     /// The issue key the request is about, for example `ZIR-12`.
     key: String,
     /// Member id of the human to ask. Agents cannot be asked.
     to: String,
-    /// `question`, `choice` or `approval`.
-    #[serde(rename = "type")]
-    kind: String,
-    /// One line that says what you need.
+    /// The decision, in one line.
     title: String,
-    /// Markdown context, so the human can decide without opening anything else.
-    #[serde(default)]
-    body: String,
-    /// For `choice` only: 2 to 9 options.
-    options: Option<Vec<OptionArg>>,
+    /// The external app the decision is about: its icon shows beside the request.
+    #[schemars(with = "Option<App>")]
+    app: Option<Value>,
+    /// Context first, then up to 4 things to answer; mark your recommendation. Examples:
+    /// `[{"type":"text","text":"Two layouts."},{"type":"variants","options":[{"label":"Dense","image":"att_1","recommended":true},{"label":"Airy","demo":"att_2"}]}]`,
+    /// `[{"type":"draft","label":"Publish","text":"v2.3 adds…"}]`,
+    /// `[{"type":"number","unit":"s","min":5,"max":60,"suggested":30}]`.
+    // Checked by the REST endpoint, so both teach the same way.
+    #[schemars(with = "Vec<Block>")]
+    blocks: Vec<Value>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AnswerArg {
-    /// `approve` or `reject` (approval), `choose` or `other` (choice), `answer` (question).
-    kind: String,
-    /// `choose`: 0-based index into the request's options.
-    index: Option<usize>,
-    /// `other` and `answer`: the human's own words.
-    text: Option<String>,
-    /// `approve` and `reject`: an optional note.
-    note: Option<String>,
+    /// By answer block id, typed like the block, e.g. `{"choice":{"type":"choice","option":"2"}}`.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<String, BlockValue>")]
+    values: serde_json::Map<String, Value>,
+    /// The human's own words, instead of values.
+    words: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -391,7 +384,7 @@ struct ResolveArgs {
     id: String,
     /// `answered_elsewhere` or `withdrawn`.
     outcome: String,
-    /// `answered_elsewhere` only: what the human answered, shaped like an answer to the request.
+    /// `answered_elsewhere` only: what the human answered, as an answer to the request.
     answer: Option<AnswerArg>,
     /// `answered_elsewhere`: where it was answered, for example "Unai answered in chat" (required). `withdrawn`: why it is not needed (optional).
     note: Option<String>,
@@ -774,7 +767,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Ask a human for input instead of guessing: a `question`, a `choice` (with `options`) or an `approval`. The answer arrives in your feed; carry on with other work meanwhile.",
+        description = "Ask a human for one decision instead of guessing: blocks to read, then blocks to answer. They may always answer in their own words. The answer arrives in your feed; carry on meanwhile.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -788,17 +781,9 @@ impl Zirkular {
         Parameters(args): Parameters<AskArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = format!("/api/issues/{}/requests", segment(&args.key));
-        let mut body = json!({
-            "to": args.to,
-            "type": args.kind,
-            "title": args.title,
-            "body": args.body,
-        });
-        if let Some(options) = args.options {
-            body["options"] = json!(options
-                .iter()
-                .map(|o| json!({"label": o.label, "recommended": o.recommended}))
-                .collect::<Vec<_>>());
+        let mut body = json!({"to": args.to, "title": args.title, "blocks": args.blocks});
+        if let Some(app) = args.app {
+            body["app"] = app;
         }
         self.rest(&ctx, Method::POST, path, Some(body)).await
     }
@@ -820,15 +805,9 @@ impl Zirkular {
         let path = format!("/api/requests/{}/resolve", segment(&args.id));
         let mut body = json!({"outcome": args.outcome});
         if let Some(answer) = args.answer {
-            body["answer"] = json!({"kind": answer.kind});
-            for (name, value) in [
-                ("index", answer.index.map(|i| json!(i))),
-                ("text", answer.text.map(|t| json!(t))),
-                ("note", answer.note.map(|n| json!(n))),
-            ] {
-                if let Some(value) = value {
-                    body["answer"][name] = value;
-                }
+            body["answer"] = json!({"values": answer.values});
+            if let Some(words) = answer.words {
+                body["answer"]["words"] = json!(words);
             }
         }
         if let Some(note) = args.note {

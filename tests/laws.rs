@@ -1,4 +1,4 @@
-//! Property tests for the laws in `LAWS.md` (all seventeen).
+//! Property tests for the laws in `LAWS.md` (all eighteen).
 //!
 //! Each case runs a random sequence of commands from random actors against a
 //! fresh in-memory store, then checks the laws on the result.
@@ -16,13 +16,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
+use serde_json::{json, Value};
 use zirkular::apply::apply_in;
+use zirkular::attachments::{self, Attachment};
 use zirkular::auth::hash_secret;
+use zirkular::decision::attachment_uses;
 use zirkular::events;
 use zirkular::model::{
-    Actor, AnswerDraft, AnswerKind, Code, CodeKind, Command, Event, Issue, IssueDraft, IssuePatch,
-    Kind, LinkKind, LinkRef, Member, Relation, Request, RequestKind, RequestOption, RequestState,
-    Resolution, Status, DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS,
+    Actor, AnswerDraft, Block, BlockValue, Code, CodeKind, Command, Event, Issue, IssueDraft,
+    IssuePatch, Kind, LinkKind, LinkRef, Member, Relation, Request, RequestState, Resolution,
+    Status, DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS,
     MIN_CLAIM_TTL_SECS,
 };
 use zirkular::store::{Snapshot, SqliteStore, Store};
@@ -50,14 +53,43 @@ enum ActorSpec {
     OwnerOf(usize),
 }
 
+/// What a request asks for, as answer blocks.
+#[derive(Debug, Clone, Copy)]
+enum Shape {
+    Question,
+    Approval,
+    Choice,
+    Multi,
+    Number,
+    Draft,
+    /// A choice, a number and a free text, set together.
+    Several,
+    /// Something every request is refused for.
+    Broken,
+}
+
+/// What a request shows, by whose upload.
+#[derive(Debug, Clone, Copy)]
+enum Picture {
+    /// An image the asker uploaded.
+    Own,
+    /// A demo the asker uploaded.
+    OwnDemo,
+    /// The n-th member's image: refused unless the asker is that member.
+    Theirs(usize),
+    /// The asker's image, shown as a demo: refused.
+    WrongType,
+}
+
 /// What a human sends to answer a request.
 #[derive(Debug, Clone)]
 struct AnswerSpec {
-    /// Pick an answer kind that fits the request, rather than any kind.
+    /// Give a value that fits every answer block, rather than a guess.
     fits: bool,
+    /// Answer in own words instead of the controls.
+    words: bool,
     pick: usize,
-    kind: AnswerKind,
-    index: Option<usize>,
+    approved: bool,
     text: Option<String>,
     note: Option<String>,
 }
@@ -170,10 +202,14 @@ enum CommandSpec {
     CreateRequest {
         issue: usize,
         to: usize,
-        kind: RequestKind,
+        /// On an issue of a personal project the actor can see, to a human who
+        /// can see it, so attachments land where not everyone may look.
+        private: bool,
+        shape: Shape,
         title: String,
         body: String,
         options: Vec<(String, bool)>,
+        picture: Option<Picture>,
     },
     AnswerRequest {
         request: usize,
@@ -286,46 +322,48 @@ fn image() -> impl Strategy<Value = Option<String>> {
     ]
 }
 
-/// A request's kind with options that mostly suit it.
-fn request_shape() -> impl Strategy<Value = (RequestKind, Vec<(String, bool)>)> {
-    let options = |n| prop::collection::vec((title(), any::<bool>()), n);
-    prop_oneof![
-        4 => (
-            prop::sample::select(vec![RequestKind::Question, RequestKind::Approval]),
-            Just(vec![])
-        ),
-        6 => (Just(RequestKind::Choice), options(2..4usize)),
-        2 => (
-            prop::sample::select(vec![
-                RequestKind::Question,
-                RequestKind::Approval,
-                RequestKind::Choice
-            ]),
-            options(0..3usize)
-        ),
-    ]
+/// A request's shape, with options that mostly suit it, and now and then a picture.
+fn request_shape() -> impl Strategy<Value = (Shape, Vec<(String, bool)>, Option<Picture>)> {
+    use Shape::*;
+    let shape = prop_oneof![
+        3 => Just(Question),
+        3 => Just(Approval),
+        4 => Just(Choice),
+        2 => Just(Multi),
+        2 => Just(Number),
+        2 => Just(Draft),
+        2 => Just(Several),
+        1 => Just(Broken),
+    ];
+    // Mostly two to three options, now and then one, which a choice refuses.
+    let options = prop::collection::vec(
+        (title(), prop_oneof![3 => Just(false), 1 => Just(true)]),
+        1..4usize,
+    );
+    let picture = prop_oneof![
+        6 => Just(None),
+        2 => Just(Some(Picture::Own)),
+        1 => Just(Some(Picture::OwnDemo)),
+        1 => index().prop_map(|n| Some(Picture::Theirs(n))),
+        1 => Just(Some(Picture::WrongType)),
+    ];
+    (shape, options, picture)
 }
 
 fn answer_spec() -> impl Strategy<Value = AnswerSpec> {
     (
         prop_oneof![4 => Just(true), 1 => Just(false)],
+        prop_oneof![3 => Just(false), 1 => Just(true)],
         0..4usize,
-        prop::sample::select(vec![
-            AnswerKind::Approve,
-            AnswerKind::Reject,
-            AnswerKind::Choose,
-            AnswerKind::Other,
-            AnswerKind::Answer,
-        ]),
-        prop::option::of(0..4usize),
+        any::<bool>(),
         prop::option::of(text()),
         prop::option::of(text()),
     )
-        .prop_map(|(fits, pick, kind, index, text, note)| AnswerSpec {
+        .prop_map(|(fits, words, pick, approved, text, note)| AnswerSpec {
             fits,
+            words,
             pick,
-            kind,
-            index,
+            approved,
             text,
             note,
         })
@@ -544,14 +582,24 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
                 image
             }),
         1 => index().prop_map(|target| CommandSpec::RevokeMember { target }),
-        10 => (index(), index(), request_shape(), title(), title()).prop_map(
-            |(issue, to, (kind, options), title, body)| CommandSpec::CreateRequest {
+        10 => (
+            index(),
+            index(),
+            prop_oneof![2 => Just(false), 1 => Just(true)],
+            request_shape(),
+            title(),
+            title()
+        )
+            .prop_map(
+            |(issue, to, private, (shape, options, picture), title, body)| CommandSpec::CreateRequest {
                 issue,
                 to,
-                kind,
+                private,
+                shape,
                 title,
                 body,
-                options
+                options,
+                picture
             }
         ),
         10 => (index(), prop_oneof![3 => Just(true), 1 => Just(false)], answer_spec()).prop_map(
@@ -967,24 +1015,59 @@ impl CommandSpec {
             CommandSpec::CreateRequest {
                 issue: i,
                 to,
-                kind,
+                private,
+                shape,
                 title,
                 body,
                 options,
-            } => Command::CreateRequest {
-                issue_key: issue(*i),
-                to: addressee(*to),
-                kind: *kind,
-                title: title.clone(),
-                body: body.clone(),
-                options: options
+                picture,
+            } => {
+                let asker = match actor {
+                    Actor::Member(id) => id.as_str(),
+                    _ => NOBODY,
+                };
+                let personal =
+                    |key: &str| issue_project(world, key).is_some_and(|p| p.owner_id.is_some());
+                let near: Vec<_> = world
+                    .issues
                     .iter()
-                    .map(|(label, recommended)| RequestOption {
-                        label: label.clone(),
-                        recommended: *recommended,
-                    })
-                    .collect(),
-            },
+                    .filter(|i| personal(&i.key) && may_see_issue(world, asker, &i.key))
+                    .collect();
+                let issue_key = match nth(&near, *i) {
+                    Some(near) if *private => near.key.clone(),
+                    _ => issue(*i),
+                };
+                let seeing: Vec<_> = world
+                    .members
+                    .iter()
+                    .filter(|m| m.kind == Kind::Human && may_see_issue(world, &m.id, &issue_key))
+                    .collect();
+                let to = match nth(&seeing, *to) {
+                    Some(human) if *private => human.id.clone(),
+                    _ => addressee(*to),
+                };
+                let uploader = match (picture, actor) {
+                    (Some(Picture::Theirs(n)), _) => member(*n),
+                    (_, Actor::Member(id)) => id.clone(),
+                    _ => NOBODY.into(),
+                };
+                let picture = picture.map(|p| match p {
+                    Picture::Own | Picture::Theirs(_) => {
+                        json!({"type": "image", "attachment": image_of(&uploader)})
+                    }
+                    Picture::OwnDemo => json!({"type": "demo", "attachment": demo_of(&uploader)}),
+                    Picture::WrongType => {
+                        json!({"type": "demo", "attachment": image_of(&uploader)})
+                    }
+                });
+                Command::CreateRequest {
+                    issue_key,
+                    to,
+                    title: title.clone(),
+                    app: None,
+                    blocks: request_blocks(*shape, body, options, picture),
+                }
+            }
             CommandSpec::AnswerRequest {
                 request: r, answer, ..
             } => Command::AnswerRequest {
@@ -1057,25 +1140,211 @@ impl CommandSpec {
     }
 }
 
-/// The answer a spec stands for: a kind that fits the request when it asks to.
-fn answer_draft(world: &Snapshot, r: usize, answer: &AnswerSpec) -> AnswerDraft {
-    let fitting: &[AnswerKind] = match nth(&world.requests, r).map(|t| t.kind) {
-        Some(RequestKind::Approval) => &[AnswerKind::Approve, AnswerKind::Reject],
-        Some(RequestKind::Choice) => &[AnswerKind::Choose, AnswerKind::Other],
-        Some(RequestKind::Question) => &[AnswerKind::Answer],
-        None => &[],
-    };
-    let kind = if answer.fits && !fitting.is_empty() {
-        fitting[answer.pick % fitting.len()]
-    } else {
-        answer.kind
-    };
-    AnswerDraft {
-        kind,
-        index: answer.index,
-        text: answer.text.clone(),
-        note: answer.note.clone(),
+/// The attachments every member has uploaded: one image, one demo.
+fn image_of(member: &str) -> String {
+    format!("att_{member}_png")
+}
+
+fn demo_of(member: &str) -> String {
+    format!("att_{member}_html")
+}
+
+/// The blocks a shape stands for: the body as context, the picture, then what to answer.
+fn request_blocks(
+    shape: Shape,
+    body: &str,
+    options: &[(String, bool)],
+    picture: Option<Value>,
+) -> Vec<Block> {
+    let options: Vec<Value> = options
+        .iter()
+        .map(|(label, recommended)| json!({"label": label, "recommended": recommended}))
+        .collect();
+    let mut blocks: Vec<Value> = vec![];
+    if !body.is_empty() {
+        blocks.push(json!({"type": "text", "text": body}));
     }
+    blocks.extend(picture);
+    match shape {
+        Shape::Question => blocks.push(json!({"type": "free_text"})),
+        Shape::Approval => blocks.push(json!({"type": "approval", "label": "Ship it"})),
+        Shape::Choice => blocks.push(json!({"type": "choice", "options": options})),
+        Shape::Multi => blocks.push(json!({"type": "multi", "options": options, "max": 2})),
+        Shape::Number => {
+            blocks.push(json!({"type": "number", "min": 0, "max": 10, "step": 2, "suggested": 4}))
+        }
+        Shape::Draft => blocks.push(json!({"type": "draft", "text": "Hello all"})),
+        Shape::Several => blocks.extend([
+            json!({"type": "choice", "options": options}),
+            json!({"type": "range", "id": "band", "min": 1, "max": 5}),
+            json!({"type": "free_text", "id": "why"}),
+        ]),
+        Shape::Broken => blocks.push(json!({"type": "range", "min": 5, "max": 1})),
+    }
+    serde_json::from_value(Value::Array(blocks)).unwrap()
+}
+
+/// A value that fits the block, as far as the spec lets it.
+fn fitting_value(block: &Block, answer: &AnswerSpec) -> Option<BlockValue> {
+    let text = answer.text.clone().unwrap_or_else(|| "Because".into());
+    Some(match block {
+        Block::Choice { options, .. } => BlockValue::Choice {
+            option: options[answer.pick % options.len()].id.clone(),
+            label: String::new(),
+        },
+        Block::Multi { options, min, .. } => BlockValue::Multi {
+            options: options
+                .iter()
+                .take(min.unwrap_or(1))
+                .map(|o| o.id.clone())
+                .collect(),
+            labels: vec![],
+        },
+        Block::Number { min, .. } => BlockValue::Number { value: min.clone() },
+        Block::Range { min, max, .. } => BlockValue::Range {
+            min: min.clone(),
+            max: max.clone(),
+        },
+        Block::FreeText { .. } => BlockValue::FreeText { text },
+        Block::Approval { .. } => BlockValue::Approval {
+            approved: answer.approved,
+            note: answer.note.clone(),
+        },
+        Block::Draft { .. } => BlockValue::Draft {
+            approved: answer.approved,
+            text: answer.text.clone(),
+            changed: false,
+            note: answer.note.clone(),
+        },
+        _ => return None,
+    })
+}
+
+/// The answer a spec stands for: own words, a value for every answer block,
+/// or a guess that often does not fit.
+fn answer_draft(world: &Snapshot, r: usize, answer: &AnswerSpec) -> AnswerDraft {
+    if answer.words {
+        return AnswerDraft {
+            words: Some(answer.text.clone().unwrap_or_default()),
+            ..AnswerDraft::default()
+        };
+    }
+    match nth(&world.requests, r) {
+        Some(asked) if answer.fits => AnswerDraft {
+            values: asked
+                .blocks
+                .iter()
+                .filter_map(|b| Some((b.answer_id()?.to_string(), fitting_value(b, answer)?)))
+                .collect(),
+            words: None,
+        },
+        _ => AnswerDraft::value(
+            "choice",
+            BlockValue::Choice {
+                option: (answer.pick + 1).to_string(),
+                label: String::new(),
+            },
+        ),
+    }
+}
+
+/// Whether a recorded answer fits the request: own words (never alone on an
+/// approval), or exactly one value per answer block, typed like it and inside
+/// its bounds, with the labels of what was picked.
+fn fits(asked: &Request, answer: &Value) -> bool {
+    let answering: Vec<&Block> = asked
+        .blocks
+        .iter()
+        .filter(|b| b.answer_id().is_some())
+        .collect();
+    let values = answer.get("values").and_then(Value::as_object);
+    let words = answer.get("words").and_then(Value::as_str);
+    match (values, words) {
+        (None, Some(words)) => {
+            !words.trim().is_empty() && !answering.iter().any(|b| b.is_approval())
+        }
+        (Some(values), None) => {
+            values.len() == answering.len()
+                && answering.iter().all(|b| {
+                    values
+                        .get(b.answer_id().unwrap())
+                        .is_some_and(|v| value_fits(b, v))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn value_fits(block: &Block, v: &Value) -> bool {
+    if v["type"] != block.type_name() {
+        return false;
+    }
+    let number = |v: &Value| v.as_f64().unwrap_or(f64::NAN);
+    let within = |x: f64, min: &serde_json::Number, max: &serde_json::Number| {
+        number(&json!(min)) <= x && x <= number(&json!(max))
+    };
+    match block {
+        Block::Choice { options, .. } => options
+            .iter()
+            .any(|o| v["option"] == o.id.as_str() && v["label"] == o.label.as_str()),
+        Block::Variants { options, .. } => options
+            .iter()
+            .any(|o| v["option"] == o.id.as_str() && v["label"] == o.label.as_str()),
+        Block::Multi {
+            options, min, max, ..
+        } => {
+            let picked: Vec<&str> = v["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let labels: Vec<&str> = v["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let expected: Vec<&str> = options
+                .iter()
+                .filter(|o| picked.contains(&o.id.as_str()))
+                .map(|o| o.label.as_str())
+                .collect();
+            let unique: BTreeSet<&str> = picked.iter().copied().collect();
+            unique.len() == picked.len()
+                && expected.len() == picked.len()
+                && labels == expected
+                && (min.unwrap_or(1)..=max.unwrap_or(options.len())).contains(&picked.len())
+        }
+        Block::Number { min, max, .. } => within(number(&v["value"]), min, max),
+        Block::Range { min, max, .. } => {
+            let (low, high) = (number(&v["min"]), number(&v["max"]));
+            within(low, min, max) && within(high, min, max) && low <= high
+        }
+        Block::FreeText { .. } => v["text"].as_str().is_some_and(|t| !t.trim().is_empty()),
+        Block::Approval { .. } => v["approved"].is_boolean(),
+        Block::Draft { text, .. } => {
+            let last = v["text"].as_str().unwrap_or(text);
+            v["approved"].is_boolean()
+                && !(v["approved"] == true && last.trim().is_empty())
+                && v["changed"] == (last != text)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the member may see the issue: it is in a team project, or in a
+/// personal project they own or were invited to.
+fn may_see_issue(world: &Snapshot, member: &str, key: &str) -> bool {
+    issue_project(world, key).is_some_and(|p| match &p.owner_id {
+        None => true,
+        Some(owner) => owner == member || p.agents.iter().any(|a| a == member),
+    })
+}
+
+fn issue_project<'a>(world: &'a Snapshot, key: &str) -> Option<&'a zirkular::model::Project> {
+    let issue = issue(world, key)?;
+    world.projects.iter().find(|p| p.id == issue.project_id)
 }
 
 impl Step {
@@ -1202,9 +1471,36 @@ fn run(steps: &[Step], mut after_each: impl FnMut(&SqliteStore, &Outcome)) -> Sq
     let store = SqliteStore::open_in_memory().unwrap();
     for (index, step) in steps.iter().enumerate() {
         let outcome = execute(&store, step, index);
+        upload_for_newcomers(&store);
         after_each(&store, &outcome);
     }
     store
+}
+
+/// Every member has uploaded an image and a demo, so requests can show them.
+/// Uploads are kept beside the log, not in it.
+fn upload_for_newcomers(store: &SqliteStore) {
+    for member in store.members().unwrap() {
+        for (id, media_type) in [
+            (image_of(&member.id), attachments::PNG),
+            (demo_of(&member.id), attachments::HTML),
+        ] {
+            if store.attachment(&id).unwrap().is_none() {
+                store
+                    .add_attachment(&Attachment {
+                        id,
+                        sha256: "0".repeat(64),
+                        media_type: media_type.into(),
+                        size: 1,
+                        name: None,
+                        source_url: None,
+                        created_by: member.id.clone(),
+                        created_at: CLOCK_START,
+                    })
+                    .unwrap();
+            }
+        }
+    }
 }
 
 fn state(store: &SqliteStore) -> (Vec<Event>, Snapshot, Extras) {
@@ -1596,26 +1892,14 @@ proptest! {
     }
 
     /// Law 10. Requests: a request is closed at most once, and only while
-    /// pending. The human it is addressed to answers it, and the answer fits it:
-    /// an option of a choice, or `other` with text. Its asker may instead record
-    /// an answer given elsewhere (the same fit, and where) or withdraw it.
+    /// pending. The human it is addressed to answers it, and the answer fits it
+    /// (law 18). Its asker may instead record an answer given elsewhere (the
+    /// same fit, and where) or withdraw it.
     #[test]
     fn law_10_requests(steps in steps()) {
         let store = run(&steps, |_, _| {});
         let events = log(&store);
         let world = store.snapshot().unwrap();
-        let fits = |asked: &Request, payload: &serde_json::Value| {
-            let text = payload["text"].as_str().map(str::trim).unwrap_or("");
-            match (asked.kind, payload["kind"].as_str().unwrap_or_default()) {
-                (RequestKind::Approval, "approve" | "reject") => true,
-                (RequestKind::Question, "answer") => !text.is_empty(),
-                (RequestKind::Choice, "other") => !text.is_empty(),
-                (RequestKind::Choice, "choose") => payload["index"]
-                    .as_u64()
-                    .is_some_and(|i| (i as usize) < asked.options.len()),
-                _ => false,
-            }
-        };
         let mut closed: BTreeSet<&str> = BTreeSet::new();
         let mut answered: BTreeSet<&str> = BTreeSet::new();
         let mut withdrawn: BTreeSet<&str> = BTreeSet::new();
@@ -1674,6 +1958,98 @@ proptest! {
                 _ => RequestState::Pending,
             };
             prop_assert_eq!(request.state, state, "{}", id);
+        }
+    }
+
+    /// Law 18. Decisions: every answer is typed per answer block, or is the
+    /// human's own words; the log, the read model and the feed carry the same
+    /// answer. Every pending request takes the human's own words: as the answer,
+    /// or on an approval as the note of an approve or a reject, never alone.
+    /// A request shows only what its asker uploaded, and an upload is visible
+    /// to its uploader and to whoever can see an issue whose request shows it.
+    #[test]
+    fn law_18_decisions(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let events = log(&store);
+        let world = store.snapshot().unwrap();
+
+        for request in &world.requests {
+            for (id, _) in attachment_uses(&request.blocks) {
+                let uploader = store.attachment(id).unwrap().map(|a| a.created_by);
+                prop_assert_eq!(uploader.as_ref(), Some(&request.from), "{} shows {}", request.id, id);
+            }
+            let Some(answer) = &request.answer else { continue };
+            let recorded = serde_json::to_value(&answer.draft).unwrap();
+            prop_assert!(fits(request, &recorded), "{} recorded {}", request.id, recorded);
+            let told = events.iter().rev().find(|e| {
+                e.payload["id"] == request.id.as_str()
+                    && [events::REQUEST_ANSWERED, events::REQUEST_RESOLVED].contains(&e.kind.as_str())
+            });
+            let told = told.map(|e| {
+                let mut said = if e.kind == events::REQUEST_RESOLVED { e.payload["answer"].clone() } else { e.payload.clone() };
+                if let Some(said) = said.as_object_mut() {
+                    said.remove("id");
+                }
+                said
+            });
+            prop_assert_eq!(told.as_ref(), Some(&recorded), "{}", request.id);
+            let fed = store.feed(&request.from, 0, ALL).unwrap().events;
+            if let Some(e) = fed.iter().rev().find(|e| e.kind == events::REQUEST_ANSWERED && e.payload["id"] == request.id.as_str()) {
+                prop_assert_eq!(&e.payload["values"], &recorded.get("values").cloned().unwrap_or(Value::Null));
+            }
+        }
+
+        let now = CLOCK_START + CLOCK_TICK * i64::try_from(steps.len()).unwrap();
+        let revoked = |id: &str| world.members.iter().any(|m| m.id == id && m.revoked_at.is_some());
+        for request in world.requests.iter().filter(|r| r.state == RequestState::Pending && !revoked(&r.to)) {
+            // Someone taken out of a personal project no longer sees its requests.
+            if store.hidden_from(&request.to).unwrap().issue(&request.issue_key) {
+                continue;
+            }
+            let own_words = "In my own words";
+            let words = AnswerDraft::words(own_words);
+            let approval = request.blocks.iter().find(|b| b.is_approval());
+            let as_note = approval.map(|b| AnswerDraft::value(b.answer_id().unwrap(), match b {
+                Block::Draft { .. } => BlockValue::Draft { approved: false, text: None, changed: false, note: Some(own_words.into()) },
+                _ => BlockValue::Approval { approved: true, note: Some(own_words.into()) },
+            }));
+            let actor = Actor::Member(request.to.clone());
+            let attempt = |answer: AnswerDraft| {
+                let command = Command::AnswerRequest { id: request.id.clone(), answer };
+                let mut result = None;
+                let _ = store.transact(&mut |tx| {
+                    result = Some(apply_in(tx, &actor, &command, now));
+                    Err(Error::Internal("roll back".into()))
+                });
+                result.unwrap()
+            };
+            match as_note {
+                Some(note) => {
+                    prop_assert!(attempt(note).is_ok(), "{} refused a note", request.id);
+                    prop_assert!(matches!(attempt(words), Err(Error::Invalid(_))), "{} took words alone", request.id);
+                }
+                None => prop_assert!(attempt(words).is_ok(), "{} refused own words", request.id),
+            }
+        }
+
+        for uploader in &world.members {
+            for id in [image_of(&uploader.id), demo_of(&uploader.id)] {
+                let shown_on: Vec<&str> = world
+                    .requests
+                    .iter()
+                    .filter(|r| attachment_uses(&r.blocks).iter().any(|(a, _)| *a == id))
+                    .map(|r| r.issue_key.as_str())
+                    .collect();
+                for viewer in &world.members {
+                    let expected = viewer.id == uploader.id
+                        || shown_on.iter().any(|key| may_see_issue(&world, &viewer.id, key));
+                    prop_assert_eq!(
+                        store.attachment_visible_to(&id, &viewer.id).unwrap(),
+                        expected,
+                        "{} to {}", id, viewer.name
+                    );
+                }
+            }
         }
     }
 

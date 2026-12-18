@@ -624,7 +624,7 @@ async fn the_tour_calls_every_tool_the_server_lists() {
     tour.ok(
         &forge,
         "ask_human",
-        json!({"key": key, "to": ana_id, "type": "question", "title": "Which one?"}),
+        json!({"key": key, "to": ana_id, "title": "Which one?", "blocks": [{"type": "free_text"}]}),
     )
     .await;
     let feed = tour.ok(&forge, "get_feed", json!({})).await;
@@ -633,7 +633,7 @@ async fn the_tour_calls_every_tool_the_server_lists() {
         .ok(
             &forge,
             "ask_human",
-            json!({"key": key, "to": ana_id, "type": "question", "title": "Which day?"}),
+            json!({"key": key, "to": ana_id, "title": "Which day?", "blocks": [{"type": "free_text"}]}),
         )
         .await;
     let resolved = tour
@@ -643,7 +643,7 @@ async fn the_tour_calls_every_tool_the_server_lists() {
             json!({
                 "id": asked["request"]["id"],
                 "outcome": "answered_elsewhere",
-                "answer": {"kind": "answer", "text": "Friday"},
+                "answer": {"values": {"free_text": {"type": "free_text", "text": "Friday"}}},
                 "note": "Ana answered in chat",
             }),
         )
@@ -793,12 +793,13 @@ async fn an_agent_connects_works_an_issue_asks_and_reads_the_answer() {
             json!({
                 "key": key,
                 "to": ana_id,
-                "type": "choice",
                 "title": "Which database?",
-                "body": "SQLite or Postgres",
-                "options": [
-                    {"label": "SQLite", "recommended": true},
-                    {"label": "Postgres"},
+                "blocks": [
+                    {"type": "text", "text": "SQLite or Postgres"},
+                    {"type": "choice", "id": "db", "options": [
+                        {"label": "SQLite", "recommended": true},
+                        {"label": "Postgres"},
+                    ]},
                 ],
             }),
         )
@@ -819,7 +820,7 @@ async fn an_agent_connects_works_an_issue_asks_and_reads_the_answer() {
             &ana,
             "POST",
             &format!("/api/requests/{request_id}/answer"),
-            Some(json!({"kind": "choose", "index": 0})),
+            Some(json!({"values": {"db": {"type": "choice", "option": "1"}}})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -829,16 +830,18 @@ async fn an_agent_connects_works_an_issue_asks_and_reads_the_answer() {
     let events = feed["events"].as_array().unwrap();
     assert_eq!(events.len(), 1, "{feed}");
     assert_eq!(events[0]["kind"], "request.answered");
-    assert_eq!(events[0]["payload"]["request_type"], "choice");
-    assert_eq!(events[0]["payload"]["kind"], "choose");
-    assert_eq!(events[0]["payload"]["index"], 0);
-    assert_eq!(events[0]["payload"]["label"], "SQLite");
+    assert_eq!(
+        events[0]["payload"]["values"]["db"],
+        json!({"type": "choice", "option": "1", "label": "SQLite"})
+    );
     assert_eq!(events[0]["issue_key"], key.as_str());
 
     let issue = server.ok(&forge, "get_issue", json!({"key": key})).await;
     assert_eq!(issue["requests"][0]["state"], "answered");
-    assert_eq!(issue["requests"][0]["answer"]["label"], "SQLite");
-    assert_eq!(issue["requests"][0]["answer"]["request_type"], "choice");
+    assert_eq!(
+        issue["requests"][0]["answer"]["values"],
+        events[0]["payload"]["values"]
+    );
     assert_eq!(issue["comments"].as_array().unwrap().len(), 1);
 }
 
@@ -1121,7 +1124,7 @@ async fn tool_errors_carry_the_rest_codes() {
         .tool(
             &forge,
             "ask_human",
-            json!({"key": key, "to": other_id, "type": "question", "title": "Hm?"}),
+            json!({"key": key, "to": other_id, "title": "Hm?", "blocks": [{"type": "free_text"}]}),
         )
         .await;
     assert_eq!(to_agent.code(), "unprocessable");
@@ -1966,12 +1969,30 @@ async fn the_descriptions_say_what_an_agent_must_check_before_acting() {
         );
         assert!(description.len() < MAX_DESCRIPTION, "{name}");
     }
-    let recommended = &tool("ask_human")["inputSchema"]["properties"]["options"]["items"]
-        ["properties"]["recommended"];
-    let text = recommended["description"].as_str().unwrap();
-    assert!(
-        text.contains("Optional") && text.contains("false") && text.contains("at most one"),
-        "{text}"
+    // Every block an agent can send is its own typed variant in the schema.
+    let blocks = &tool("ask_human")["inputSchema"]["properties"]["blocks"]["items"];
+    let variants: Vec<&str> = blocks["oneOf"]
+        .as_array()
+        .expect("blocks are a tagged union")
+        .iter()
+        .map(|v| v["properties"]["type"]["const"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        variants,
+        [
+            "text",
+            "image",
+            "compare",
+            "demo",
+            "choice",
+            "multi",
+            "number",
+            "range",
+            "variants",
+            "free_text",
+            "approval",
+            "draft"
+        ]
     );
 }
 
@@ -2091,4 +2112,227 @@ async fn create_issue_takes_a_parent_the_same_through_the_tool_and_rest() {
             .to_string(),
         before
     );
+}
+
+#[tokio::test]
+async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
+    struct Outcome {
+        requests: Value,
+        heard: Vec<Value>,
+        errors: Vec<(String, String)>,
+    }
+
+    /// Times and ids differ between runs: ids become names, times go.
+    fn steady(mut value: Value, names: &[(String, String)]) -> Value {
+        fn drop_times(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    for volatile in ["at", "created_at", "seq"] {
+                        map.remove(volatile);
+                    }
+                    map.values_mut().for_each(drop_times);
+                }
+                Value::Array(items) => items.iter_mut().for_each(drop_times),
+                _ => {}
+            }
+        }
+        drop_times(&mut value);
+        let mut text = value.to_string();
+        for (id, name) in names {
+            text = text.replace(id.as_str(), name);
+        }
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn run(via_mcp: bool) -> Outcome {
+        let server = Server::new();
+        let ana = server.human("Ana", "ana@example.test").await;
+        let forge = server.agent("Forge");
+        let ana_id = my_id(&server, &ana).await;
+        let forge_id = my_id(&server, &forge).await;
+        let project = server.project(&forge, "ZIR").await;
+        server
+            .ok(
+                &forge,
+                "create_issue",
+                json!({"project": project, "title": "Ship"}),
+            )
+            .await;
+        let call = |tool: &'static str, path: String, args: Value| {
+            let server = &server;
+            let forge = &forge;
+            async move {
+                if via_mcp {
+                    let reply = server.tool(forge, tool, args).await;
+                    (reply.is_error, reply.json)
+                } else {
+                    let mut body = args;
+                    let fields = body.as_object_mut().unwrap();
+                    fields.remove("key");
+                    fields.remove("id");
+                    let (status, json) = server.rest(forge, "POST", &path, Some(body)).await;
+                    (!status.is_success(), json)
+                }
+            }
+        };
+        let ask = |title: &str, blocks: Value| json!({"key": "ZIR-1", "to": ana_id, "title": title, "blocks": blocks});
+        let asks = [
+            ask(
+                "Retries and timeout",
+                json!([
+                    {"type": "text", "text": "Calls to the mail API time out at night."},
+                    {"type": "choice", "id": "retry", "options": [
+                        {"label": "Back off", "recommended": true}, {"label": "Give up"}]},
+                    {"type": "range", "id": "window", "unit": "s", "min": 0, "max": 60, "step": 5,
+                        "suggested": [10, 30]}
+                ]),
+            ),
+            ask(
+                "Publish the release note",
+                json!([{"type": "draft", "text": "v2.3 adds typed answers.", "format": "markdown",
+                    "meta": [{"label": "Channel", "value": "#releases"}]}]),
+            ),
+            {
+                let mut send = ask("Send the digest", json!([{"type": "approval"}]));
+                send["app"] = json!({"domain": "mail.google.com", "name": "Gmail"});
+                send
+            },
+            // Refused, and with the same lesson by both:
+            ask("Window", json!([{"type": "range", "min": 5, "max": 1}])),
+            ask(
+                "Nothing to answer",
+                json!([{"type": "text", "text": "FYI"}]),
+            ),
+            ask("Unknown", json!([{"type": "slider", "min": 1}])),
+        ];
+        let mut ids = Vec::new();
+        let mut errors = Vec::new();
+        for args in asks {
+            let (is_error, json) =
+                call("ask_human", "/api/issues/ZIR-1/requests".into(), args).await;
+            if is_error {
+                errors.push((
+                    json["error"]["code"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    json["error"]["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                ));
+            } else {
+                ids.push(json["request"]["id"].as_str().unwrap().to_string());
+            }
+        }
+        let resolve = |id: &str, body: Value| {
+            let mut args = body;
+            args["id"] = json!(id);
+            (format!("/api/requests/{id}/resolve"), args)
+        };
+        let closes = [
+            resolve(
+                &ids[0],
+                json!({
+                    "outcome": "answered_elsewhere",
+                    "answer": {"values": {
+                        "retry": {"type": "choice", "option": "1"},
+                        "window": {"type": "range", "min": 15, "max": 30}}},
+                    "note": "Ana said so in chat",
+                }),
+            ),
+            resolve(
+                &ids[1],
+                json!({
+                    "outcome": "answered_elsewhere",
+                    "answer": {"values": {"draft": {"type": "draft", "approved": true,
+                        "text": "v2.3 adds typed answers and own words."}}},
+                    "note": "Ana edited it in the doc",
+                }),
+            ),
+            // Words alone do not approve:
+            resolve(
+                &ids[2],
+                json!({
+                    "outcome": "answered_elsewhere",
+                    "answer": {"words": "Fine, send it"},
+                    "note": "Ana in chat",
+                }),
+            ),
+            resolve(
+                &ids[2],
+                json!({"outcome": "withdrawn", "note": "Sent by hand"}),
+            ),
+        ];
+        for (path, args) in closes {
+            let (is_error, json) = call("resolve_request", path, args).await;
+            if is_error {
+                errors.push((
+                    json["error"]["code"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    json["error"]["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                ));
+            }
+        }
+
+        let mut names = vec![
+            (ana_id.clone(), "ana".to_string()),
+            (forge_id, "forge".to_string()),
+        ];
+        names.extend(
+            ids.iter()
+                .enumerate()
+                .map(|(n, id)| (id.clone(), format!("request-{n}"))),
+        );
+        let (_, requests) = server.rest(&ana, "GET", "/api/requests?to=me", None).await;
+        let (_, feed) = server.rest(&ana, "GET", "/api/me/events", None).await;
+        let heard = feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"].as_str().unwrap().starts_with("request."))
+            .map(|e| steady(json!({"kind": e["kind"], "payload": e["payload"]}), &names))
+            .collect();
+        Outcome {
+            requests: steady(requests, &names),
+            heard,
+            errors,
+        }
+    }
+
+    let rest = run(false).await;
+    let mcp = run(true).await;
+    assert_eq!(rest.errors, mcp.errors);
+    assert_eq!(rest.requests, mcp.requests);
+    assert_eq!(rest.heard, mcp.heard);
+
+    let codes: Vec<&str> = rest.errors.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["invalid", "invalid", "invalid", "invalid"],
+        "{:?}",
+        rest.errors
+    );
+    assert!(
+        rest.errors[0].1.contains("min < max"),
+        "{:?}",
+        rest.errors[0]
+    );
+    let draft = rest
+        .requests
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["title"] == "Publish the release note")
+        .unwrap();
+    assert_eq!(
+        draft["answer"]["values"]["draft"]["changed"], true,
+        "{draft}"
+    );
+    assert_eq!(rest.heard.len(), 6, "{:?}", rest.heard);
 }

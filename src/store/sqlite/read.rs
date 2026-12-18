@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::links;
+use crate::attachments::Attachment;
 use crate::error::Result;
 use crate::events::{IssueSlice, Kept};
 use crate::model::{
     sorted_labels, Answer, Claim, Code, CodeKind, Comment, Epic, Issue, LaneEntry, Project,
-    Request, RequestKind, RequestState, Status,
+    Request, RequestState, Status,
 };
 use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 
@@ -286,7 +287,7 @@ pub fn issue_slice(conn: &Connection, key: &str) -> Result<Option<IssueSlice>> {
     let requests = stmt
         .query_map([key], |r| {
             Ok(Kept {
-                seq: r.get(12)?,
+                seq: r.get(11)?,
                 row: request_from_row(r)?,
             })
         })?
@@ -301,29 +302,28 @@ pub fn issue_slice(conn: &Connection, key: &str) -> Result<Option<IssueSlice>> {
 }
 
 const REQUEST_COLUMNS: &str =
-    "id, issue_key, from_id, to_id, kind, title, body, options, state, answer, created_at, withdrawal";
+    "id, issue_key, from_id, to_id, title, app, blocks, state, answer, created_at, withdrawal";
 
 fn request_from_row(r: &Row) -> rusqlite::Result<Request> {
-    let kind: String = r.get(4)?;
-    let options: String = r.get(7)?;
-    let state: String = r.get(8)?;
-    let answer: Option<String> = r.get(9)?;
+    let app: Option<String> = r.get(5)?;
+    let blocks: String = r.get(6)?;
+    let state: String = r.get(7)?;
+    let answer: Option<String> = r.get(8)?;
     let answer = answer.and_then(|json| serde_json::from_str::<Answer>(&json).ok());
-    let withdrawal: Option<String> = r.get(11)?;
+    let withdrawal: Option<String> = r.get(10)?;
     let withdrawal = withdrawal.and_then(|json| serde_json::from_str(&json).ok());
     Ok(Request {
         id: r.get(0)?,
         issue_key: r.get(1)?,
         from: r.get(2)?,
         to: r.get(3)?,
-        kind: RequestKind::parse(&kind).unwrap_or(RequestKind::Question),
-        title: r.get(5)?,
-        body: r.get(6)?,
-        options: serde_json::from_str(&options).unwrap_or_default(),
+        title: r.get(4)?,
+        app: app.and_then(|json| serde_json::from_str(&json).ok()),
+        blocks: serde_json::from_str(&blocks).unwrap_or_default(),
         state: RequestState::parse(&state).unwrap_or(RequestState::Pending),
         answer,
         withdrawal,
-        created_at: r.get(10)?,
+        created_at: r.get(9)?,
     })
 }
 
@@ -357,6 +357,97 @@ pub fn issue_requests(conn: &Connection, issue_key: &str) -> Result<Vec<Request>
     ))?;
     let rows = stmt.query_map([issue_key], request_from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn attachment(conn: &Connection, id: &str) -> Result<Option<Attachment>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, sha256, media_type, size, name, source_url, created_by, created_at
+             FROM attachments WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(Attachment {
+                    id: r.get(0)?,
+                    sha256: r.get(1)?,
+                    media_type: r.get(2)?,
+                    size: r.get(3)?,
+                    name: r.get(4)?,
+                    source_url: r.get(5)?,
+                    created_by: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Migration 0012: the rows of `requests_legacy` (question, choice, approval)
+/// become decisions in `requests`, read the way old events are.
+pub fn convert_legacy_requests(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, serde_json::Value)> = {
+        let mut stmt = conn.prepare(
+            "SELECT seq, id, issue_key, from_id, to_id, kind, title, body, options, state,
+                    answer, created_at, withdrawal FROM requests_legacy",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let json = |i: usize| -> rusqlite::Result<serde_json::Value> {
+                let text: Option<String> = r.get(i)?;
+                Ok(text
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or(serde_json::Value::Null))
+            };
+            Ok((
+                r.get::<_, i64>(0)?,
+                serde_json::json!({
+                    "id": r.get::<_, String>(1)?,
+                    "issue_key": r.get::<_, String>(2)?,
+                    "from": r.get::<_, String>(3)?,
+                    "to": r.get::<_, String>(4)?,
+                    "type": r.get::<_, String>(5)?,
+                    "title": r.get::<_, String>(6)?,
+                    "body": r.get::<_, String>(7)?,
+                    "options": json(8)?,
+                    "state": r.get::<_, String>(9)?,
+                    "answer": json(10)?,
+                    "created_at": r.get::<_, i64>(11)?,
+                    "withdrawal": json(12)?,
+                }),
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (seq, mut row) in rows {
+        crate::decision::legacy::request_row(&mut row);
+        let request: Request = serde_json::from_value(row)?;
+        conn.execute(
+            "INSERT INTO requests (id, seq, issue_key, from_id, to_id, title, app, blocks,
+               state, answer, created_at, withdrawal)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                request.id,
+                seq,
+                request.issue_key,
+                request.from,
+                request.to,
+                request.title,
+                serde_json::to_string(&request.blocks)?,
+                request.state.as_str(),
+                request
+                    .answer
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                request.created_at,
+                request
+                    .withdrawal
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+            ],
+        )?;
+    }
+    conn.execute_batch("DROP TABLE requests_legacy")?;
+    Ok(())
 }
 
 const CODE_COLUMNS: &str = "kind, created_by, created_at, expires_at, used_at";

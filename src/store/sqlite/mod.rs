@@ -11,6 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 
 use super::{Feed, Hidden, IssueFilter, RequestFilter, Snapshot};
 use super::{Health, Store, Tx};
+use crate::app_icon::AppIcon;
+use crate::attachments::Attachment;
 use crate::error::Result;
 use crate::events::{self, IssueSlice};
 use crate::model::{
@@ -34,7 +36,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, include_str!("migrations/0009_issue_links.sql")),
     (10, include_str!("migrations/0010_pull_requests.sql")),
     (11, include_str!("migrations/0011_avatar_image.sql")),
+    (12, include_str!("migrations/0012_decisions.sql")),
 ];
+
+/// The migration that made requests decisions: old rows are converted.
+const DECISIONS_VERSION: i64 = 12;
 
 /// The migration that added the mention index: a database from before it has
 /// text that names issues, so the index is built from the log once.
@@ -94,6 +100,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         if *version == MENTION_INDEX_VERSION {
             links::backfill_mentions(&tx)?;
         }
+        if *version == DECISIONS_VERSION {
+            read::convert_legacy_requests(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             params![version, crate::now_ms()],
@@ -120,14 +129,17 @@ fn member_from_row(r: &Row) -> rusqlite::Result<Member> {
 }
 
 fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
+    let kind: String = r.get(3)?;
     let payload: String = r.get(5)?;
+    let payload = serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null);
     Ok(Event {
         seq: r.get(0)?,
         at: r.get(1)?,
         actor: r.get(2)?,
-        kind: r.get(3)?,
+        // Requests from before decisions are read in today's shape.
+        payload: crate::decision::legacy::upcast(&kind, payload),
+        kind,
         issue_key: r.get(4)?,
-        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
     })
 }
 
@@ -234,6 +246,10 @@ impl Tx for SqliteTx<'_> {
 
     fn request(&mut self, id: &str) -> Result<Option<Request>> {
         read::request(&self.0, id)
+    }
+
+    fn attachment(&mut self, id: &str) -> Result<Option<Attachment>> {
+        read::attachment(&self.0, id)
     }
 
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>> {
@@ -571,6 +587,76 @@ impl Store for SqliteStore {
             events: count("events")?,
             members: count("members")?,
         })
+    }
+
+    fn add_attachment(&self, a: &Attachment) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO attachments (id, sha256, media_type, size, name, source_url, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                a.id,
+                a.sha256,
+                a.media_type,
+                a.size,
+                a.name,
+                a.source_url,
+                a.created_by,
+                a.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn attachment(&self, id: &str) -> Result<Option<Attachment>> {
+        read::attachment(&self.conn(), id)
+    }
+
+    fn attachment_visible_to(&self, id: &str, viewer: &str) -> Result<bool> {
+        let conn = self.conn();
+        let Some(attachment) = read::attachment(&conn, id)? else {
+            return Ok(false);
+        };
+        if attachment.created_by == viewer {
+            return Ok(true);
+        }
+        let hidden = scope::hidden_from(&conn, viewer)?;
+        // Ids are quoted in the blocks' JSON, so one id never matches inside another.
+        let mut stmt =
+            conn.prepare("SELECT issue_key FROM requests WHERE instr(blocks, ?1) > 0")?;
+        let keys = stmt.query_map([format!("\"{id}\"")], |r| r.get::<_, String>(0))?;
+        for key in keys {
+            if !hidden.issue(&key?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn app_icon(&self, domain: &str) -> Result<Option<AppIcon>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT domain, sha256, media_type, fetched_at FROM app_icons WHERE domain = ?1",
+                [domain],
+                |r| {
+                    Ok(AppIcon {
+                        domain: r.get(0)?,
+                        sha256: r.get(1)?,
+                        media_type: r.get(2)?,
+                        fetched_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn put_app_icon(&self, icon: &AppIcon) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO app_icons (domain, sha256, media_type, fetched_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![icon.domain, icon.sha256, icon.media_type, icon.fetched_at],
+        )?;
+        Ok(())
     }
 }
 

@@ -1,6 +1,8 @@
 pub mod access;
 pub mod api;
+pub mod app_icon;
 pub mod apply;
+pub mod attachments;
 pub mod auth;
 pub mod avatar_image;
 pub mod cli;

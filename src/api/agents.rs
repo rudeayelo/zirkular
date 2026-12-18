@@ -1,5 +1,7 @@
 //! Endpoints for getting people and agents in, and for requests and pausing.
 
+use std::collections::BTreeMap;
+
 use axum::extract::{Path, State};
 use axum::http::header::{HOST, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
@@ -14,8 +16,7 @@ use crate::access;
 use crate::error::{Error, Result};
 use crate::events::ResolveOutcome;
 use crate::model::{
-    Actor, AnswerDraft, AnswerKind, Command, Request, RequestKind, RequestOption, RequestState,
-    Resolution,
+    Actor, AnswerDraft, App, Block, BlockValue, Command, Request, RequestState, Resolution,
 };
 use crate::server::{blocking, is_https, json_body, session_cookie, AppState, Auth};
 use crate::store::RequestFilter;
@@ -250,13 +251,10 @@ async fn revoke_member(
 #[serde(deny_unknown_fields)]
 struct NewRequest {
     to: String,
-    #[serde(rename = "type")]
-    kind: RequestKind,
     title: String,
     #[serde(default)]
-    body: String,
-    #[serde(default)]
-    options: Vec<RequestOption>,
+    app: Option<App>,
+    blocks: Vec<Block>,
 }
 
 async fn read_request(state: &AppState, id: &str) -> Result<Request> {
@@ -273,10 +271,9 @@ async fn create_request(
 ) -> Result<(StatusCode, Json<Value>)> {
     let NewRequest {
         to,
-        kind,
         title,
-        body,
-        options,
+        app,
+        blocks,
     } = json_body(body)?;
     let events = state
         .apply(
@@ -284,10 +281,9 @@ async fn create_request(
             Command::CreateRequest {
                 issue_key: normalized_key(&key),
                 to,
-                kind,
                 title,
-                body,
-                options,
+                app,
+                blocks,
             },
         )
         .await?;
@@ -343,13 +339,22 @@ async fn requests(
     ))
 }
 
+/// A value per answer block id, or the human's own words.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answering {
-    kind: AnswerKind,
-    index: Option<usize>,
-    text: Option<String>,
-    note: Option<String>,
+    #[serde(default)]
+    values: BTreeMap<String, BlockValue>,
+    words: Option<String>,
+}
+
+impl From<Answering> for AnswerDraft {
+    fn from(a: Answering) -> AnswerDraft {
+        AnswerDraft {
+            values: a.values,
+            words: a.words,
+        }
+    }
 }
 
 async fn answer_request(
@@ -358,23 +363,13 @@ async fn answer_request(
     Path(id): Path<String>,
     body: Body<Answering>,
 ) -> Result<Json<Value>> {
-    let Answering {
-        kind,
-        index,
-        text,
-        note,
-    } = json_body(body)?;
+    let answer = json_body(body)?.into();
     let events = state
         .apply(
             &me,
             Command::AnswerRequest {
                 id: id.clone(),
-                answer: AnswerDraft {
-                    kind,
-                    index,
-                    text,
-                    note,
-                },
+                answer,
             },
         )
         .await?;
@@ -425,12 +420,7 @@ async fn resolve_request(
     } = json_body(body)?;
     let resolution = match (outcome, answer) {
         (ResolveOutcome::AnsweredElsewhere, Some(a)) => Resolution::AnsweredElsewhere {
-            answer: AnswerDraft {
-                kind: a.kind,
-                index: a.index,
-                text: a.text,
-                note: a.note,
-            },
+            answer: a.into(),
             note: note.unwrap_or_default(),
         },
         (ResolveOutcome::AnsweredElsewhere, None) => {

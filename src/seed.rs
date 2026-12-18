@@ -11,8 +11,7 @@ use crate::apply::apply_in;
 use crate::auth;
 use crate::error::{Error, Result};
 use crate::model::{
-    Actor, AnswerDraft, AnswerKind, Command, Event, IssueDraft, IssuePatch, RequestKind,
-    RequestOption, Status,
+    Actor, AnswerDraft, Block, BlockValue, Command, Event, IssueDraft, IssuePatch, Status,
 };
 use crate::store::{IssueFilter, SqliteStore, Store};
 
@@ -457,17 +456,18 @@ struct Req {
     issue: &'static str,
     from: &'static str,
     to: &'static str,
-    kind: RequestKind,
     at: i64,
     title: &'static str,
+    /// The context, shown first as a text block.
     html: &'static str,
-    /// Label and whether it is the recommended one. Choices only.
-    options: &'static [(&'static str, bool)],
+    /// The answer blocks, as JSON.
+    ask: &'static str,
     answer: Option<Ans>,
 }
 
+/// An approval's answer.
 struct Ans {
-    kind: AnswerKind,
+    approved: bool,
     note: &'static str,
     at: i64,
 }
@@ -478,11 +478,10 @@ const REQUESTS: [Req; 5] = [
         issue: "ZIR-12",
         from: "a2",
         to: "u1",
-        kind: RequestKind::Approval,
         at: 24,
         title: "Approve the change-log schema",
         html: "<p>One <code>changes</code> table: <code>seq</code> (the cursor), <code>actor</code>, <code>entity</code>, <code>entity_id</code>, <code>op</code>, <code>data</code> (JSON diff) and <code>at</code>.</p><p>Feeds filter by relevance at read time, so a write is always one insert. If you approve, I merge the migration. If not, tell me what to change.</p>",
-        options: &[],
+        ask: r#"[{"type": "approval", "label": "Merge the migration"}]"#,
         answer: None,
     },
     Req {
@@ -490,15 +489,14 @@ const REQUESTS: [Req; 5] = [
         issue: "ZIR-15",
         from: "a1",
         to: "u1",
-        kind: RequestKind::Choice,
         at: 58,
         title: "How should the inbox order requests?",
         html: "<p>An agent blocks while it waits, so waiting time matters more than recency.</p>",
-        options: &[
-            ("Oldest first: the agent that has waited longest comes first", true),
-            ("Newest first", false),
-            ("Group by issue, then oldest first", false),
-        ],
+        ask: r#"[{"type": "choice", "options": [
+            {"label": "Oldest first: the agent that has waited longest comes first", "recommended": true},
+            {"label": "Newest first"},
+            {"label": "Group by issue, then oldest first"}
+        ]}]"#,
         answer: None,
     },
     Req {
@@ -506,11 +504,14 @@ const REQUESTS: [Req; 5] = [
         issue: "REF-21",
         from: "a3",
         to: "u1",
-        kind: RequestKind::Question,
         at: 175,
         title: "Which tags should rank above description matches?",
         html: "<p>I can boost only <code>concept:</code> tags, all tags, or a list you give me.</p>",
-        options: &[],
+        ask: r#"[{"type": "multi", "label": "Rank above description matches", "options": [
+            {"label": "concept: tags", "recommended": true},
+            {"label": "topic: tags"},
+            {"label": "person: tags"}
+        ]}]"#,
         answer: None,
     },
     Req {
@@ -518,11 +519,10 @@ const REQUESTS: [Req; 5] = [
         issue: "REF-25",
         from: "a1",
         to: "u2",
-        kind: RequestKind::Approval,
         at: 38,
         title: "Retry failed video downloads with the yt-dlp fallback?",
         html: "<p>The main downloader fails on 4 of 9 test posts. The fallback fixes all of them, but adds 3 s per post.</p>",
-        options: &[],
+        ask: r#"[{"type": "approval", "label": "Use the fallback"}]"#,
         answer: None,
     },
     Req {
@@ -530,18 +530,29 @@ const REQUESTS: [Req; 5] = [
         issue: "ZIR-3",
         from: "a2",
         to: "u1",
-        kind: RequestKind::Approval,
         at: 5900,
         title: "Use one SQLite file in WAL mode?",
         html: "<p>WAL lets readers keep reading while one writer appends.</p>",
-        options: &[],
+        ask: r#"[{"type": "approval"}]"#,
         answer: Some(Ans {
-            kind: AnswerKind::Approve,
+            approved: true,
             note: "Yes. Keep the path configurable.",
             at: 5880,
         }),
     },
 ];
+
+const APPROVAL: &str = "approval";
+
+fn request_blocks(req: &Req) -> Result<Vec<Block>> {
+    let mut blocks = vec![Block::Text {
+        text: markdown(req.html),
+    }];
+    let ask: Vec<Block> = serde_json::from_str(req.ask)
+        .map_err(|e| Error::Internal(format!("seed: request {}: {e}", req.id)))?;
+    blocks.extend(ask);
+    Ok(blocks)
+}
 
 /// The handcrafted histories: (key, created by, created at, beats).
 /// Times are minutes before now.
@@ -859,17 +870,9 @@ pub fn seed_demo(store: &SqliteStore, now: i64) -> Result<Seeded> {
                 Command::CreateRequest {
                     issue_key: key.clone(),
                     to: member_id(req.to)?,
-                    kind: req.kind,
                     title: req.title.into(),
-                    body: markdown(req.html),
-                    options: req
-                        .options
-                        .iter()
-                        .map(|(label, recommended)| RequestOption {
-                            label: (*label).into(),
-                            recommended: *recommended,
-                        })
-                        .collect(),
+                    app: None,
+                    blocks: request_blocks(req)?,
                 },
             ),
             Beat::Answer(req) => {
@@ -886,12 +889,13 @@ pub fn seed_demo(store: &SqliteStore, now: i64) -> Result<Seeded> {
                     &answer.at,
                     Command::AnswerRequest {
                         id,
-                        answer: AnswerDraft {
-                            kind: answer.kind,
-                            index: None,
-                            text: None,
-                            note: Some(answer.note.into()),
-                        },
+                        answer: AnswerDraft::value(
+                            APPROVAL,
+                            BlockValue::Approval {
+                                approved: answer.approved,
+                                note: Some(answer.note.into()),
+                            },
+                        ),
                     },
                 )
             }
@@ -1107,16 +1111,25 @@ mod tests {
             .collect();
         assert_eq!(answered.len(), 1);
         let answer = answered[0].answer.as_ref().unwrap();
-        assert_eq!(answer.draft.kind, AnswerKind::Approve);
         assert_eq!(
-            answer.draft.note.as_deref(),
-            Some("Yes. Keep the path configurable.")
+            answer.draft.values[APPROVAL],
+            BlockValue::Approval {
+                approved: true,
+                note: Some("Yes. Keep the path configurable.".into())
+            }
         );
         assert_eq!((&answer.by, answer.at), (&unai, NOW - 5880 * MINUTE_MS));
 
-        let choice = all.iter().find(|r| r.kind == RequestKind::Choice).unwrap();
-        assert_eq!(choice.options.len(), 3);
-        assert!(choice.options[0].recommended);
+        let options = all
+            .iter()
+            .flat_map(|r| &r.blocks)
+            .find_map(|b| match b {
+                Block::Choice { options, .. } => Some(options),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(options.len(), 3);
+        assert!(options[0].recommended);
     }
 
     #[test]
