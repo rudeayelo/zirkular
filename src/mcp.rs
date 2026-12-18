@@ -408,7 +408,7 @@ struct ConnectArgs {
 #[tool_router]
 impl Zirkular {
     #[tool(
-        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Use it to find ids for `assignee_id`, `ask_human.to` and `@{id}` mentions.",
+        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Personal projects show `owner_id` and `agents`. Ids for `assignee_id`, `ask_human.to`, `@{id}`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_workspace(

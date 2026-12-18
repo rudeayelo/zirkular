@@ -1842,3 +1842,46 @@ async fn the_descriptions_say_what_an_agent_must_check_before_acting() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn the_workspace_lists_who_can_see_a_personal_project_only_to_those_who_can_see_it() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let forge_id = my_id(&server, &forge).await;
+    let ana_id = my_id(&server, &ana).await;
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let mine = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner_id"] == workspace["me"])
+        .unwrap()
+        .clone();
+    server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": mine["id"], "invite": [forge_id]}),
+        )
+        .await;
+
+    for who in [&ana, &forge] {
+        let workspace = server.ok(who, "get_workspace", json!({})).await;
+        let seen = workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == mine["id"])
+            .unwrap_or_else(|| panic!("{workspace}"));
+        assert_eq!(seen["owner_id"], json!(ana_id), "{seen}");
+        assert_eq!(seen["agents"], json!([forge_id]), "{seen}");
+    }
+    let workspace = server.ok(&spark, "get_workspace", json!({})).await;
+    assert!(!workspace.to_string().contains(&ana_id) || workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["id"] != mine["id"]));
+}
