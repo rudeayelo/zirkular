@@ -1,0 +1,387 @@
+//! Endpoints for getting people and agents in, and for requests and pausing.
+
+use axum::extract::{Path, State};
+use axum::http::header::{HOST, SET_COOKIE};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{changed, normalized_key, not_found, payload_id, query, written, Body, Params};
+use crate::access;
+use crate::error::{Error, Result};
+use crate::model::{
+    Actor, AnswerDraft, AnswerKind, Command, Request, RequestKind, RequestOption, RequestState,
+};
+use crate::server::{blocking, is_https, json_body, session_cookie, AppState, Auth};
+use crate::store::RequestFilter;
+
+/// Where invite links point, when the server cannot tell from the request.
+pub const PUBLIC_URL_ENV: &str = "ZIRKULAR_PUBLIC_URL";
+const INVITE_PATH: &str = "invite";
+const FILTER_ME: &str = "me";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/invites", post(create_invite))
+        .route("/api/invites/{code}", get(invite_status))
+        .route("/api/invites/{code}/accept", post(accept_invite))
+        .route("/api/connect-codes", post(create_connect_code))
+        .route("/api/connect", post(connect))
+        .route("/api/members/{id}", patch(update_member))
+        .route("/api/members/{id}/revoke", post(revoke_member))
+        .route("/api/issues/{key}/requests", post(create_request))
+        .route("/api/issues/{key}/pause", post(pause))
+        .route("/api/issues/{key}/resume", post(resume))
+        .route("/api/requests", get(requests))
+        .route("/api/requests/{id}/answer", post(answer_request))
+}
+
+/// A write the server did for an actor that is not a member: the code in the
+/// request is its credential. Streams wake up like for any other write.
+async fn as_system<T, F>(state: &AppState, f: F) -> Result<T>
+where
+    F: FnOnce(&dyn crate::store::Store) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let store = state.store.clone();
+    let out = blocking(move || f(&*store)).await?;
+    state.hub.wrote();
+    Ok(out)
+}
+
+// ---- invites ----
+
+/// `https://host`, from the environment or else from the request.
+fn public_base(headers: &HeaderMap) -> String {
+    if let Ok(url) = std::env::var(PUBLIC_URL_ENV) {
+        return url.trim_end_matches('/').to_string();
+    }
+    let host = headers
+        .get(HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("http");
+    format!("{scheme}://{host}")
+}
+
+pub fn invite_url(base: &str, code: &str) -> String {
+    format!("{}/{INVITE_PATH}/{code}", base.trim_end_matches('/'))
+}
+
+async fn create_invite(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>)> {
+    let store = state.store.clone();
+    let issued = blocking(move || access::create_invite(&*store, &Actor::Member(me.id))).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "url": invite_url(&public_base(&headers), &issued.code),
+            "code": issued.code,
+            "expires_at": issued.expires_at,
+        })),
+    ))
+}
+
+async fn invite_status(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+) -> Result<Json<access::InviteStatus>> {
+    let store = state.store.clone();
+    Ok(Json(
+        blocking(move || access::invite_status(&*store, &code, crate::now_ms())).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Acceptance {
+    name: String,
+    email: String,
+    password: String,
+}
+
+async fn accept_invite(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+    body: Body<Acceptance>,
+) -> Result<Response> {
+    let Acceptance {
+        name,
+        email,
+        password,
+    } = json_body(body)?;
+    let (member, secret) = as_system(&state, move |store| {
+        access::accept_invite(store, &code, &name, &email, &password)
+    })
+    .await?;
+    let cookie = session_cookie(
+        &secret,
+        crate::auth::SESSION_TTL_MS / 1000,
+        is_https(&headers),
+    );
+    Ok((StatusCode::CREATED, [(SET_COOKIE, cookie)], Json(member)).into_response())
+}
+
+// ---- connect codes ----
+
+async fn create_connect_code(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<access::IssuedCode>)> {
+    let store = state.store.clone();
+    let issued =
+        blocking(move || access::create_connect_code(&*store, &Actor::Member(me.id))).await?;
+    Ok((StatusCode::CREATED, Json(issued)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    code: String,
+    name: String,
+    avatar: String,
+}
+
+async fn connect(
+    State(state): State<AppState>,
+    body: Body<Connection>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let Connection { code, name, avatar } = json_body(body)?;
+    let (token, member) = as_system(&state, move |store| {
+        access::connect(store, &code, &name, &avatar)
+    })
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "token": token, "member": member })),
+    ))
+}
+
+// ---- members ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileChanges {
+    name: Option<String>,
+    short: Option<String>,
+    avatar: Option<String>,
+}
+
+async fn read_member(state: &AppState, id: &str) -> Result<crate::model::Member> {
+    let store = state.store.clone();
+    let id = id.to_string();
+    blocking(move || store.member(&id)?.ok_or_else(|| not_found("member", &id))).await
+}
+
+async fn update_member(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Body<ProfileChanges>,
+) -> Result<Json<Value>> {
+    let ProfileChanges {
+        name,
+        short,
+        avatar,
+    } = json_body(body)?;
+    let events = state
+        .apply(
+            &me,
+            Command::UpdateMember {
+                id: id.clone(),
+                name,
+                short,
+                avatar,
+            },
+        )
+        .await?;
+    Ok(changed("member", read_member(&state, &id).await?, &events))
+}
+
+async fn revoke_member(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let events = state
+        .apply(&me, Command::RevokeMember { id: id.clone() })
+        .await?;
+    Ok(changed("member", read_member(&state, &id).await?, &events))
+}
+
+// ---- requests ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewRequest {
+    to: String,
+    #[serde(rename = "type")]
+    kind: RequestKind,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    options: Vec<RequestOption>,
+}
+
+async fn read_request(state: &AppState, id: &str) -> Result<Request> {
+    let store = state.store.clone();
+    let id = id.to_string();
+    blocking(move || store.request(&id)?.ok_or_else(|| not_found("request", &id))).await
+}
+
+async fn create_request(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    body: Body<NewRequest>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let NewRequest {
+        to,
+        kind,
+        title,
+        body,
+        options,
+    } = json_body(body)?;
+    let events = state
+        .apply(
+            &me,
+            Command::CreateRequest {
+                issue_key: normalized_key(&key),
+                to,
+                kind,
+                title,
+                body,
+                options,
+            },
+        )
+        .await?;
+    let request = read_request(&state, &payload_id(&events)?).await?;
+    Ok(written("request", request, &events))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestQuery {
+    /// A member id, or `me`.
+    to: Option<String>,
+    from: Option<String>,
+    state: Option<String>,
+}
+
+async fn requests(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    params: Params<RequestQuery>,
+) -> Result<Json<Vec<Request>>> {
+    let q = query(params)?;
+    let member = |value: String| {
+        if value == FILTER_ME {
+            me.id.clone()
+        } else {
+            value
+        }
+    };
+    let filter = RequestFilter {
+        to: q.to.map(member),
+        from: q.from.map(member),
+        state: q
+            .state
+            .map(|s| {
+                RequestState::parse(&s)
+                    .ok_or_else(|| Error::Invalid("state must be pending or answered".into()))
+            })
+            .transpose()?,
+    };
+    let store = state.store.clone();
+    Ok(Json(blocking(move || store.requests(&filter)).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answering {
+    kind: AnswerKind,
+    index: Option<usize>,
+    text: Option<String>,
+    note: Option<String>,
+}
+
+async fn answer_request(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Body<Answering>,
+) -> Result<Json<Value>> {
+    let Answering {
+        kind,
+        index,
+        text,
+        note,
+    } = json_body(body)?;
+    let events = state
+        .apply(
+            &me,
+            Command::AnswerRequest {
+                id: id.clone(),
+                answer: AnswerDraft {
+                    kind,
+                    index,
+                    text,
+                    note,
+                },
+            },
+        )
+        .await?;
+    Ok(changed(
+        "request",
+        read_request(&state, &id).await?,
+        &events,
+    ))
+}
+
+// ---- pausing ----
+
+async fn set_paused(
+    me: crate::model::Member,
+    state: AppState,
+    key: String,
+    paused: bool,
+) -> Result<Json<Value>> {
+    let key = normalized_key(&key);
+    let command = if paused {
+        Command::PauseIssue { key: key.clone() }
+    } else {
+        Command::ResumeIssue { key: key.clone() }
+    };
+    let events = state.apply(&me, command).await?;
+    let store = state.store.clone();
+    let issue =
+        blocking(move || store.issue(&key)?.ok_or_else(|| not_found("issue", &key))).await?;
+    Ok(changed("issue", issue, &events))
+}
+
+async fn pause(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    set_paused(me, state, key, true).await
+}
+
+async fn resume(
+    Auth(me): Auth,
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    set_paused(me, state, key, false).await
+}

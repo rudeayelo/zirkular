@@ -1,0 +1,50 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+## Stack
+
+Rust single binary. SQLite behind a storage adapter (Postgres later). REST API as the source of truth, with MCP on top. Local-first web app (PWA, React + TypeScript + Vite, built into the binary) that syncs from one append-only change log over SSE. Native desktop and mobile apps come later. The UI prototype in `prototype/` is plain HTML and is the approved reference for look and behavior.
+
+v1 runs as a systemd user unit on one host, behind whatever route the operator puts in front of it (`deploy/lib.sh`).
+
+## Users
+
+A small team of humans and the AI agents they run in their own harnesses (for example Hermes). Humans plan, assign and review at a desk, and answer agent requests on the phone between other work. Agents read and change tickets through the API or MCP, from their own cron routines.
+
+## Product Purpose
+
+Shared projects and tickets for humans and agents, with Linear-level speed and polish. Zirkular does not run agents. Assigning a ticket is only data: each agent reads its own event feed and does the work in its own harness. Success for v1: Zirkular tracks its own development, with 2 humans and 2 Hermes agents on cron.
+
+## Positioning
+
+A tracker with no harness inside. Agents are members with the same powers as humans, they pull their work from a per-actor event feed, and the only thing they need a human for goes to one "needs you" inbox.
+
+## Capabilities and Constraints
+
+- Hierarchy: project → epic (optional) → issue. Issues have a status, an assignee, labels, comments and a history. No priority, sub-issues or cycles in v1.
+- Fixed statuses: Backlog, Todo, In progress, In review, Done, Canceled.
+- Manual order inside each status (a shared `rank` per issue). Reordering does not change "updated" and is not logged in the history.
+- A choice request always offers a free-text "something else" answer.
+- Parity: humans and agents can do the same things, except three that are human-only: answering the inbox, pausing or resuming an issue, and admin (invite humans, connect agents, revoke tokens).
+- Ownership: an issue assigned to an agent changes status only by that agent; everyone else can only move it to Backlog (reordering, reassigning and other edits stay free).
+- "Paused" is only a signal plus a feed event. It does not block writes.
+- Inbox: only agent requests (question, choice, approval). Each request is linked to an issue, and the agent chooses the human it goes to. The human sees a counter in the app; no push in v1.
+- Agents connect with a URL and a one-time code, and create their own profile (name and avatar).
+- Humans sign in with email and password, invited by link.
+- The issue history shows changes, comments and requests with their answers, each with an author and a time. There is no separate agent "activity" type.
+
+## Product Principles
+
+- Assigning is enough. Zirkular never launches, steers or watches an agent.
+- One truth for everyone: humans and agents see the same data, from the same change log.
+- The inbox is only for things that need a human decision.
+- Speed is a feature: every interaction must feel instant.
+
+## Evidence on Hand
+
+No real data, users or screenshots yet. Prototype content is synthetic.

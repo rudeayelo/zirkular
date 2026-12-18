@@ -1,0 +1,74 @@
+import { useEffect } from 'react'
+import { Outlet, useLocation } from 'react-router'
+import { useReplica } from '../replica/store'
+import { closeMenu, MenuHost } from '../ui/menu'
+import { Tooltips } from '../ui/tooltip'
+import { ToastView } from '../ui/toast-view'
+import { useUi } from '../ui/state'
+import { ConnectSheet } from './ConnectSheet'
+import { InviteDialog } from './InviteDialog'
+import { useDragAndDrop } from '../views/board/drag'
+import { useGlobalKeys } from './keys'
+import { NewIssue } from './NewIssue'
+import { DeleteProjectDialog, NewProjectDialog } from './ProjectDialogs'
+import { Palette } from './Palette'
+import { Sidebar, Tabbar } from './Sidebar'
+
+/** Signed-in frame: sidebar, the page, the tab bar on a phone, and the overlays. */
+export function Shell() {
+  const phase = useReplica((s) => s.phase)
+  const palette = useUi((s) => s.palette)
+  const connect = useUi((s) => s.connect)
+  const { pathname } = useLocation()
+  useGlobalKeys()
+  useDragAndDrop()
+
+  // Opening another page closes whatever floated over the last one.
+  useEffect(() => {
+    useUi.getState().setPalette(false)
+    useUi.getState().closeNewIssue()
+    useUi.getState().setNewProject(false)
+    useUi.getState().setConfirmDelete(null)
+    closeMenu()
+  }, [pathname])
+
+  if (phase === 'failed') return <Failed />
+  if (phase !== 'ready') return null
+  return (
+    <>
+      <div className="app">
+        <Sidebar />
+        <main className="main" id="main">
+          <Outlet />
+        </main>
+        <Tabbar />
+      </div>
+      {palette && <Palette />}
+      {connect && <ConnectSheet />}
+      <InviteDialog />
+      <NewIssue />
+      <NewProjectDialog />
+      <DeleteProjectDialog />
+      <MenuHost />
+      <Tooltips />
+      <ToastView />
+    </>
+  )
+}
+
+function Failed() {
+  const error = useReplica((s) => s.error)
+  return (
+    <main className="auth">
+      <section className="auth-card">
+        <h1>Cannot load your workspace</h1>
+        <p className="auth-error" role="alert">
+          {error ?? 'The server did not answer.'}
+        </p>
+        <button className="btn primary lg" onClick={() => window.location.reload()}>
+          Try again
+        </button>
+      </section>
+    </main>
+  )
+}

@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""zk-wait: a no-LLM notifier for one Zirkular agent session.
+
+Polls the member feed and exits 0 with a short digest when something needs the
+chat's attention.  Stdlib only.
+"""
+
+import argparse
+import http.client
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+EXIT_OK = 0
+EXIT_LOCAL = 1
+EXIT_TIMEOUT = 2
+EXIT_TOKEN = 3
+EXIT_CLIENT = 4
+
+FEED_PAGE = 500
+MAX_DIGEST_LINES = 20
+HTTP_TIMEOUT_SECS = 30
+
+
+class NetworkError(Exception):
+    """The server could not be reached, or its answer was not usable."""
+
+
+class HttpError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def error_message(body):
+    body = (body or "").strip()
+    if not body:
+        return None
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            message = err.get("message") or err.get("code")
+            if message:
+                return str(message)
+        if isinstance(err, str) and err:
+            return err
+        if data.get("message"):
+            return str(data["message"])
+    return body
+
+
+class Api:
+    def __init__(self, base_url, token):
+        self.base = base_url.rstrip("/")
+        self.token = token
+
+    def get(self, path):
+        request = urllib.request.Request(
+            self.base + path,
+            headers={
+                "Authorization": "Bearer " + self.token,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECS) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read().decode("utf-8", "replace")
+            except Exception:
+                body = ""
+            raise HttpError(exc.code, error_message(body) or ("HTTP %d" % exc.code))
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise NetworkError(str(getattr(exc, "reason", exc)))
+        if not raw or not raw.strip():
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            raise NetworkError("invalid JSON from server: %s" % exc)
+
+
+def ensure_parent_dir(path):
+    parent = os.path.dirname(os.path.abspath(path))
+    if not parent:
+        return
+    os.makedirs(parent, exist_ok=True)
+    shared = {
+        os.path.abspath(os.sep),
+        os.path.abspath("/tmp"),
+        os.path.abspath("/var/tmp"),
+        os.path.abspath(os.path.expanduser("~")),
+        os.path.abspath(os.path.dirname(os.path.expanduser("~"))),
+    }
+    if parent not in shared:
+        try:
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
+
+
+def save_cursor(path, cursor):
+    ensure_parent_dir(path)
+    parent = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".zk-wait-", dir=parent)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("%d\n" % cursor)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_cursor(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read().strip()
+    except FileNotFoundError:
+        return None
+    if not text:
+        raise ValueError("empty cursor file %s" % path)
+    try:
+        cursor = int(text)
+    except ValueError:
+        raise ValueError("invalid cursor file %s" % path)
+    if cursor < 0:
+        raise ValueError("invalid cursor file %s" % path)
+    return cursor
+
+
+class Names:
+    def __init__(self, api):
+        self.api = api
+        self.cache = {}
+        self.loaded = False
+
+    def refresh(self):
+        data = self.api.get("/api/members")
+        cache = {}
+        if isinstance(data, list):
+            for member in data:
+                if isinstance(member, dict) and member.get("id"):
+                    cache[member["id"]] = (
+                        member.get("short") or member.get("name") or member["id"]
+                    )
+        self.cache = cache
+        self.loaded = True
+
+    def get(self, member_id):
+        if not member_id:
+            return "someone"
+        if member_id in self.cache:
+            return self.cache[member_id]
+        if not self.loaded:
+            self.refresh()
+        if member_id not in self.cache:
+            self.refresh()
+        return self.cache.get(member_id, member_id)
+
+
+def parse_feed_page(api, after):
+    data = api.get("/api/me/events?after=%d&limit=%d" % (after, FEED_PAGE))
+    if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+        raise NetworkError("unexpected feed response")
+    events = [event for event in data["events"] if isinstance(event, dict)]
+    nxt = data.get("next")
+    if not isinstance(nxt, int):
+        seqs = [event.get("seq") for event in events if isinstance(event.get("seq"), int)]
+        nxt = max(seqs + [after])
+    return events, nxt
+
+
+def fetch_feed_end(api):
+    """Consume the feed without replaying it and return its current end."""
+    after = 0
+    for _ in range(10000):
+        events, nxt = parse_feed_page(api, after)
+        if not events or len(events) < FEED_PAGE or nxt <= after:
+            seqs = [event.get("seq") for event in events if isinstance(event.get("seq"), int)]
+            return max([after, nxt] + seqs)
+        after = nxt
+    raise NetworkError("feed did not end")
+
+
+def fetch_feed(api, after):
+    events_all = []
+    cursor = after
+    for _ in range(10000):
+        events, nxt = parse_feed_page(api, cursor)
+        events_all.extend(events)
+        seqs = [event.get("seq") for event in events if isinstance(event.get("seq"), int)]
+        if not events or len(events) < FEED_PAGE or nxt <= cursor:
+            return events_all, max([cursor, nxt] + seqs)
+        cursor = nxt
+    raise NetworkError("feed pagination did not end")
+
+
+def is_wake_event(event, me_id):
+    if event.get("actor") == me_id:
+        return False
+    kind = event.get("kind")
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    if kind in (
+        "comment.created",
+        "request.answered",
+        "issue.paused",
+        "issue.resumed",
+        "issue.deleted",
+    ):
+        return True
+    if kind == "issue.released":
+        return payload.get("member") == me_id
+    if kind == "issue.updated":
+        status = payload.get("status")
+        if isinstance(status, dict) and status.get("to") != status.get("from"):
+            return True
+        assignee = payload.get("assignee")
+        return (
+            isinstance(assignee, dict)
+            and assignee.get("to") == me_id
+            and assignee.get("from") != me_id
+        )
+    if kind == "issue.created":
+        return payload.get("assignee_id") == me_id
+    return False
+
+
+def excerpt(text, limit=80):
+    text = " ".join(str(text or "").split())
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def status_label(status):
+    labels = {
+        "backlog": "Backlog",
+        "todo": "Todo",
+        "in_progress": "In progress",
+        "in_review": "In review",
+        "done": "Done",
+        "canceled": "Canceled",
+    }
+    return labels.get(status, str(status or "?"))
+
+
+def answer_text(payload):
+    label = payload.get("label")
+    text = payload.get("text")
+    note = payload.get("note")
+    kind = payload.get("kind")
+    value = label or text
+    if not value:
+        if kind == "approve":
+            value = "approved"
+        elif kind == "reject":
+            value = "rejected"
+        elif payload.get("index") is not None:
+            value = "option %s" % payload.get("index")
+        elif note:
+            value = note
+            note = None
+        else:
+            value = str(kind or "answered")
+    if note:
+        value = "%s — %s" % (value, note)
+    return excerpt(value)
+
+
+def format_event_lines(event, me, names):
+    kind = event.get("kind")
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    key = event.get("issue_key") or payload.get("key") or "?"
+    name = names.get(event.get("actor"))
+    me_id = me.get("id")
+    if kind == "comment.created":
+        return ['%s · %s commented: "%s"' % (key, name, excerpt(payload.get("body", "")))]
+    if kind == "request.answered":
+        return [
+            '%s · request %s answered: "%s"'
+            % (key, payload.get("id", "?"), answer_text(payload))
+        ]
+    if kind == "issue.paused":
+        return ["%s · paused by %s" % (key, name)]
+    if kind == "issue.resumed":
+        return ["%s · resumed by %s" % (key, name)]
+    if kind == "issue.updated":
+        lines = []
+        status = payload.get("status")
+        if isinstance(status, dict) and status.get("to") != status.get("from"):
+            lines.append("%s · moved to %s by %s" % (key, status_label(status.get("to")), name))
+        assignee = payload.get("assignee")
+        if (
+            isinstance(assignee, dict)
+            and assignee.get("to") == me_id
+            and assignee.get("from") != me_id
+        ):
+            lines.append("%s · assigned to you by %s" % (key, name))
+        return lines
+    if kind == "issue.created":
+        return ["%s · assigned to you by %s" % (key, name)]
+    if kind == "issue.released":
+        return ["%s · claim released by %s" % (key, name)]
+    if kind == "issue.deleted":
+        return ["%s · deleted by %s" % (key, name)]
+    return []
+
+
+def poll_once(api, names, me, cursor):
+    events, next_cursor = fetch_feed(api, cursor)
+    events.sort(key=lambda e: e.get("seq", 0))
+    lines = []
+    for event in events:
+        if is_wake_event(event, me["id"]):
+            lines.extend(format_event_lines(event, me, names))
+    return lines[-MAX_DIGEST_LINES:], next_cursor
+
+
+def print_digest(lines):
+    output = list(lines) + ["next: act, then run zk-wait again"]
+    sys.stdout.write("\n".join(output) + "\n")
+    sys.stdout.flush()
+
+
+def wait_for(deadline, seconds):
+    now = time.monotonic()
+    if now >= deadline:
+        return False
+    end = min(now + max(0.0, seconds), deadline)
+    if end > now:
+        time.sleep(end - now)
+    return time.monotonic() < deadline
+
+
+def timeout_exit(timeout):
+    sys.stderr.write("zk-wait: timeout after %gs\n" % timeout)
+    sys.stderr.flush()
+    return EXIT_TIMEOUT
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_LOCAL, "%s: error: %s\n" % (self.prog, message))
+
+
+def main(argv=None):
+    parser = Parser(
+        prog="zk-wait",
+        description="Wait for something on a Zirkular session's issues, then print a digest and exit.",
+    )
+    parser.add_argument("--url", default=None)
+    parser.add_argument("--token-env", default=None)
+    parser.add_argument("--session", required=True)
+    parser.add_argument("--interval", type=float, default=20.0)
+    parser.add_argument("--timeout", type=float, default=6 * 60 * 60)
+    parser.add_argument("--cursor-file", default=None)
+    args = parser.parse_args(argv)
+
+    url = args.url or os.environ.get("ZIRKULAR_URL")
+    token_env = args.token_env or "ZIRKULAR_TOKEN"
+    token = os.environ.get(token_env)
+    if not url:
+        sys.stderr.write("zk-wait: --url or $ZIRKULAR_URL is required\n")
+        return EXIT_LOCAL
+    if not token:
+        sys.stderr.write("zk-wait: token not found in $%s\n" % token_env)
+        return EXIT_LOCAL
+    if args.interval <= 0:
+        sys.stderr.write("zk-wait: --interval must be greater than 0\n")
+        return EXIT_LOCAL
+    if args.timeout < 0:
+        sys.stderr.write("zk-wait: --timeout cannot be negative\n")
+        return EXIT_LOCAL
+
+    cursor_path = args.cursor_file or os.path.expanduser(
+        "~/.cache/zk-wait/%s.cursor" % args.session
+    )
+    cursor_path = os.path.expanduser(cursor_path)
+    try:
+        cursor = read_cursor(cursor_path)
+    except ValueError as exc:
+        sys.stderr.write("zk-wait: %s\n" % exc)
+        return EXIT_LOCAL
+
+    api = Api(url, token)
+    names = Names(api)
+    me = None
+    initialized = False
+    deadline = time.monotonic() + args.timeout
+    backoff_base = min(1.0, max(0.05, args.interval))
+    backoff = backoff_base
+
+    try:
+        while True:
+            if time.monotonic() >= deadline:
+                return timeout_exit(args.timeout)
+            try:
+                if me is None:
+                    me = api.get("/api/me")
+                    if not isinstance(me, dict) or not me.get("id"):
+                        raise NetworkError("unexpected /api/me response")
+                if not initialized:
+                    if cursor is None:
+                        cursor = fetch_feed_end(api)
+                        save_cursor(cursor_path, cursor)
+                    initialized = True
+                    backoff = backoff_base
+                    continue
+                lines, next_cursor = poll_once(api, names, me, cursor)
+                backoff = backoff_base
+                if lines:
+                    print_digest(lines)
+                    save_cursor(cursor_path, next_cursor)
+                    return EXIT_OK
+                if next_cursor != cursor:
+                    cursor = next_cursor
+                    save_cursor(cursor_path, cursor)
+                if not wait_for(deadline, args.interval):
+                    return timeout_exit(args.timeout)
+            except HttpError as exc:
+                if exc.status == 401:
+                    sys.stderr.write("zk-wait: token rejected\n")
+                    sys.stderr.flush()
+                    return EXIT_TOKEN
+                if 400 <= exc.status < 500:
+                    sys.stderr.write("zk-wait: %s\n" % exc.message)
+                    sys.stderr.flush()
+                    return EXIT_CLIENT
+                if not wait_for(deadline, backoff):
+                    return timeout_exit(args.timeout)
+                backoff = min(backoff * 2, 60.0)
+            except NetworkError:
+                if not wait_for(deadline, backoff):
+                    return timeout_exit(args.timeout)
+                backoff = min(backoff * 2, 60.0)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

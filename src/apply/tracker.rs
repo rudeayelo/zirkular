@@ -1,0 +1,1444 @@
+//! Commands for projects, epics, labels, issues and comments.
+
+use super::claims::release_on_close;
+use super::{changed, required, Decision, Who};
+use crate::error::{Error, Result};
+use crate::events::{
+    self, CommentCreated, Delta, EpicCreated, EpicUpdated, IssueCreated, IssueDeleted, IssueRanked,
+    IssueUpdated, LabelCreated, ProjectCreated, ProjectDeleted, ProjectUpdated,
+};
+use crate::model::{
+    sorted_labels, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry, MemberId, Project,
+    Status,
+};
+use crate::rank;
+use crate::store::Tx;
+
+const MAX_NAME_CHARS: usize = 120;
+const MAX_TITLE_CHARS: usize = 300;
+const MAX_TEXT_CHARS: usize = 100_000;
+const MENTION_OPEN: &str = "@{";
+const MIN_KEY_CHARS: usize = 2;
+const MAX_KEY_CHARS: usize = 8;
+
+/// A trimmed, non-empty name of at most `MAX_NAME_CHARS` characters.
+fn name_field(value: &str, field: &str) -> Result<String> {
+    let value = required(value, field)?;
+    if value.chars().count() > MAX_NAME_CHARS {
+        return Err(Error::Invalid(format!(
+            "{field} must have at most {MAX_NAME_CHARS} characters"
+        )));
+    }
+    Ok(value)
+}
+
+/// Upper case letters and digits, starting with a letter: `ZIR`, `REF2`.
+fn project_key(key: &str) -> Result<String> {
+    let key = key.trim().to_uppercase();
+    let well_formed = (MIN_KEY_CHARS..=MAX_KEY_CHARS).contains(&key.chars().count())
+        && key.starts_with(|c: char| c.is_ascii_uppercase())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    if well_formed {
+        Ok(key)
+    } else {
+        Err(Error::Invalid(format!(
+            "project key must be {MIN_KEY_CHARS} to {MAX_KEY_CHARS} letters or digits and start with a letter"
+        )))
+    }
+}
+
+/// A project by id or by key (`ZIR`, in any case).
+fn project_ref(tx: &mut dyn Tx, id_or_key: &str) -> Result<Option<Project>> {
+    match tx.project_by_id(id_or_key)? {
+        Some(project) => Ok(Some(project)),
+        None => tx.project_by_key(&id_or_key.trim().to_uppercase()),
+    }
+}
+
+fn find_project(tx: &mut dyn Tx, id: &str) -> Result<Project> {
+    project_ref(tx, id)?.ok_or_else(|| Error::NotFound(format!("project {id} not found")))
+}
+
+fn find_epic(tx: &mut dyn Tx, id: &str) -> Result<Epic> {
+    tx.epic(id)?
+        .ok_or_else(|| Error::NotFound(format!("epic {id} not found")))
+}
+
+pub(super) fn create_project(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    key: &str,
+    name: &str,
+) -> Result<Decision> {
+    let key = project_key(key)?;
+    let name = name_field(name, "name")?;
+    if tx.project_key_used(&key)? {
+        return Err(Error::Conflict(format!("project key {key} is taken")));
+    }
+    let payload = ProjectCreated {
+        id: format!("p_{}", crate::auth::random_hex(6)),
+        key,
+        name,
+    };
+    Ok(Decision {
+        events: vec![who.event(now, events::PROJECT_CREATED, &payload)?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn update_project(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    id: &str,
+    name: Option<&str>,
+) -> Result<Decision> {
+    let project = find_project(tx, id)?;
+    let name = match name {
+        Some(name) => changed(&project.name, name_field(name, "name")?),
+        None => None,
+    };
+    if name.is_none() {
+        return Ok(Decision::default());
+    }
+    let payload = ProjectUpdated {
+        id: project.id,
+        name,
+    };
+    Ok(Decision {
+        events: vec![who.event(now, events::PROJECT_UPDATED, &payload)?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn delete_project(tx: &mut dyn Tx, who: &Who, now: i64, id: &str) -> Result<Decision> {
+    who.require_human()?;
+    let project = find_project(tx, id)?;
+    let payload = ProjectDeleted {
+        issues: tx.project_issue_count(&project.id)?,
+        id: project.id,
+        key: project.key,
+        name: project.name,
+    };
+    Ok(Decision {
+        events: vec![who.event(now, events::PROJECT_DELETED, &payload)?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn create_epic(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    project_id: &str,
+    name: &str,
+) -> Result<Decision> {
+    let project = find_project(tx, project_id)?;
+    let payload = EpicCreated {
+        id: format!("e_{}", crate::auth::random_hex(6)),
+        project_id: project.id,
+        name: name_field(name, "name")?,
+    };
+    Ok(Decision {
+        events: vec![who.event(now, events::EPIC_CREATED, &payload)?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn update_epic(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    id: &str,
+    name: Option<&str>,
+) -> Result<Decision> {
+    let epic = find_epic(tx, id)?;
+    let name = match name {
+        Some(name) => changed(&epic.name, name_field(name, "name")?),
+        None => None,
+    };
+    if name.is_none() {
+        return Ok(Decision::default());
+    }
+    let payload = EpicUpdated { id: epic.id, name };
+    Ok(Decision {
+        events: vec![who.event(now, events::EPIC_UPDATED, &payload)?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn create_label(tx: &mut dyn Tx, who: &Who, now: i64, name: &str) -> Result<Decision> {
+    let name = name_field(name, "name")?;
+    if tx.label(&name)?.is_some() {
+        return Err(Error::Conflict(format!("label {name} already exists")));
+    }
+    Ok(Decision {
+        events: vec![who.event(now, events::LABEL_CREATED, &LabelCreated { name })?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn create_issue(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    draft: &IssueDraft,
+) -> Result<Decision> {
+    let project = project_ref(tx, &draft.project_id)?
+        .ok_or_else(|| Error::Unprocessable(format!("project {} not found", draft.project_id)))?;
+    let title = title_field(&draft.title)?;
+    let description = text_field(draft.description.as_deref().unwrap_or(""), "description")?;
+    let status = draft.status.unwrap_or(Status::Backlog);
+    let assignee_id = match &draft.assignee_id {
+        Some(id) => Some(resolve_assignee(tx, id)?),
+        None => None,
+    };
+    let epic_id = match &draft.epic_id {
+        Some(id) => Some(resolve_epic(tx, id, &project.id)?),
+        None => None,
+    };
+    let labels = resolve_labels(tx, &draft.labels)?;
+    let rank = first_rank(tx, &project.id, status)?;
+
+    let key = format!("{}-{}", project.key, project.next_number);
+    let payload = IssueCreated {
+        project_id: project.id,
+        number: project.next_number,
+        epic_id,
+        title,
+        description,
+        status,
+        assignee_id,
+        labels,
+        rank,
+    };
+    Ok(Decision {
+        events: vec![who.event_on(now, events::ISSUE_CREATED, Some(&key), &payload)?],
+        ..Decision::default()
+    })
+}
+
+/// An issue assigned to an agent changes status only by that agent. Everyone
+/// else may only send it to Backlog. Reordering inside a status is not a status
+/// change and stays free.
+fn check_ownership(tx: &mut dyn Tx, who: &Who, issue: &Issue, to: Status) -> Result<()> {
+    if to == issue.status || to == Status::Backlog {
+        return Ok(());
+    }
+    let Some(assignee_id) = &issue.assignee_id else {
+        return Ok(());
+    };
+    if *assignee_id == who.id {
+        return Ok(());
+    }
+    match tx.member(assignee_id)? {
+        Some(assignee) if assignee.kind == Kind::Agent => Err(Error::Owned(format!(
+            "Assigned to {name}. Only {name} moves it; you can move it to Backlog.",
+            name = assignee.name
+        ))),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn update_issue(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    key: &str,
+    patch: &IssuePatch,
+) -> Result<Decision> {
+    let issue = find_issue(tx, key)?;
+    let mut update = IssueUpdated::default();
+    if let Some(title) = &patch.title {
+        update.title = delta(&issue.title, title_field(title)?);
+    }
+    if let Some(description) = &patch.description {
+        update.description = delta(&issue.description, text_field(description, "description")?);
+    }
+    if let Some(status) = patch.status {
+        check_ownership(tx, who, &issue, status)?;
+        update.status = delta(&issue.status, status);
+    }
+    if let Some(assignee) = &patch.assignee_id {
+        let assignee = match assignee {
+            Some(id) => Some(resolve_assignee(tx, id)?),
+            None => None,
+        };
+        update.assignee = delta(&issue.assignee_id, assignee);
+    }
+    if let Some(epic) = &patch.epic_id {
+        let epic = match epic {
+            Some(id) => Some(resolve_epic(tx, id, &issue.project_id)?),
+            None => None,
+        };
+        update.epic = delta(&issue.epic_id, epic);
+    }
+    if let Some(labels) = &patch.labels {
+        update.labels = delta(&issue.labels, resolve_labels(tx, labels)?);
+    }
+    if update.is_empty() {
+        return Ok(Decision::default());
+    }
+
+    let mut events = vec![who.event_on(now, events::ISSUE_UPDATED, Some(key), &update)?];
+    if let Some(Delta { to, .. }) = &update.status {
+        // A new status starts at the top, as a new issue does.
+        let ranked = IssueRanked {
+            rank: first_rank(tx, &issue.project_id, *to)?,
+        };
+        events.push(who.event_on(now, events::ISSUE_RANKED, Some(key), &ranked)?);
+        events.extend(release_on_close(who, now, &issue, *to)?);
+    }
+    Ok(Decision {
+        events,
+        ..Decision::default()
+    })
+}
+
+pub(super) fn move_issue(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    key: &str,
+    status: Option<Status>,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Result<Decision> {
+    let issue = find_issue(tx, key)?;
+    let target = status.unwrap_or(issue.status);
+    let status_changed = target != issue.status;
+    check_ownership(tx, who, &issue, target)?;
+    if before.is_none() && after.is_none() && !status_changed {
+        return Err(Error::Invalid(
+            "say where to move the issue: a new status, `before` or `after`".into(),
+        ));
+    }
+    if before == Some(key) || after == Some(key) {
+        return Err(Error::Invalid(
+            "an issue cannot be placed next to itself".into(),
+        ));
+    }
+
+    // The column the issue lands in, without the issue itself.
+    let column: Vec<LaneEntry> = tx
+        .lane(&issue.project_id, target)?
+        .into_iter()
+        .filter(|entry| entry.key != key)
+        .collect();
+    let position = |neighbor: &str| {
+        column
+            .iter()
+            .position(|entry| entry.key == neighbor)
+            .ok_or_else(|| {
+                Error::Unprocessable(format!(
+                    "{neighbor} is not in the {} column of this project",
+                    target.as_str()
+                ))
+            })
+    };
+    let rank_at = |index: usize| column.get(index).map(|entry| entry.rank.as_str());
+
+    let (lower, upper) = match (before.map(position), after.map(position)) {
+        (Some(before), Some(after)) => {
+            let (before, after) = (before?, after?);
+            if after >= before {
+                return Err(Error::Unprocessable(
+                    "`after` must sit above `before`".into(),
+                ));
+            }
+            (rank_at(after), rank_at(before))
+        }
+        (Some(before), None) => {
+            let before = before?;
+            (before.checked_sub(1).and_then(rank_at), rank_at(before))
+        }
+        (None, Some(after)) => {
+            let after = after?;
+            (rank_at(after), rank_at(after + 1))
+        }
+        (None, None) => (None, rank_at(0)),
+    };
+
+    let mut events = vec![];
+    if status_changed {
+        let update = IssueUpdated {
+            status: delta(&issue.status, target),
+            ..IssueUpdated::default()
+        };
+        events.push(who.event_on(now, events::ISSUE_UPDATED, Some(key), &update)?);
+    } else if lower.is_none_or(|lower| lower < issue.rank.as_str())
+        && upper.is_none_or(|upper| issue.rank.as_str() < upper)
+    {
+        return Ok(Decision::default()); // already exactly there
+    }
+    let ranked = IssueRanked {
+        rank: rank::between(lower, upper)?,
+    };
+    events.push(who.event_on(now, events::ISSUE_RANKED, Some(key), &ranked)?);
+    if status_changed {
+        events.extend(release_on_close(who, now, &issue, target)?);
+    }
+    Ok(Decision {
+        events,
+        ..Decision::default()
+    })
+}
+
+pub(super) fn delete_issue(tx: &mut dyn Tx, who: &Who, now: i64, key: &str) -> Result<Decision> {
+    let issue = find_issue(tx, key)?;
+    let payload = IssueDeleted {
+        key: issue.key.clone(),
+        title: issue.title.clone(),
+        project_id: issue.project_id.clone(),
+    };
+    Ok(Decision {
+        events: vec![who.event_on(now, events::ISSUE_DELETED, Some(&issue.key), &payload)?],
+        ..Decision::default()
+    })
+}
+
+pub(super) fn create_comment(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    issue_key: &str,
+    body: &str,
+) -> Result<Decision> {
+    let issue = find_issue(tx, issue_key)?;
+    let body = text_field(&required(body, "body")?, "body")?;
+    let mut mentions: Vec<MemberId> = vec![];
+    for id in mentioned_ids(&body) {
+        if !mentions.iter().any(|m| m == id) && tx.member(id)?.is_some() {
+            mentions.push(id.to_string());
+        }
+    }
+    let payload = CommentCreated {
+        id: format!("c_{}", crate::auth::random_hex(6)),
+        body,
+        mentions,
+    };
+    Ok(Decision {
+        events: vec![who.event_on(now, events::COMMENT_CREATED, Some(&issue.key), &payload)?],
+        ..Decision::default()
+    })
+}
+
+/// The ids in `@{id}` tokens, in order. A token is `@{`, an id and `}`.
+fn mentioned_ids(body: &str) -> Vec<&str> {
+    body.match_indices(MENTION_OPEN)
+        .filter_map(|(at, _)| {
+            let rest = &body[at + MENTION_OPEN.len()..];
+            let id = &rest[..rest.find('}')?];
+            let is_id = !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            is_id.then_some(id)
+        })
+        .collect()
+}
+
+pub(super) fn find_issue(tx: &mut dyn Tx, key: &str) -> Result<Issue> {
+    tx.issue(key)?
+        .ok_or_else(|| Error::NotFound(format!("issue {key} not found")))
+}
+
+pub(super) fn title_field(value: &str) -> Result<String> {
+    let value = required(value, "title")?;
+    if value.chars().count() > MAX_TITLE_CHARS {
+        return Err(Error::Invalid(format!(
+            "title must have at most {MAX_TITLE_CHARS} characters"
+        )));
+    }
+    Ok(value)
+}
+
+pub(super) fn text_field(value: &str, field: &str) -> Result<String> {
+    if value.chars().count() > MAX_TEXT_CHARS {
+        return Err(Error::Invalid(format!(
+            "{field} must have at most {MAX_TEXT_CHARS} characters"
+        )));
+    }
+    Ok(value.trim().to_string())
+}
+
+fn resolve_assignee(tx: &mut dyn Tx, id: &str) -> Result<MemberId> {
+    match tx.member(id)? {
+        Some(member) if member.revoked_at.is_none() => Ok(member.id),
+        _ => Err(Error::Unprocessable(format!(
+            "assignee {id} is not an active member"
+        ))),
+    }
+}
+
+fn resolve_epic(tx: &mut dyn Tx, id: &str, project_id: &str) -> Result<EpicId> {
+    match tx.epic(id)? {
+        Some(epic) if epic.project_id == project_id => Ok(epic.id),
+        Some(_) => Err(Error::Unprocessable(format!(
+            "epic {id} belongs to another project"
+        ))),
+        None => Err(Error::Unprocessable(format!("epic {id} not found"))),
+    }
+}
+
+/// The stored spelling of each label, without duplicates, in one stable order.
+fn resolve_labels(tx: &mut dyn Tx, names: &[String]) -> Result<Vec<String>> {
+    let mut labels = Vec::with_capacity(names.len());
+    for name in names {
+        let label = tx
+            .label(name.trim())?
+            .ok_or_else(|| Error::Unprocessable(format!("label {name} does not exist")))?;
+        labels.push(label);
+    }
+    Ok(sorted_labels(labels))
+}
+
+/// A rank above every issue of the column.
+fn first_rank(tx: &mut dyn Tx, project_id: &str, status: Status) -> Result<String> {
+    let lane = tx.lane(project_id, status)?;
+    rank::between(None, lane.first().map(|entry| entry.rank.as_str()))
+}
+
+fn delta<T: PartialEq + Clone>(from: &T, to: T) -> Option<Delta<T>> {
+    (*from != to).then(|| Delta {
+        from: from.clone(),
+        to,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::apply::apply;
+    use crate::events::{
+        EPIC_CREATED, EPIC_UPDATED, LABEL_CREATED, PROJECT_CREATED, PROJECT_UPDATED,
+    };
+    use crate::model::{Actor, Command, Event};
+    use crate::store::{SqliteStore, Store};
+
+    fn store() -> SqliteStore {
+        SqliteStore::open_in_memory().unwrap()
+    }
+
+    fn agent(store: &SqliteStore) -> Actor {
+        let events = apply(
+            store,
+            &Actor::System,
+            Command::JoinAgent {
+                name: "Tenex".into(),
+                avatar: "orbit".into(),
+            },
+        )
+        .unwrap();
+        Actor::Member(events[0].payload["id"].as_str().unwrap().to_string())
+    }
+
+    fn run(store: &SqliteStore, actor: &Actor, command: Command) -> Result<Vec<Event>, String> {
+        apply(store, actor, command).map_err(|e| e.code().to_string())
+    }
+
+    fn project(store: &SqliteStore, actor: &Actor, key: &str) -> String {
+        let events = apply(
+            store,
+            actor,
+            Command::CreateProject {
+                key: key.into(),
+                name: "Zirkular".into(),
+            },
+        )
+        .unwrap();
+        events[0].payload["id"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_project_gets_an_upper_case_key_and_starts_numbering_at_one() {
+        let store = store();
+        let actor = agent(&store);
+        let id = project(&store, &actor, " zir ");
+        let project = store.project_by_id(&id).unwrap().unwrap();
+        assert_eq!(
+            (
+                project.key.as_str(),
+                project.name.as_str(),
+                project.next_number
+            ),
+            ("ZIR", "Zirkular", 1)
+        );
+        let events = store.events_after(0, 10).unwrap();
+        assert_eq!(events[1].kind, PROJECT_CREATED);
+    }
+
+    #[test]
+    fn project_keys_must_be_well_formed_and_unique() {
+        let store = store();
+        let actor = agent(&store);
+        project(&store, &actor, "ZIR");
+        for (key, code) in [
+            ("", "invalid"),
+            ("Z", "invalid"),
+            ("1AB", "invalid"),
+            ("Z-R", "invalid"),
+            ("ABCDEFGHI", "invalid"),
+            ("zir", "conflict"),
+        ] {
+            let result = run(
+                &store,
+                &actor,
+                Command::CreateProject {
+                    key: key.into(),
+                    name: "X".into(),
+                },
+            );
+            assert_eq!(result.unwrap_err(), code, "{key}");
+        }
+    }
+
+    #[test]
+    fn renaming_a_project_records_from_and_to_and_a_no_op_writes_nothing() {
+        let store = store();
+        let actor = agent(&store);
+        let id = project(&store, &actor, "ZIR");
+        let renamed = run(
+            &store,
+            &actor,
+            Command::UpdateProject {
+                id: id.clone(),
+                name: Some("Zirkular v2".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(renamed[0].kind, PROJECT_UPDATED);
+        assert_eq!(renamed[0].payload["name"]["from"], "Zirkular");
+        assert_eq!(renamed[0].payload["name"]["to"], "Zirkular v2");
+        assert_eq!(
+            store.project_by_id(&id).unwrap().unwrap().name,
+            "Zirkular v2"
+        );
+
+        let same = run(
+            &store,
+            &actor,
+            Command::UpdateProject {
+                id,
+                name: Some("Zirkular v2".into()),
+            },
+        )
+        .unwrap();
+        assert!(same.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_project_is_not_found() {
+        let store = store();
+        let actor = agent(&store);
+        let result = run(
+            &store,
+            &actor,
+            Command::UpdateProject {
+                id: "nope".into(),
+                name: Some("X".into()),
+            },
+        );
+        assert_eq!(result.unwrap_err(), "not_found");
+    }
+
+    #[test]
+    fn epics_belong_to_a_project_and_can_be_renamed() {
+        let store = store();
+        let actor = agent(&store);
+        let project_id = project(&store, &actor, "ZIR");
+        let created = run(
+            &store,
+            &actor,
+            Command::CreateEpic {
+                project_id: project_id.clone(),
+                name: "Web app".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created[0].kind, EPIC_CREATED);
+        let epic_id = created[0].payload["id"].as_str().unwrap().to_string();
+        assert_eq!(store.epics(Some(&project_id)).unwrap().len(), 1);
+
+        let renamed = run(
+            &store,
+            &actor,
+            Command::UpdateEpic {
+                id: epic_id.clone(),
+                name: Some("Web".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(renamed[0].kind, EPIC_UPDATED);
+        assert_eq!(store.epic(&epic_id).unwrap().unwrap().name, "Web");
+
+        for command in [
+            Command::CreateEpic {
+                project_id: "nope".into(),
+                name: "X".into(),
+            },
+            Command::UpdateEpic {
+                id: "nope".into(),
+                name: Some("X".into()),
+            },
+        ] {
+            assert_eq!(run(&store, &actor, command).unwrap_err(), "not_found");
+        }
+        let blank = Command::CreateEpic {
+            project_id,
+            name: " ".into(),
+        };
+        assert_eq!(run(&store, &actor, blank).unwrap_err(), "invalid");
+    }
+
+    #[test]
+    fn labels_are_unique_without_regard_to_case() {
+        let store = store();
+        let actor = agent(&store);
+        let created = run(
+            &store,
+            &actor,
+            Command::CreateLabel {
+                name: " Bug ".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created[0].kind, LABEL_CREATED);
+        assert_eq!(store.labels().unwrap(), vec!["Bug".to_string()]);
+
+        let again = run(&store, &actor, Command::CreateLabel { name: "bug".into() });
+        assert_eq!(again.unwrap_err(), "conflict");
+        let blank = run(&store, &actor, Command::CreateLabel { name: "".into() });
+        assert_eq!(blank.unwrap_err(), "invalid");
+    }
+
+    // ---- issues, ranks and comments ----
+
+    use crate::events::{COMMENT_CREATED, ISSUE_CREATED, ISSUE_RANKED, ISSUE_UPDATED};
+    use crate::model::{IssueDraft, IssuePatch, Status};
+    use crate::store::IssueFilter;
+
+    /// A store with one project, an agent and a human, plus helpers.
+    struct World {
+        store: SqliteStore,
+        agent: Actor,
+        human: Actor,
+        project_id: String,
+    }
+
+    impl World {
+        fn new() -> World {
+            let store = store();
+            let agent = agent(&store);
+            let joined = apply(
+                &store,
+                &Actor::System,
+                Command::JoinHuman {
+                    name: "Unai".into(),
+                    email: "u@example.com".into(),
+                    role: None,
+                    password_hash: "h".into(),
+                },
+            )
+            .unwrap();
+            let human = Actor::Member(joined[0].payload["id"].as_str().unwrap().to_string());
+            let project_id = project(&store, &agent, "ZIR");
+            World {
+                store,
+                agent,
+                human,
+                project_id,
+            }
+        }
+
+        fn do_as(&self, actor: &Actor, command: Command) -> Result<Vec<Event>, String> {
+            run(&self.store, actor, command)
+        }
+
+        fn draft(&self, title: &str) -> IssueDraft {
+            IssueDraft {
+                project_id: self.project_id.clone(),
+                title: title.into(),
+                ..IssueDraft::default()
+            }
+        }
+
+        fn create(&self, title: &str, status: Status) -> String {
+            let events = self
+                .do_as(
+                    &self.agent,
+                    Command::CreateIssue(IssueDraft {
+                        status: Some(status),
+                        ..self.draft(title)
+                    }),
+                )
+                .unwrap();
+            events[0].issue_key.clone().unwrap()
+        }
+
+        fn update(&self, key: &str, patch: IssuePatch) -> Result<Vec<Event>, String> {
+            self.do_as(
+                &self.agent,
+                Command::UpdateIssue {
+                    key: key.into(),
+                    patch,
+                },
+            )
+        }
+
+        fn move_issue(
+            &self,
+            key: &str,
+            status: Option<Status>,
+            before: Option<&str>,
+            after: Option<&str>,
+        ) -> Result<Vec<Event>, String> {
+            self.do_as(
+                &self.agent,
+                Command::MoveIssue {
+                    key: key.into(),
+                    status,
+                    before: before.map(str::to_string),
+                    after: after.map(str::to_string),
+                },
+            )
+        }
+
+        /// Issue keys of one status of the project, top to bottom.
+        fn lane(&self, status: Status) -> Vec<String> {
+            self.store
+                .issues(&IssueFilter {
+                    project_id: Some(self.project_id.clone()),
+                    status: Some(status),
+                    ..IssueFilter::default()
+                })
+                .unwrap()
+                .into_iter()
+                .map(|i| i.key)
+                .collect()
+        }
+
+        fn member_id(actor: &Actor) -> String {
+            actor.id().to_string()
+        }
+    }
+
+    /// An issue in `status`, assigned to the world's agent.
+    fn agent_issue(w: &World, status: Status) -> String {
+        let key = w.create("Owned", status);
+        w.update(
+            &key,
+            IssuePatch {
+                assignee_id: Some(Some(w.agent.id().to_string())),
+                ..IssuePatch::default()
+            },
+        )
+        .unwrap();
+        key
+    }
+
+    #[test]
+    fn only_the_assigned_agent_moves_its_issue_others_can_only_send_it_to_backlog() {
+        let w = World::new();
+        let key = agent_issue(&w, Status::Todo);
+        let move_as = |actor: &Actor, status| {
+            w.do_as(
+                actor,
+                Command::MoveIssue {
+                    key: key.clone(),
+                    status: Some(status),
+                    before: None,
+                    after: None,
+                },
+            )
+        };
+        let update_as = |actor: &Actor, status| {
+            w.do_as(
+                actor,
+                Command::UpdateIssue {
+                    key: key.clone(),
+                    patch: IssuePatch {
+                        status: Some(status),
+                        ..IssuePatch::default()
+                    },
+                },
+            )
+        };
+
+        assert_eq!(move_as(&w.human, Status::InReview).unwrap_err(), "owned");
+        assert_eq!(update_as(&w.human, Status::Done).unwrap_err(), "owned");
+        assert_eq!(w.store.issue(&key).unwrap().unwrap().status, Status::Todo);
+
+        move_as(&w.human, Status::Backlog).unwrap();
+        assert_eq!(
+            w.store.issue(&key).unwrap().unwrap().status,
+            Status::Backlog
+        );
+
+        move_as(&w.agent, Status::InProgress).unwrap();
+        update_as(&w.agent, Status::InReview).unwrap();
+        assert_eq!(
+            w.store.issue(&key).unwrap().unwrap().status,
+            Status::InReview
+        );
+    }
+
+    #[test]
+    fn the_owned_error_names_the_agent_and_is_a_409() {
+        let w = World::new();
+        let key = agent_issue(&w, Status::Todo);
+        let error = crate::apply::apply(
+            &w.store,
+            &w.human,
+            Command::MoveIssue {
+                key,
+                status: Some(Status::Done),
+                before: None,
+                after: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!((error.code(), error.status()), ("owned", 409));
+        let name = w.store.member(w.agent.id()).unwrap().unwrap().name;
+        assert_eq!(
+            error.message(),
+            format!("Assigned to {name}. Only {name} moves it; you can move it to Backlog.")
+        );
+    }
+
+    #[test]
+    fn anyone_reorders_an_agent_issue_inside_its_status_and_reassigns_it() {
+        let w = World::new();
+        let owned = agent_issue(&w, Status::Todo);
+        let other = w.create("Other", Status::Todo);
+        assert_eq!(w.lane(Status::Todo), vec![other.as_str(), owned.as_str()]);
+
+        w.do_as(
+            &w.human,
+            Command::MoveIssue {
+                key: owned.clone(),
+                status: None,
+                before: Some(other.clone()),
+                after: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(w.lane(Status::Todo), vec![owned.as_str(), other.as_str()]);
+
+        // Taking it back is a plain update, and then the human moves it.
+        w.do_as(
+            &w.human,
+            Command::UpdateIssue {
+                key: owned.clone(),
+                patch: IssuePatch {
+                    assignee_id: Some(Some(w.human.id().to_string())),
+                    ..IssuePatch::default()
+                },
+            },
+        )
+        .unwrap();
+        w.do_as(
+            &w.human,
+            Command::MoveIssue {
+                key: owned,
+                status: Some(Status::Done),
+                before: None,
+                after: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_issue_gets_the_next_key_and_goes_first_in_its_status() {
+        let w = World::new();
+        let a = w.create("A", Status::Todo);
+        let b = w.create("B", Status::Todo);
+        let other_status = w.create("C", Status::Backlog);
+
+        assert_eq!(
+            (a.as_str(), b.as_str(), other_status.as_str()),
+            ("ZIR-1", "ZIR-2", "ZIR-3")
+        );
+        assert_eq!(w.lane(Status::Todo), vec!["ZIR-2", "ZIR-1"]);
+        assert_eq!(
+            w.store
+                .project_by_id(&w.project_id)
+                .unwrap()
+                .unwrap()
+                .next_number,
+            4
+        );
+
+        let issue = w.store.issue("ZIR-1").unwrap().unwrap();
+        assert_eq!(issue.creator_id, w.agent.id());
+        assert_eq!(issue.created_at, issue.updated_at);
+        assert_eq!(issue.description, "");
+    }
+
+    #[test]
+    fn an_issue_can_be_created_with_everything_set_and_defaults_to_backlog() {
+        let w = World::new();
+        let epic = w
+            .do_as(
+                &w.agent,
+                Command::CreateEpic {
+                    project_id: w.project_id.clone(),
+                    name: "Web".into(),
+                },
+            )
+            .unwrap()[0]
+            .payload["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        w.do_as(&w.agent, Command::CreateLabel { name: "Bug".into() })
+            .unwrap();
+
+        let events = w
+            .do_as(
+                &w.agent,
+                Command::CreateIssue(IssueDraft {
+                    description: Some("# Why".into()),
+                    assignee_id: Some(World::member_id(&w.human)),
+                    epic_id: Some(epic.clone()),
+                    labels: vec!["bug".into(), "BUG".into()],
+                    ..w.draft("  Fix it ")
+                }),
+            )
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, ISSUE_CREATED);
+
+        let issue = w.store.issue("ZIR-1").unwrap().unwrap();
+        assert_eq!(issue.title, "Fix it");
+        assert_eq!(issue.status, Status::Backlog);
+        assert_eq!(issue.epic_id.as_deref(), Some(epic.as_str()));
+        assert_eq!(issue.assignee_id.as_deref(), Some(w.human.id()));
+        assert_eq!(issue.labels, vec!["Bug"]);
+    }
+
+    #[test]
+    fn creating_an_issue_rejects_unknown_or_unusable_references() {
+        let w = World::new();
+        let other_project = project(&w.store, &w.agent, "REF");
+        let foreign_epic = w
+            .do_as(
+                &w.agent,
+                Command::CreateEpic {
+                    project_id: other_project,
+                    name: "Search".into(),
+                },
+            )
+            .unwrap()[0]
+            .payload["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let revoked = {
+            let id = w
+                .do_as(
+                    &Actor::System,
+                    Command::JoinAgent {
+                        name: "Old".into(),
+                        avatar: "orbit".into(),
+                    },
+                )
+                .unwrap()[0]
+                .payload["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            w.store
+                .raw_exec_for_tests(&format!(
+                    "UPDATE members SET revoked_at = 1 WHERE id = '{id}'"
+                ))
+                .unwrap();
+            id
+        };
+        let cases = [
+            (
+                IssueDraft {
+                    project_id: "nope".into(),
+                    ..w.draft("T")
+                },
+                "unprocessable",
+            ),
+            (
+                IssueDraft {
+                    assignee_id: Some("nope".into()),
+                    ..w.draft("T")
+                },
+                "unprocessable",
+            ),
+            (
+                IssueDraft {
+                    assignee_id: Some(revoked),
+                    ..w.draft("T")
+                },
+                "unprocessable",
+            ),
+            (
+                IssueDraft {
+                    epic_id: Some("nope".into()),
+                    ..w.draft("T")
+                },
+                "unprocessable",
+            ),
+            (
+                IssueDraft {
+                    epic_id: Some(foreign_epic),
+                    ..w.draft("T")
+                },
+                "unprocessable",
+            ),
+            (
+                IssueDraft {
+                    labels: vec!["nope".into()],
+                    ..w.draft("T")
+                },
+                "unprocessable",
+            ),
+            (w.draft("   "), "invalid"),
+        ];
+        for (draft, code) in cases {
+            let before = w.store.events_after(0, 100).unwrap().len();
+            let result = w.do_as(&w.agent, Command::CreateIssue(draft.clone()));
+            assert_eq!(result.unwrap_err(), code, "{draft:?}");
+            assert_eq!(w.store.events_after(0, 100).unwrap().len(), before);
+        }
+        assert_eq!(
+            w.store
+                .project_by_id(&w.project_id)
+                .unwrap()
+                .unwrap()
+                .next_number,
+            1
+        );
+    }
+
+    #[test]
+    fn an_update_records_only_the_fields_that_changed_with_from_and_to() {
+        let w = World::new();
+        let key = w.create("Old title", Status::Todo);
+        w.do_as(&w.agent, Command::CreateLabel { name: "bug".into() })
+            .unwrap();
+
+        let events = w
+            .update(
+                &key,
+                IssuePatch {
+                    title: Some("New title".into()),
+                    description: Some("".into()),
+                    assignee_id: Some(Some(w.human.id().to_string())),
+                    labels: Some(vec!["bug".into()]),
+                    ..IssuePatch::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, ISSUE_UPDATED);
+        assert_eq!(events[0].issue_key.as_deref(), Some("ZIR-1"));
+        let payload = &events[0].payload;
+        assert_eq!(
+            payload["title"],
+            serde_json::json!({"from": "Old title", "to": "New title"})
+        );
+        assert_eq!(payload["assignee"]["from"], serde_json::Value::Null);
+        assert_eq!(payload["assignee"]["to"], w.human.id());
+        assert_eq!(
+            payload["labels"],
+            serde_json::json!({"from": [], "to": ["bug"]})
+        );
+        assert!(payload.get("description").is_none(), "unchanged: {payload}");
+        assert!(payload.get("status").is_none() && payload.get("epic").is_none());
+
+        let issue = w.store.issue(&key).unwrap().unwrap();
+        assert_eq!(issue.updated_at, events[0].at);
+        assert_eq!(issue.labels, vec!["bug"]);
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_writes_no_event() {
+        let w = World::new();
+        let key = w.create("Same", Status::Todo);
+        let events = w
+            .update(
+                &key,
+                IssuePatch {
+                    title: Some("Same".into()),
+                    status: Some(Status::Todo),
+                    assignee_id: Some(None),
+                    labels: Some(vec![]),
+                    ..IssuePatch::default()
+                },
+            )
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(
+            w.store.events_after(0, 100).unwrap().last().unwrap().kind,
+            ISSUE_CREATED
+        );
+    }
+
+    #[test]
+    fn updating_unknown_issues_or_blank_titles_is_rejected() {
+        let w = World::new();
+        let key = w.create("T", Status::Todo);
+        let blank = IssuePatch {
+            title: Some(" ".into()),
+            ..IssuePatch::default()
+        };
+        assert_eq!(w.update(&key, blank).unwrap_err(), "invalid");
+        let anything = IssuePatch {
+            title: Some("x".into()),
+            ..IssuePatch::default()
+        };
+        assert_eq!(w.update("ZIR-99", anything).unwrap_err(), "not_found");
+        let bad_epic = IssuePatch {
+            epic_id: Some(Some("nope".into())),
+            ..IssuePatch::default()
+        };
+        assert_eq!(w.update(&key, bad_epic).unwrap_err(), "unprocessable");
+    }
+
+    #[test]
+    fn a_status_change_puts_the_issue_first_in_the_new_status() {
+        let w = World::new();
+        let waiting = w.create("Waiting", Status::InProgress);
+        let moving = w.create("Moving", Status::Todo);
+
+        let events = w
+            .update(
+                &moving,
+                IssuePatch {
+                    status: Some(Status::InProgress),
+                    ..IssuePatch::default()
+                },
+            )
+            .unwrap();
+
+        let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, vec![ISSUE_UPDATED, ISSUE_RANKED]);
+        assert_eq!(
+            events[0].payload["status"],
+            serde_json::json!({"from": "todo", "to": "in_progress"})
+        );
+        assert_eq!(w.lane(Status::InProgress), vec![moving, waiting]);
+        assert!(w.lane(Status::Todo).is_empty());
+    }
+
+    #[test]
+    fn a_move_puts_the_issue_exactly_between_its_neighbors() {
+        let w = World::new();
+        let keys: Vec<String> = ["A", "B", "C", "D"]
+            .map(|t| w.create(t, Status::Todo))
+            .to_vec();
+        // The lane reads D, C, B, A from the top.
+        assert_eq!(
+            w.lane(Status::Todo),
+            vec!["ZIR-4", "ZIR-3", "ZIR-2", "ZIR-1"]
+        );
+
+        // between D (above) and C (below)
+        w.move_issue(&keys[0], None, Some("ZIR-3"), Some("ZIR-4"))
+            .unwrap();
+        assert_eq!(
+            w.lane(Status::Todo),
+            vec!["ZIR-4", "ZIR-1", "ZIR-3", "ZIR-2"]
+        );
+        // only `before`: directly above ZIR-2, below its old neighbor
+        w.move_issue("ZIR-4", None, Some("ZIR-2"), None).unwrap();
+        assert_eq!(
+            w.lane(Status::Todo),
+            vec!["ZIR-1", "ZIR-3", "ZIR-4", "ZIR-2"]
+        );
+        // only `after`: directly below ZIR-1
+        w.move_issue("ZIR-2", None, None, Some("ZIR-1")).unwrap();
+        assert_eq!(
+            w.lane(Status::Todo),
+            vec!["ZIR-1", "ZIR-2", "ZIR-3", "ZIR-4"]
+        );
+        // `before` the top issue
+        w.move_issue("ZIR-4", None, Some("ZIR-1"), None).unwrap();
+        assert_eq!(
+            w.lane(Status::Todo),
+            vec!["ZIR-4", "ZIR-1", "ZIR-2", "ZIR-3"]
+        );
+        // `after` the bottom issue
+        w.move_issue("ZIR-4", None, None, Some("ZIR-3")).unwrap();
+        assert_eq!(
+            w.lane(Status::Todo),
+            vec!["ZIR-1", "ZIR-2", "ZIR-3", "ZIR-4"]
+        );
+    }
+
+    #[test]
+    fn a_move_can_change_the_status_between_neighbors_or_to_the_top() {
+        let w = World::new();
+        let done_a = w.create("Done A", Status::Done);
+        let done_b = w.create("Done B", Status::Done);
+        let first = w.create("Moves between", Status::Todo);
+        let second = w.create("Moves to top", Status::Todo);
+
+        let events = w
+            .move_issue(&first, Some(Status::Done), Some(&done_a), Some(&done_b))
+            .unwrap();
+        assert_eq!(
+            events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec![ISSUE_UPDATED, ISSUE_RANKED]
+        );
+        assert_eq!(
+            w.lane(Status::Done),
+            vec![done_b.clone(), first.clone(), done_a.clone()]
+        );
+
+        w.move_issue(&second, Some(Status::Done), None, None)
+            .unwrap();
+        assert_eq!(w.lane(Status::Done), vec![second, done_b, first, done_a]);
+    }
+
+    #[test]
+    fn a_move_to_where_the_issue_already_is_writes_nothing() {
+        let w = World::new();
+        let a = w.create("A", Status::Todo);
+        let b = w.create("B", Status::Todo);
+        // The lane is B, A: B is already directly above A and A directly below B.
+        assert!(w.move_issue(&b, None, Some(&a), None).unwrap().is_empty());
+        assert!(w.move_issue(&a, None, None, Some(&b)).unwrap().is_empty());
+        assert!(w
+            .move_issue(&a, Some(Status::Todo), None, Some(&b))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn a_move_with_bad_neighbors_is_rejected_and_changes_nothing() {
+        let w = World::new();
+        let a = w.create("A", Status::Todo);
+        let b = w.create("B", Status::Todo);
+        let elsewhere = w.create("Elsewhere", Status::Done);
+        let cases = [
+            (w.move_issue(&a, None, None, None), "invalid"),
+            (w.move_issue(&a, None, Some(&a), None), "invalid"),
+            (w.move_issue(&a, None, None, Some(&a)), "invalid"),
+            (
+                w.move_issue(&a, None, Some("ZIR-99"), None),
+                "unprocessable",
+            ),
+            (
+                w.move_issue("ZIR-99", Some(Status::Done), None, None),
+                "not_found",
+            ),
+            (
+                w.move_issue(&a, None, Some(&elsewhere), None),
+                "unprocessable",
+            ),
+            // `after` must sit above `before`: the lane is B, A.
+            (
+                w.move_issue(&elsewhere, Some(Status::Todo), Some(&b), Some(&a)),
+                "unprocessable",
+            ),
+        ];
+        for (result, code) in cases {
+            assert_eq!(result.unwrap_err(), code);
+        }
+        assert_eq!(w.lane(Status::Todo), vec![b, a]);
+    }
+
+    #[test]
+    fn reordering_does_not_touch_updated_at() {
+        let w = World::new();
+        let a = w.create("A", Status::Todo);
+        w.create("B", Status::Todo);
+        let before = w.store.issue(&a).unwrap().unwrap().updated_at;
+
+        let events = w.move_issue(&a, None, Some("ZIR-2"), None).unwrap();
+        assert_eq!(
+            events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+            vec![ISSUE_RANKED]
+        );
+        assert_eq!(w.store.issue(&a).unwrap().unwrap().updated_at, before);
+    }
+
+    #[test]
+    fn a_comment_records_its_mentions_once_and_ignores_unknown_ids() {
+        let w = World::new();
+        let key = w.create("T", Status::Todo);
+        let human = w.human.id().to_string();
+        let body = format!("Hi @{{{human}}}, also @{{{human}}} and @{{nobody}} or @{{ and @{{}}");
+
+        let events = w
+            .do_as(
+                &w.agent,
+                Command::CreateComment {
+                    issue_key: key.clone(),
+                    body: format!(" {body}\n"),
+                },
+            )
+            .unwrap();
+        assert_eq!(events[0].kind, COMMENT_CREATED);
+        assert_eq!(events[0].issue_key.as_deref(), Some(key.as_str()));
+        assert_eq!(events[0].payload["mentions"], serde_json::json!([human]));
+
+        let comments = w.store.comments(&key).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author_id, w.agent.id());
+        assert_eq!(comments[0].body, body);
+        assert_eq!(comments[0].mentions, vec![human]);
+        assert_eq!(
+            w.store.issue(&key).unwrap().unwrap().updated_at,
+            events[0].at
+        );
+    }
+
+    #[test]
+    fn a_comment_needs_an_issue_and_a_body() {
+        let w = World::new();
+        let key = w.create("T", Status::Todo);
+        let blank = Command::CreateComment {
+            issue_key: key,
+            body: "  ".into(),
+        };
+        assert_eq!(w.do_as(&w.agent, blank).unwrap_err(), "invalid");
+        let orphan = Command::CreateComment {
+            issue_key: "ZIR-9".into(),
+            body: "x".into(),
+        };
+        assert_eq!(w.do_as(&w.agent, orphan).unwrap_err(), "not_found");
+    }
+
+    #[test]
+    fn replaying_the_log_rebuilds_issues_comments_and_order() {
+        let w = World::new();
+        let a = w.create("A", Status::Todo);
+        w.create("B", Status::Todo);
+        w.move_issue(&a, None, None, Some("ZIR-2")).unwrap();
+        w.do_as(
+            &w.agent,
+            Command::CreateComment {
+                issue_key: a.clone(),
+                body: "hi".into(),
+            },
+        )
+        .unwrap();
+        let filter = IssueFilter::default();
+        let live = (
+            w.store.issues(&filter).unwrap(),
+            w.store.comments(&a).unwrap(),
+        );
+
+        w.store.rebuild_projections().unwrap();
+
+        assert_eq!(
+            (
+                w.store.issues(&filter).unwrap(),
+                w.store.comments(&a).unwrap()
+            ),
+            live
+        );
+    }
+}

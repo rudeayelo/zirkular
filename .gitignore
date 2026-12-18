@@ -1,0 +1,18 @@
+/target
+node_modules/
+/web/dist
+/worktrees/
+/.zirkular/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+/.zirkular-dev/
+/.zk-home/
+
+# Agent process docs: kept local, not published.
+/docs/briefs/
+/docs/dogfood/
+/docs/design/
+/docs/plan/*
+!/docs/plan/v1.md

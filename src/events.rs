@@ -1,0 +1,217 @@
+//! Event kinds and their typed payloads. The log stores JSON; projections
+//! decode it through these types.
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{
+    EpicId, Kind, MemberId, ProjectId, ReleaseReason, RequestKind, RequestOption, Status,
+};
+
+pub const MEMBER_JOINED: &str = "member.joined";
+pub const MEMBER_UPDATED: &str = "member.updated";
+pub const MEMBER_REVOKED: &str = "member.revoked";
+pub const PROJECT_CREATED: &str = "project.created";
+pub const PROJECT_UPDATED: &str = "project.updated";
+pub const PROJECT_DELETED: &str = "project.deleted";
+pub const EPIC_CREATED: &str = "epic.created";
+pub const EPIC_UPDATED: &str = "epic.updated";
+pub const LABEL_CREATED: &str = "label.created";
+pub const ISSUE_CREATED: &str = "issue.created";
+pub const ISSUE_UPDATED: &str = "issue.updated";
+pub const ISSUE_RANKED: &str = "issue.ranked";
+pub const ISSUE_PAUSED: &str = "issue.paused";
+pub const ISSUE_RESUMED: &str = "issue.resumed";
+pub const ISSUE_DELETED: &str = "issue.deleted";
+pub const ISSUE_CLAIMED: &str = "issue.claimed";
+pub const ISSUE_RELEASED: &str = "issue.released";
+pub const COMMENT_CREATED: &str = "comment.created";
+pub const REQUEST_CREATED: &str = "request.created";
+pub const REQUEST_ANSWERED: &str = "request.answered";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberJoined {
+    pub id: MemberId,
+    pub kind: Kind,
+    pub name: String,
+    pub short: String,
+    pub avatar: String,
+    pub email: Option<String>,
+    pub role: Option<String>,
+}
+
+/// A changed field, as in the plan's `issue.updated`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberUpdated {
+    pub id: MemberId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCreated {
+    pub id: ProjectId,
+    pub key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectUpdated {
+    pub id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Change>,
+}
+
+/// What was deleted, so the event reads without the project, which is gone.
+/// The key stays taken: no project ever gets it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDeleted {
+    pub id: ProjectId,
+    pub key: String,
+    pub name: String,
+    pub issues: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicCreated {
+    pub id: EpicId,
+    pub project_id: ProjectId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicUpdated {
+    pub id: EpicId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelCreated {
+    pub name: String,
+}
+
+/// The log row's `issue_key` holds the key, so the payload does not repeat it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueCreated {
+    pub project_id: ProjectId,
+    pub number: i64,
+    pub epic_id: Option<EpicId>,
+    pub title: String,
+    pub description: String,
+    pub status: Status,
+    pub assignee_id: Option<MemberId>,
+    pub labels: Vec<String>,
+    pub rank: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delta<T> {
+    pub from: T,
+    pub to: T,
+}
+
+/// The fields an edit changed. A field that stayed the same is absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueUpdated {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Delta<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Delta<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Delta<Status>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Delta<Option<MemberId>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic: Option<Delta<Option<EpicId>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Delta<Vec<String>>>,
+}
+
+impl IssueUpdated {
+    pub fn is_empty(&self) -> bool {
+        *self == IssueUpdated::default()
+    }
+}
+
+/// Reordering. It is not an edit: `updated_at` stays and history skips it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRanked {
+    pub rank: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentCreated {
+    pub id: String,
+    pub body: String,
+    pub mentions: Vec<MemberId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRevoked {
+    pub id: MemberId,
+}
+
+/// Pause and resume carry no fields: the event row has the issue, the actor
+/// and the time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuePaused {}
+
+/// What was deleted, so the event reads without the issue, which is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueDeleted {
+    pub key: String,
+    pub title: String,
+    pub project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestCreated {
+    pub id: String,
+    pub to: MemberId,
+    #[serde(rename = "type")]
+    pub kind: RequestKind,
+    pub title: String,
+    pub body: String,
+    pub options: Vec<RequestOption>,
+}
+
+/// The answer itself; who and when are the event's actor and time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestAnswered {
+    pub id: String,
+    /// What was asked, so the answer reads without the request. Absent in old events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_type: Option<crate::model::RequestKind>,
+    /// The chosen option's text, for a `choose` answer. Absent in old events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(flatten)]
+    pub answer: crate::model::AnswerDraft,
+}
+
+/// A session claims an issue, or its holder renews the claim. The event's
+/// actor is the claimer; `member` repeats it so the payload reads alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueClaimed {
+    pub member: MemberId,
+    pub session: String,
+    pub label: Option<String>,
+    pub expires_at: i64,
+}
+
+/// A claim ends. `member` is the holder, who may not be the event's actor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueReleased {
+    pub member: MemberId,
+    pub reason: ReleaseReason,
+}

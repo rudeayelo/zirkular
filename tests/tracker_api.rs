@@ -1,0 +1,926 @@
+//! HTTP behaviour of the tracker endpoints, through the real router.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use zirkular::apply::apply;
+use zirkular::auth;
+use zirkular::model::{Actor, Command};
+use zirkular::server::router;
+use zirkular::store::SqliteStore;
+
+struct Client {
+    store: Arc<SqliteStore>,
+    token: String,
+    id: String,
+    /// A human signs in with a session cookie; an agent sends its token.
+    human: bool,
+}
+
+impl Client {
+    fn app() -> Client {
+        let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+        Client::join(&store, "Tenex")
+    }
+
+    /// Another agent on the same server.
+    fn another(&self, name: &str) -> Client {
+        Client::join(&self.store, name)
+    }
+
+    fn join(store: &Arc<SqliteStore>, name: &str) -> Client {
+        let events = apply(
+            &**store,
+            &Actor::System,
+            Command::JoinAgent {
+                name: name.into(),
+                avatar: "orbit".into(),
+            },
+        )
+        .unwrap();
+        let id = events[0].payload["id"].as_str().unwrap().to_string();
+        let token = auth::mint_token(&**store, &id, 1).unwrap();
+        Client {
+            store: store.clone(),
+            token,
+            id,
+            human: false,
+        }
+    }
+
+    /// A human on the same server.
+    fn human(&self, name: &str) -> Client {
+        let events = apply(
+            &*self.store,
+            &Actor::System,
+            Command::JoinHuman {
+                name: name.into(),
+                email: format!("{name}@example.com"),
+                role: None,
+                password_hash: "x".into(),
+            },
+        )
+        .unwrap();
+        let id = events[0].payload["id"].as_str().unwrap().to_string();
+        let token = auth::start_session(&*self.store, &id, now_ms()).unwrap();
+        Client {
+            store: self.store.clone(),
+            token,
+            id,
+            human: true,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let req = Request::builder().method(method).uri(path);
+        let mut req = if self.human {
+            req.header(header::COOKIE, format!("zk_session={}", self.token))
+        } else {
+            req.header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+        };
+        let body = match body {
+            Some(b) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = router(self.store.clone())
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.call("GET", path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call("POST", path, Some(body)).await
+    }
+
+    async fn patch(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call("PATCH", path, Some(body)).await
+    }
+
+    async fn project(&self, key: &str) -> String {
+        let (status, body) = self
+            .post("/api/projects", json!({"key": key, "name": "Zirkular"}))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["project"]["id"].as_str().unwrap().to_string()
+    }
+
+    async fn issue(&self, project_id: &str, title: &str, status: &str) -> String {
+        let (code, body) = self
+            .post(
+                "/api/issues",
+                json!({"project_id": project_id, "title": title, "status": status}),
+            )
+            .await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        body["issue"]["key"].as_str().unwrap().to_string()
+    }
+
+    /// Issue keys of a project in board order.
+    async fn board(&self, project: &str) -> Vec<String> {
+        let (status, body) = self.get(&format!("/api/issues?project={project}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+fn error_code(body: &Value) -> &str {
+    body["error"]["code"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn tracker_endpoints_need_a_signed_in_member() {
+    let c = Client::app();
+    let res = router(c.store.clone())
+        .oneshot(Request::get("/api/issues").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn members_lists_everyone_without_credentials() {
+    let c = Client::app();
+    c.another("Forge");
+    let (status, body) = c.get("/api/members").await;
+    assert_eq!(status, StatusCode::OK);
+    let mut names: Vec<_> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["Forge", "Tenex"]);
+    assert!(body[0].get("password_hash").is_none());
+}
+
+#[tokio::test]
+async fn projects_epics_and_labels_can_be_created_and_listed() {
+    let c = Client::app();
+    let project_id = c.project("zir").await;
+
+    let (status, body) = c
+        .patch(
+            &format!("/api/projects/{project_id}"),
+            json!({"name": "Renamed"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["project"]["name"].as_str()),
+        (StatusCode::OK, Some("Renamed"))
+    );
+    assert_eq!(body["project"]["key"], "ZIR");
+
+    let (status, body) = c
+        .post(
+            &format!("/api/projects/{project_id}/epics"),
+            json!({"name": "Web"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let epic_id = body["epic"]["id"].as_str().unwrap().to_string();
+    let (_, body) = c
+        .patch(&format!("/api/epics/{epic_id}"), json!({"name": "Web app"}))
+        .await;
+    assert_eq!(body["epic"]["name"], "Web app");
+    let (_, epics) = c.get(&format!("/api/projects/{project_id}/epics")).await;
+    assert_eq!(epics.as_array().unwrap().len(), 1);
+
+    let (status, body) = c.post("/api/labels", json!({"name": "Bug"})).await;
+    assert_eq!(
+        (status, &body["label"]),
+        (StatusCode::CREATED, &json!("Bug"))
+    );
+    let (status, body) = c.post("/api/labels", json!({"name": "bug"})).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "conflict")
+    );
+    let (_, labels) = c.get("/api/labels").await;
+    assert_eq!(labels, json!(["Bug"]));
+
+    let (_, projects) = c.get("/api/projects").await;
+    assert_eq!(projects.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unknown_things_in_the_path_are_404_and_in_the_body_are_422() {
+    let c = Client::app();
+    let project_id = c.project("ZIR").await;
+
+    let (status, body) = c.get("/api/projects/nope/epics").await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "not_found")
+    );
+    let (status, _) = c.get("/api/issues/ZIR-9").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = c.get("/api/issues?project=NOPE").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    for body in [
+        json!({"project_id": "nope", "title": "T"}),
+        json!({"project_id": project_id, "title": "T", "assignee_id": "nope"}),
+        json!({"project_id": project_id, "title": "T", "epic_id": "nope"}),
+        json!({"project_id": project_id, "title": "T", "labels": ["nope"]}),
+    ] {
+        let (status, response) = c.post("/api/issues", body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+        assert_eq!(error_code(&response), "unprocessable");
+    }
+    let (status, _) = c
+        .post(
+            "/api/issues",
+            json!({"project_id": project_id, "title": "T", "oops": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn epics_can_be_listed_by_project_key() {
+    let c = Client::app();
+    let project_id = c.project("ZIR").await;
+    c.post(
+        &format!("/api/projects/{project_id}/epics"),
+        json!({"name": "Search"}),
+    )
+    .await;
+    let (status, epics) = c.get("/api/projects/zir/epics").await;
+    assert_eq!(status, StatusCode::OK, "{epics}");
+    assert_eq!(epics.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_epic_of_another_project_is_rejected() {
+    let c = Client::app();
+    let zir = c.project("ZIR").await;
+    let reference = c.project("REF").await;
+    let (_, body) = c
+        .post(
+            &format!("/api/projects/{reference}/epics"),
+            json!({"name": "Search"}),
+        )
+        .await;
+    let epic = body["epic"]["id"].as_str().unwrap();
+
+    let (status, body) = c
+        .post(
+            "/api/issues",
+            json!({"project_id": zir, "title": "T", "epic_id": epic}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn the_assignee_must_be_an_active_member() {
+    let c = Client::app();
+    let other = c.another("Forge");
+    let project = c.project("ZIR").await;
+    let (status, body) = c
+        .post(
+            "/api/issues",
+            json!({"project_id": project, "title": "T", "assignee_id": other.id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["issue"]["assignee_id"], json!(other.id));
+
+    // Clearing and setting through PATCH; an unknown assignee is rejected.
+    let (_, body) = c
+        .patch("/api/issues/ZIR-1", json!({"assignee_id": null}))
+        .await;
+    assert_eq!(body["issue"]["assignee_id"], Value::Null);
+    let (status, _) = c
+        .patch("/api/issues/ZIR-1", json!({"assignee_id": "nope"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn creating_and_updating_an_issue_reports_the_events_it_wrote() {
+    let c = Client::app();
+    let project = c.project("ZIR").await;
+    c.post("/api/labels", json!({"name": "bug"})).await;
+
+    let (status, body) = c
+        .post(
+            "/api/issues",
+            json!({"project_id": project, "title": "Fix it", "labels": ["BUG"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["issue"]["key"], "ZIR-1");
+    assert_eq!(body["issue"]["status"], "backlog");
+    assert_eq!(body["issue"]["labels"], json!(["bug"]));
+    assert_eq!(body["events"][0]["kind"], "issue.created");
+
+    let (status, body) = c
+        .patch(
+            "/api/issues/zir-1",
+            json!({"title": "Fixed", "status": "in_progress"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["issue"]["title"], "Fixed");
+    let kinds: Vec<_> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["issue.updated", "issue.ranked"]);
+    assert_eq!(
+        body["events"][0]["payload"]["title"],
+        json!({"from": "Fix it", "to": "Fixed"})
+    );
+
+    let (status, body) = c
+        .patch("/api/issues/ZIR-1", json!({"title": "Fixed"}))
+        .await;
+    assert_eq!((status, &body["events"]), (StatusCode::OK, &json!([])));
+
+    let (status, body) = c
+        .patch("/api/issues/ZIR-1", json!({"status": "bogus"}))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+}
+
+#[tokio::test]
+async fn moving_an_issue_between_two_others_shows_in_the_issue_list() {
+    let c = Client::app();
+    let project = c.project("ZIR").await;
+    let a = c.issue(&project, "A", "todo").await;
+    let b = c.issue(&project, "B", "todo").await;
+    let d = c.issue(&project, "D", "todo").await;
+    let moving = c.issue(&project, "Moving", "backlog").await;
+    assert_eq!(
+        c.board(&project).await,
+        vec![moving.clone(), d.clone(), b.clone(), a.clone()]
+    );
+
+    let (status, body) = c
+        .post(
+            &format!("/api/issues/{moving}/move"),
+            json!({"status": "todo", "after": d, "before": b}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        c.board(&project).await,
+        vec![d.clone(), moving.clone(), b.clone(), a.clone()]
+    );
+
+    let (_, body) = c
+        .post(&format!("/api/issues/{a}/move"), json!({"before": d}))
+        .await;
+    assert_eq!(body["issue"]["status"], "todo");
+    assert_eq!(
+        c.board(&project).await,
+        vec![a.clone(), d, moving.clone(), b]
+    );
+
+    let (status, body) = c.post(&format!("/api/issues/{a}/move"), json!({})).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, _) = c
+        .post(
+            &format!("/api/issues/{a}/move"),
+            json!({"before": "ZIR-99"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn issues_can_be_filtered() {
+    let c = Client::app();
+    let forge = c.another("Forge");
+    let zir = c.project("ZIR").await;
+    let reference = c.project("REF").await;
+    c.post("/api/labels", json!({"name": "bug"})).await;
+    let (_, body) = c
+        .post(
+            &format!("/api/projects/{zir}/epics"),
+            json!({"name": "Web"}),
+        )
+        .await;
+    let epic = body["epic"]["id"].as_str().unwrap().to_string();
+
+    let (_, mine) = c
+        .post("/api/issues", json!({"project_id": zir, "title": "Mine", "assignee_id": c.id, "status": "todo", "labels": ["bug"], "epic_id": epic}))
+        .await;
+    let mine = mine["issue"]["key"].as_str().unwrap().to_string();
+    let (_, theirs) = c
+        .post("/api/issues", json!({"project_id": zir, "title": "Theirs", "assignee_id": forge.id, "status": "done"}))
+        .await;
+    let theirs = theirs["issue"]["key"].as_str().unwrap().to_string();
+    let loose = c.issue(&zir, "Loose", "todo").await;
+    let elsewhere = c.issue(&reference, "Elsewhere", "todo").await;
+
+    let keys = |body: Value| -> Vec<String> {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let list = |query: String| {
+        let c = &c;
+        async move {
+            let (status, body) = c.get(&format!("/api/issues{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+            keys(body)
+        }
+    };
+    assert_eq!(list("?project=ZIR".into()).await.len(), 3);
+    assert_eq!(list(format!("?project={reference}")).await, vec![elsewhere]);
+    assert_eq!(list("?assignee=me".into()).await, vec![mine.clone()]);
+    assert_eq!(
+        list(format!("?assignee={}", forge.id)).await,
+        vec![theirs.clone()]
+    );
+    assert_eq!(list("?assignee=none&project=ZIR".into()).await, vec![loose]);
+    assert_eq!(list("?status=done".into()).await, vec![theirs]);
+    assert_eq!(list("?label=BUG".into()).await, vec![mine.clone()]);
+    assert_eq!(list(format!("?epic={epic}")).await, vec![mine]);
+    let (status, _) = c.get("/api/issues?status=bogus").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_issue_comes_with_comments_and_history_but_without_reordering() {
+    let c = Client::app();
+    let mentioned = c.another("Forge");
+    let project = c.project("ZIR").await;
+    let key = c.issue(&project, "T", "todo").await;
+    c.issue(&project, "Other", "todo").await;
+    c.post(
+        &format!("/api/issues/{key}/move"),
+        json!({"after": "ZIR-1"}),
+    )
+    .await;
+    c.post(
+        &format!("/api/issues/{key}/move"),
+        json!({"before": "ZIR-2"}),
+    )
+    .await;
+
+    let body = format!("Please look, @{{{}}} and @{{ghost}}", mentioned.id);
+    let (status, response) = c
+        .post(
+            &format!("/api/issues/{key}/comments"),
+            json!({"body": body}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{response}");
+    assert_eq!(response["comment"]["mentions"], json!([mentioned.id]));
+    assert_eq!(response["comment"]["author_id"], json!(c.id));
+
+    let (status, issue) = c.get(&format!("/api/issues/{key}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(issue["requests"], json!([]));
+    assert_eq!(issue["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(issue["comments"][0]["body"], json!(body));
+    let kinds: Vec<_> = issue["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["issue.created", "comment.created"]);
+
+    let (status, response) = c
+        .post(
+            &format!("/api/issues/{key}/comments"),
+            json!({"body": "  "}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&response)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let (status, _) = c
+        .post("/api/issues/ZIR-99/comments", json!({"body": "x"}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_feed_of_a_mentioned_agent_can_be_read_page_by_page() {
+    let c = Client::app();
+    let reader = c.another("Forge");
+    let project = c.project("ZIR").await;
+    let key = c.issue(&project, "T", "todo").await;
+    c.post(
+        &format!("/api/issues/{key}/comments"),
+        json!({"body": format!("hi @{{{}}}", reader.id)}),
+    )
+    .await;
+    for i in 0..3 {
+        c.post(
+            &format!("/api/issues/{key}/comments"),
+            json!({"body": format!("more {i}")}),
+        )
+        .await;
+    }
+
+    let mut bodies = vec![];
+    let mut after = 0;
+    loop {
+        let (status, page) = reader
+            .get(&format!("/api/me/events?after={after}&limit=2"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let events = page["events"].as_array().unwrap();
+        bodies.extend(
+            events
+                .iter()
+                .filter_map(|e| e["payload"]["body"].as_str().map(str::to_string)),
+        );
+        let next = page["next"].as_i64().unwrap();
+        if events.is_empty() {
+            break;
+        }
+        assert!(next > after);
+        after = next;
+    }
+    assert_eq!(bodies.len(), 4);
+    assert!(bodies[0].starts_with("hi "));
+    // Nothing of the issue before the mention, and none of the reader's own.
+    let (_, own) = c.get("/api/me/events?limit=1000").await;
+    assert!(own["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["actor"] != json!(c.id)));
+}
+
+#[tokio::test]
+async fn the_snapshot_holds_the_whole_replica_and_the_seq_it_is_at() {
+    let c = Client::app();
+    let project = c.project("ZIR").await;
+    let key = c.issue(&project, "T", "todo").await;
+    c.post(&format!("/api/issues/{key}/comments"), json!({"body": "x"}))
+        .await;
+
+    let (status, snapshot) = c.get("/api/snapshot").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, feed) = c.another("Reader").get("/api/me/events?limit=1000").await;
+    assert!(feed["next"].as_i64().unwrap() >= snapshot["seq"].as_i64().unwrap());
+    for (field, len) in [
+        ("members", 1),
+        ("projects", 1),
+        ("issues", 1),
+        ("comments", 1),
+        ("epics", 0),
+        ("labels", 0),
+    ] {
+        assert_eq!(snapshot[field].as_array().unwrap().len(), len, "{field}");
+    }
+    assert!(snapshot["seq"].as_i64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn deleting_an_issue_removes_it_with_its_comments_and_never_reuses_the_key() {
+    let app = Client::app();
+    let project = app.project("ZIR").await;
+    let key = app.issue(&project, "Doomed", "todo").await;
+    let keeper = app.issue(&project, "Keeper", "todo").await;
+    app.post(
+        &format!("/api/issues/{key}/comments"),
+        json!({"body": "hi"}),
+    )
+    .await;
+
+    let (status, _) = app
+        .call("DELETE", &format!("/api/issues/{key}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        app.get(&format!("/api/issues/{key}")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.call("DELETE", &format!("/api/issues/{key}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(app.board(&project).await, vec![keeper]);
+    let (_, snapshot) = app.get("/api/snapshot").await;
+    assert!(snapshot["comments"].as_array().unwrap().is_empty());
+
+    let next = app.issue(&project, "After", "todo").await;
+    assert_eq!(next, "ZIR-3");
+}
+
+#[tokio::test]
+async fn a_project_is_reached_by_id_or_key_and_issues_can_be_created_with_the_key() {
+    let app = Client::app();
+    app.project("ZIR").await;
+
+    let (status, body) = app
+        .post("/api/issues", json!({"project": "zir", "title": "By key"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["issue"]["key"], "ZIR-1");
+
+    let (status, body) = app
+        .post("/api/issues", json!({"title": "No project"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = app
+        .patch("/api/projects/ZIR", json!({"name": "Renamed"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"]["name"], "Renamed");
+    assert_eq!(body["project"]["key"], "ZIR");
+
+    let (status, body) = app
+        .post("/api/projects/zir/epics", json!({"name": "Epic"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn a_human_deletes_a_project_with_everything_in_it_and_its_key_is_never_reused() {
+    let agent = Client::app();
+    let ana = agent.human("ana");
+    let project = ana.project("ZIR").await;
+    let other = ana.project("OPS").await;
+    let key = ana.issue(&project, "Doomed", "todo").await;
+    let keeper = ana.issue(&other, "Keeper", "todo").await;
+    ana.post(
+        &format!("/api/issues/{key}/comments"),
+        json!({"body": "hi"}),
+    )
+    .await;
+    ana.post(
+        &format!("/api/projects/{project}/epics"),
+        json!({"name": "E"}),
+    )
+    .await;
+
+    let (status, _) = ana.call("DELETE", "/api/projects/ZIR", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        ana.get(&format!("/api/issues/{key}")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        ana.call("DELETE", &format!("/api/projects/{project}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, snapshot) = ana.get("/api/snapshot").await;
+    assert_eq!(snapshot["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["issues"][0]["key"], keeper);
+    assert!(snapshot["comments"].as_array().unwrap().is_empty());
+    assert!(snapshot["epics"].as_array().unwrap().is_empty());
+
+    let (status, body) = ana
+        .post("/api/projects", json!({"key": "ZIR", "name": "Again"}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_cannot_delete_a_project() {
+    let agent = Client::app();
+    let ana = agent.human("ana");
+    ana.project("ZIR").await;
+
+    let (status, body) = agent.call("DELETE", "/api/projects/ZIR", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(error_code(&body), "human_only");
+    assert_eq!(
+        agent.get("/api/projects").await.1.as_array().unwrap().len(),
+        1
+    );
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+#[tokio::test]
+async fn a_claim_shows_on_the_issue_blocks_others_and_filters_the_list() {
+    let tenex = Client::app();
+    let forge = tenex.another("Forge");
+    let project = tenex.project("ZIR").await;
+    let key = tenex.issue(&project, "Claimed", "todo").await;
+    let free = tenex.issue(&project, "Free", "todo").await;
+    let path = format!("/api/issues/{key}/claim");
+
+    let (status, body) = tenex
+        .post(&path, json!({"session": "hermes-1", "label": "PM chat"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let claim = &body["issue"]["claim"];
+    assert_eq!(claim["member"], tenex.id.as_str());
+    assert_eq!(claim["session"], "hermes-1");
+    assert_eq!(claim["label"], "PM chat");
+    assert_eq!(claim["stale"], false);
+    assert!(claim["expires_at"].as_i64().unwrap() > claim["renewed_at"].as_i64().unwrap());
+    assert_eq!(body["events"][0]["kind"], "issue.claimed");
+
+    // Another agent gets 409 with the holder.
+    let (status, body) = forge.post(&path, json!({"session": "pi-7"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error_code(&body), "claimed");
+    assert_eq!(body["error"]["holder"]["member"], tenex.id.as_str());
+    assert_eq!(body["error"]["holder"]["session"], "hermes-1");
+
+    // Reads agree: detail, list, snapshot, and the claimed filter.
+    let (_, detail) = tenex.get(&format!("/api/issues/{key}")).await;
+    assert_eq!(detail["issue"]["claim"]["session"], "hermes-1");
+    let keys = |body: Value| -> Vec<String> {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        keys(tenex.get("/api/issues?claimed=true").await.1),
+        vec![key.clone()]
+    );
+    assert_eq!(
+        keys(tenex.get("/api/issues?claimed=false").await.1),
+        vec![free.clone()]
+    );
+    let (_, snapshot) = tenex.get("/api/snapshot").await;
+    let in_snapshot = snapshot["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == key.as_str())
+        .unwrap();
+    assert_eq!(in_snapshot["claim"]["session"], "hermes-1");
+    assert!(snapshot["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["claim"].is_null()));
+
+    // The holder releases; the other agent may not release someone else's.
+    let (status, _) = tenex.post(&path, json!({"session": "hermes-1"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = forge.call("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = tenex.call("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["issue"]["claim"].is_null());
+    assert_eq!(body["events"][0]["kind"], "issue.released");
+    assert_eq!(keys(tenex.get("/api/issues?claimed=true").await.1).len(), 0);
+
+    let (status, body) = tenex
+        .post(&path, json!({"session": "", "ttl_secs": 5}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = tenex.get("/api/issues?claimed=maybe").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn closing_an_issue_releases_its_claim_and_tells_the_involved_members() {
+    let tenex = Client::app();
+    let forge = tenex.another("Forge");
+    let project = tenex.project("ZIR").await;
+    let (_, created) = tenex
+        .post(
+            "/api/issues",
+            json!({"project_id": project, "title": "Work", "status": "todo", "assignee_id": forge.id}),
+        )
+        .await;
+    let key = created["issue"]["key"].as_str().unwrap().to_string();
+
+    // Only the assignee closes an issue assigned to an agent.
+    let (status, _) = forge
+        .post(
+            &format!("/api/issues/{key}/claim"),
+            json!({"session": "cron-42"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = forge
+        .post(
+            &format!("/api/issues/{key}/move"),
+            json!({"status": "done"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["issue"]["claim"].is_null());
+    let kinds: Vec<_> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["issue.updated", "issue.released"]);
+    assert_eq!(body["events"][1]["payload"]["reason"], "done");
+
+    // The creator hears about both, because it did not cause them.
+    let (_, feed) = tenex.get("/api/me/events").await;
+    let heard: Vec<_> = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert!(heard.contains(&"issue.claimed".to_string()), "{heard:?}");
+    assert!(heard.contains(&"issue.released".to_string()), "{heard:?}");
+    // The actor's own feed holds none of what it caused.
+    let (_, own) = forge.get("/api/me/events").await;
+    assert!(own["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["actor"] != forge.id.as_str()));
+}
+
+#[tokio::test]
+async fn patch_accepts_assignee_as_an_alias_of_assignee_id() {
+    let c = Client::app();
+    let other = c.another("Forge");
+    let project = c.project("ZIR").await;
+    c.post("/api/issues", json!({"project_id": project, "title": "T"}))
+        .await;
+
+    let (status, body) = c
+        .patch("/api/issues/ZIR-1", json!({"assignee": other.id}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["issue"]["assignee_id"], json!(other.id));
+
+    let (_, body) = c
+        .patch("/api/issues/ZIR-1", json!({"assignee": null}))
+        .await;
+    assert_eq!(body["issue"]["assignee_id"], Value::Null);
+
+    let (status, _) = c
+        .patch(
+            "/api/issues/ZIR-1",
+            json!({"assignee": other.id, "assignee_id": null}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_move_result_leaves_out_the_reorder_event_but_the_log_keeps_it() {
+    let c = Client::app();
+    let project = c.project("ZIR").await;
+    c.post(
+        "/api/issues",
+        json!({"project_id": project, "title": "T", "status": "todo"}),
+    )
+    .await;
+    let (status, body) = c
+        .post("/api/issues/ZIR-1/move", json!({"status": "in_progress"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kinds: Vec<_> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["issue.updated"]);
+}

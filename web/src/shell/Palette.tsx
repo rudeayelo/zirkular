@@ -1,0 +1,169 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { matchPath, useLocation, useNavigate } from 'react-router'
+import { useReplica } from '../replica/store'
+import { Icon, StatusIcon } from '../ui/icons'
+import { AvById, Av } from '../ui/people'
+import { useUi } from '../ui/state'
+import { paletteResults, type Command } from './paletteItems'
+import { path } from './routes'
+import { removeIssue } from '../views/removeIssue'
+import { requestNewIssue } from './Topbar'
+
+type Entry = { key: string; run: () => void; node: ReactNode }
+
+/** ⌘K. The input is never re-rendered while typing: only the list below it is. */
+export function Palette() {
+  const navigate = useNavigate()
+  const openIssue = matchPath('/issue/:key', useLocation().pathname)?.params.key ?? null
+  const close = () => useUi.getState().setPalette(false)
+  const view = useReplica((s) => s.view)
+  const unclaimedOnly = useUi((s) => s.unclaimedOnly)
+  const [query, setQuery] = useState('')
+  const [sel, setSel] = useState(0)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  const { commands, issues, members } = useMemo(() => paletteResults(view, query, openIssue, unclaimedOnly), [view, query, openIssue, unclaimedOnly])
+
+  const go = (to: string) => {
+    close()
+    void navigate(to)
+  }
+  const runCommand = (c: Command) => {
+    close()
+    if (c.to) void navigate(c.to)
+    else if (c.id === 'delete-issue' && openIssue) removeIssue(openIssue, navigate)
+    else if (c.id === 'unclaimed') useUi.getState().toggleUnclaimedOnly()
+    else if (c.id === 'new-project') useUi.getState().setNewProject(true)
+    else if (c.id === 'connect') useUi.getState().setConnect(true)
+    else requestNewIssue()
+  }
+
+  const sections: { title: string; entries: Entry[] }[] = [
+    {
+      title: 'Commands',
+      entries: commands.map((c) => ({
+        key: c.id,
+        run: () => runCommand(c),
+        node: (
+          <>
+            <Icon name={c.icon} />
+            <span>{c.label}</span>
+            {c.hint && <span className="pal-hint">{c.hint}</span>}
+          </>
+        ),
+      })),
+    },
+    {
+      title: 'Issues',
+      entries: issues.map((i) => ({
+        key: i.key,
+        run: () => go(path.issue(i.key)),
+        node: (
+          <>
+            <StatusIcon status={i.status} />
+            <span className="key">{i.key}</span>
+            <span className="r-title">
+              <span>{i.title}</span>
+            </span>
+            <AvById id={i.assignee_id} />
+          </>
+        ),
+      })),
+    },
+    {
+      title: 'Members',
+      entries: members.map((m) => ({
+        key: m.id,
+        run: () => go(path.member(m.id)),
+        node: (
+          <>
+            <Av member={m} />
+            <span>{m.name}</span>
+            <span className="muted" style={{ marginLeft: 'auto' }}>
+              {m.kind === 'agent' ? 'Agent' : m.role}
+            </span>
+          </>
+        ),
+      })),
+    },
+  ].filter((s) => s.entries.length)
+  const flat = sections.flatMap((s) => s.entries)
+  const at = Math.min(sel, Math.max(0, flat.length - 1))
+
+  useEffect(() => {
+    listRef.current?.querySelector('.pal-item.on')?.scrollIntoView({ block: 'nearest' })
+  }, [at, query])
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      close()
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const step = e.key === 'ArrowDown' ? 1 : -1
+      setSel((at + step + flat.length) % Math.max(1, flat.length))
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      flat[at]?.run()
+    }
+  }
+
+  let n = 0
+  return (
+    <>
+      <div className="scrim" onClick={close} />
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Search" onKeyDown={onKeyDown}>
+        <div className="palette-in">
+          <Icon name="search" />
+          <input
+            id="pal-q"
+            autoFocus
+            autoComplete="off"
+            placeholder="Search issues, people or commands"
+            defaultValue=""
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setSel(0)
+            }}
+          />
+        </div>
+        <div className="pal-list" ref={listRef}>
+          {sections.length ? (
+            sections.map((s) => (
+              <div key={s.title}>
+                <div className="pal-sec">{s.title}</div>
+                {s.entries.map((entry) => {
+                  const k = n++
+                  return (
+                    <div
+                      key={entry.key}
+                      className={'pal-item' + (k === at ? ' on' : '')}
+                      onMouseMove={() => k !== at && setSel(k)}
+                      onClick={entry.run}
+                    >
+                      {entry.node}
+                    </div>
+                  )
+                })}
+              </div>
+            ))
+          ) : (
+            <div className="list-foot">No matches.</div>
+          )}
+        </div>
+        <div className="pal-foot">
+          <span>
+            <kbd>↑</kbd>
+            <kbd>↓</kbd> move
+          </span>
+          <span>
+            <kbd>↵</kbd> open
+          </span>
+          <span>
+            <kbd>esc</kbd> close
+          </span>
+        </div>
+      </div>
+    </>
+  )
+}

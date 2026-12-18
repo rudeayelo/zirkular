@@ -1,0 +1,210 @@
+import type { MouseEvent, ReactNode } from 'react'
+import { useNavigate } from 'react-router'
+import { useShallow } from 'zustand/react/shallow'
+import { pendingOnIssue, byRank, waitingOn, doneRecent, LIST_ORDER, STATUS_LABEL } from '../replica/select'
+import { useReplica } from '../replica/store'
+import { useSession } from '../session'
+import type { Issue, Status } from '../replica/types'
+import { openIssueMenu, type IssueMenuKind } from '../shell/issueMenus'
+import { path } from '../shell/routes'
+import { Chevron, Icon, StatusIcon } from '../ui/icons'
+import { AvById, useMember } from '../ui/people'
+import { useUi } from '../ui/state'
+import { abs, rel, useNow } from '../ui/time'
+import { ALL_LANE, canceledKey, doneKey } from './board/lanes'
+import { ClaimDot } from './Claim'
+
+/** A button that opens a property menu and swallows the click so the row does not open. */
+export function MenuButton({
+  kind,
+  issueKey,
+  className,
+  title,
+  label,
+  children,
+}: {
+  kind: IssueMenuKind
+  issueKey: string
+  className: string
+  title?: string
+  label?: string
+  children: ReactNode
+}) {
+  return (
+    <button
+      className={className}
+      title={title}
+      aria-label={label}
+      data-menu={kind}
+      onClick={(e: MouseEvent<HTMLButtonElement>) => {
+        e.preventDefault()
+        e.stopPropagation()
+        openIssueMenu(kind, issueKey, e.currentTarget)
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
+export function PausedMark({ issue }: { issue: Issue }) {
+  const by = useMember(issue.paused_by)
+  return (
+    <span className="paused-mark" title={`Paused by ${by?.short ?? 'someone'}`}>
+      <Icon name="pause" />
+      Paused
+    </span>
+  )
+}
+
+/** Solid when the user has to answer; an outline with the person's name when someone else does. */
+export function WaitingMark({ issueKey }: { issueKey: string }) {
+  const me = useSession((s) => s.member!.id)
+  const waiting = useReplica(useShallow((s) => waitingOn(s.view, issueKey, me)))
+  const who = useMember(waiting?.who)
+  if (!waiting) return null
+  return (
+    <span
+      className={'waiting-mark' + (waiting.mine ? ' mine' : '')}
+      title={waiting.mine ? 'An agent is waiting for your answer' : `An agent is waiting for ${who?.short ?? 'someone'}`}
+    >
+      <Icon name="inbox" />
+      {waiting.mine ? 'Waiting' : `Waiting · ${who?.short ?? ''}`}
+    </span>
+  )
+}
+
+export function IssueRow({ issue, hideEpic }: { issue: Issue; hideEpic?: boolean }) {
+  const navigate = useNavigate()
+  const waiting = useReplica((s) => pendingOnIssue(s.view, issue.key).length > 0)
+  const epic = useReplica((s) => (issue.epic_id ? s.view.epics[issue.epic_id] : undefined))
+  const assignee = useMember(issue.assignee_id)
+  const label = STATUS_LABEL[issue.status]
+  return (
+    <div
+      className="row"
+      role="link"
+      tabIndex={-1}
+      data-key={issue.key}
+      onClick={(e) => {
+        if (!(e.target as Element).closest('a')) void navigate(path.issue(issue.key))
+      }}
+    >
+      <MenuButton
+        kind="status"
+        issueKey={issue.key}
+        className="hit st-btn"
+        title={`Status: ${label} (S)`}
+        label={`Status: ${label}. Change`}
+      >
+        <StatusIcon status={issue.status} />
+      </MenuButton>
+      <span className="key">{issue.key}</span>
+      <span className="r-title">
+        <span>{issue.title}</span>
+        {issue.paused_by && <PausedMark issue={issue} />}
+        {waiting && <WaitingMark issueKey={issue.key} />}
+      </span>
+      <span className="r-meta">
+        {epic && !hideEpic && (
+          <MenuButton kind="epic" issueKey={issue.key} className="chip" title="Epic (E)">
+            <Icon name="layers" />
+            {epic.name}
+          </MenuButton>
+        )}
+        {issue.labels.map((l) => (
+          <MenuButton key={l} kind="labels" issueKey={issue.key} className="chip" title="Labels (L)">
+            <span className="dot" />
+            {l}
+          </MenuButton>
+        ))}
+        <MenuButton kind="labels" issueKey={issue.key} className="chip add-chip" title="Add label (L)" label="Add label">
+          <Icon name="plus" />
+        </MenuButton>
+      </span>
+      <MenuButton
+        kind="assignee"
+        issueKey={issue.key}
+        className="hit av-btn"
+        title={(assignee ? 'Assignee: ' + assignee.name : 'Assign') + ' (A)'}
+        label={assignee ? `Assignee: ${assignee.name}. Change` : 'Assign'}
+      >
+        <AvById id={issue.assignee_id} />
+        <ClaimDot issue={issue} />
+      </MenuButton>
+      <span className="time" data-tip={'Updated ' + abs(issue.updated_at)}>
+        {rel(issue.updated_at)}
+      </span>
+    </div>
+  )
+}
+
+export function EmptyList() {
+  return (
+    <div className="empty">
+      <div>
+        <Icon name="list-todo" />
+        <h2>No issues here</h2>
+        <p>
+          Press <kbd>C</kbd> to create one.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/** Issues by status, like the prototype's list. Done is collapsed. */
+export function GroupedIssues({ issues, scope, hideEpic }: { issues: Issue[]; scope: string; hideEpic?: boolean }) {
+  const doneOpen = useUi((s) => !!s.doneOpen[doneKey(scope)])
+  const toggleDone = useUi((s) => s.toggleDone)
+  const canceledOpen = useUi((s) => !!s.canceledOpen[canceledKey(scope)])
+  const toggleCanceled = useUi((s) => s.toggleCanceled)
+  const now = useNow()
+  if (!issues.length) return <EmptyList />
+  const canceled = issues.filter((i) => i.status === 'canceled').length
+  return (
+    <>
+      {LIST_ORDER.filter((s) => canceledOpen || s !== 'canceled').map((s: Status) => {
+        const items = issues.filter((i) => i.status === s).sort(byRank)
+        const isDone = s === 'done'
+        const isCanceled = s === 'canceled'
+        const open = !isDone || doneOpen
+        return (
+          <section key={s} className={'lgroup' + (items.length ? '' : ' empty')} data-status={s}>
+            {isDone ? (
+              <div className="group-h">
+                <button aria-expanded={open} onClick={() => toggleDone(doneKey(scope))}>
+                  <Chevron open={open} small />
+                  <StatusIcon status={s} />
+                  {STATUS_LABEL[s]} <span className="n">{items.length}</span>
+                </button>
+                {doneRecent(items, now) > 0 && <span className="group-sum">{doneRecent(items, now)} in the last 24h</span>}
+              </div>
+            ) : isCanceled ? (
+              <div className="group-h">
+                <button aria-expanded onClick={() => toggleCanceled(canceledKey(scope))}>
+                  <Chevron open small />
+                  <StatusIcon status={s} />
+                  {STATUS_LABEL[s]} <span className="n">{items.length}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="group-h">
+                <StatusIcon status={s} />
+                {STATUS_LABEL[s]} <span className="n">{items.length}</span>
+              </div>
+            )}
+            <div className={'lrows' + (open ? '' : ' collapsed')} data-status={s} data-lane={ALL_LANE}>
+              {open && items.map((i) => <IssueRow key={i.key} issue={i} hideEpic={hideEpic} />)}
+            </div>
+          </section>
+        )
+      })}
+      {canceled > 0 && !canceledOpen && (
+        <button className="list-foot" onClick={() => toggleCanceled(canceledKey(scope))}>
+          Show {canceled} canceled
+        </button>
+      )}
+    </>
+  )
+}

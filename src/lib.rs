@@ -1,0 +1,25 @@
+pub mod access;
+pub mod api;
+pub mod apply;
+pub mod auth;
+pub mod cli;
+pub mod error;
+pub mod events;
+pub mod hub;
+pub mod mcp;
+pub mod model;
+pub mod rank;
+pub mod seed;
+pub mod store;
+pub mod sync;
+
+pub use error::{Error, Result};
+
+/// Current time in unix milliseconds.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+pub mod server;
+pub mod web;

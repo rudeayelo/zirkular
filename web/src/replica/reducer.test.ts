@@ -1,0 +1,267 @@
+import { describe, expect, it } from 'vitest'
+import { applyEvent, applyEvents, fromSnapshot, mergeHistory } from './reducer'
+import { EMPTY_REPLICA, type Issue, type LogEvent, type Replica, type Snapshot } from './types'
+
+let seq = 0
+const ev = (kind: string, payload: object, extra: Partial<LogEvent> = {}): LogEvent => ({
+  seq: ++seq,
+  at: 1_000 + seq,
+  actor: 'u1',
+  kind,
+  issue_key: null,
+  payload,
+  ...extra,
+})
+
+const issueCreated = (key = 'ZIR-1', payload: object = {}) =>
+  ev(
+    'issue.created',
+    {
+      project_id: 'p1',
+      number: 1,
+      epic_id: null,
+      title: 'First',
+      description: '',
+      status: 'todo',
+      assignee_id: null,
+      labels: [],
+      rank: 'V',
+      ...payload,
+    },
+    { issue_key: key },
+  )
+
+const withIssue = (): Replica => applyEvents(EMPTY_REPLICA, [issueCreated()])
+
+const issue = (r: Replica, key = 'ZIR-1'): Issue => r.issues[key]!
+
+describe('project.deleted', () => {
+  it('removes the project with its epics, issues, requests and history, and leaves other projects', () => {
+    const request = ev('request.created', { id: 'r1', to: 'u2', type: 'approval', title: 'OK?', body: '', options: [] }, { issue_key: 'ZIR-1' })
+    let r = applyEvents(EMPTY_REPLICA, [
+      ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }),
+      ev('project.created', { id: 'p2', key: 'OTH', name: 'Other' }),
+      ev('epic.created', { id: 'e1', project_id: 'p1', name: 'Epic' }),
+      issueCreated('ZIR-1'),
+      issueCreated('OTH-1', { project_id: 'p2' }),
+      request,
+    ])
+    r = applyEvent(r, ev('project.deleted', { id: 'p1', key: 'ZIR', name: 'Zirkular', issues: 1 }))
+    expect(Object.keys(r.projects)).toEqual(['p2'])
+    expect(r.epics).toEqual({})
+    expect(Object.keys(r.issues)).toEqual(['OTH-1'])
+    expect(r.requests).toEqual({})
+    expect(Object.keys(r.history)).toEqual(['OTH-1'])
+  })
+})
+
+describe('issue.deleted', () => {
+  it('removes the issue, its requests and its history, and leaves the others', () => {
+    const request = (id: string, key: string) =>
+      ev('request.created', { id, to: 'u2', type: 'approval', title: 'OK?', body: '', options: [] }, { issue_key: key })
+    const comment = ev('comment.created', { id: 'c1', body: 'hi', mentions: [] }, { issue_key: 'ZIR-1' })
+    let r = applyEvents(EMPTY_REPLICA, [issueCreated('ZIR-1'), issueCreated('ZIR-2'), comment, request('r1', 'ZIR-1'), request('r2', 'ZIR-2')])
+    r = applyEvent(r, ev('issue.deleted', { key: 'ZIR-1', title: 'First', project_id: 'p1' }, { issue_key: 'ZIR-1' }))
+    expect(Object.keys(r.issues)).toEqual(['ZIR-2'])
+    expect(Object.keys(r.requests)).toEqual(['r2'])
+    expect(r.history['ZIR-1']).toBeUndefined()
+    expect(r.history['ZIR-2']).toHaveLength(2)
+  })
+
+  it('does not fail on an issue the replica never held', () => {
+    const r = withIssue()
+    expect(applyEvent(r, ev('issue.deleted', { key: 'ZIR-9' }, { issue_key: 'ZIR-9' })).issues).toEqual(r.issues)
+  })
+})
+
+describe('applyEvent', () => {
+  it('adds a member with the join time as created_at', () => {
+    const e = ev('member.joined', { id: 'a1', kind: 'agent', name: 'Forge', short: 'Forge', avatar: 'stack', email: null, role: null })
+    const r = applyEvent(EMPTY_REPLICA, e)
+    expect(r.members.a1).toMatchObject({ name: 'Forge', kind: 'agent', created_at: e.at, revoked_at: null })
+  })
+
+  it('renames a member and keeps the rest', () => {
+    let r = applyEvent(EMPTY_REPLICA, ev('member.joined', { id: 'a1', kind: 'agent', name: 'Forge', short: 'Forge', avatar: 'stack', email: null, role: null }))
+    r = applyEvent(r, ev('member.updated', { id: 'a1', name: { from: 'Forge', to: 'Forge 2' }, short: { from: 'Forge', to: 'F2' } }))
+    expect(r.members.a1).toMatchObject({ name: 'Forge 2', short: 'F2', avatar: 'stack' })
+  })
+
+  it('marks a member revoked at the event time', () => {
+    let r = applyEvent(EMPTY_REPLICA, ev('member.joined', { id: 'a1', kind: 'agent', name: 'F', short: 'F', avatar: 'star', email: null, role: null }))
+    const e = ev('member.revoked', { id: 'a1' })
+    r = applyEvent(r, e)
+    expect(r.members.a1!.revoked_at).toBe(e.at)
+  })
+
+  it('creates projects, epics and labels, and renames them', () => {
+    let r = applyEvent(EMPTY_REPLICA, ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }))
+    r = applyEvent(r, ev('epic.created', { id: 'e1', project_id: 'p1', name: 'Sync' }))
+    r = applyEvent(r, ev('label.created', { name: 'bug' }))
+    r = applyEvent(r, ev('epic.updated', { id: 'e1', name: { from: 'Sync', to: 'Change log' } }))
+    r = applyEvent(r, ev('project.updated', { id: 'p1', name: { from: 'Zirkular', to: 'Zirkular 2' } }))
+    expect(r.projects.p1).toMatchObject({ key: 'ZIR', name: 'Zirkular 2', next_number: 1 })
+    expect(r.epics.e1!.name).toBe('Change log')
+    expect(r.labels).toEqual(['bug'])
+  })
+
+  it('creates an issue with the actor as creator and bumps the project counter', () => {
+    let r = applyEvent(EMPTY_REPLICA, ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }))
+    const e = issueCreated('ZIR-1', { number: 1 })
+    r = applyEvent(r, e)
+    expect(issue(r)).toMatchObject({ key: 'ZIR-1', creator_id: 'u1', created_at: e.at, updated_at: e.at, rank: 'V', paused_by: null })
+    expect(r.projects.p1!.next_number).toBe(2)
+    expect(r.history['ZIR-1']).toEqual([e])
+  })
+
+  it('applies only the changed fields of issue.updated and moves updated_at', () => {
+    const base = withIssue()
+    const e = ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' }, labels: { from: [], to: ['bug'] } }, { issue_key: 'ZIR-1' })
+    const r = applyEvent(base, e)
+    expect(issue(r)).toMatchObject({ title: 'First', status: 'done', assignee_id: 'a1', labels: ['bug'], updated_at: e.at })
+  })
+
+  it('sets and clears the epic', () => {
+    let r = applyEvent(withIssue(), ev('issue.updated', { epic: { from: null, to: 'e1' } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).epic_id).toBe('e1')
+    r = applyEvent(r, ev('issue.updated', { epic: { from: 'e1', to: null } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).epic_id).toBeNull()
+  })
+
+  it('issue.ranked changes the rank only: not updated_at, not the history', () => {
+    const base = withIssue()
+    const r = applyEvent(base, ev('issue.ranked', { rank: 'a' }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).rank).toBe('a')
+    expect(issue(r).updated_at).toBe(issue(base).updated_at)
+    expect(r.history['ZIR-1']).toEqual(base.history['ZIR-1'])
+    expect(r.seq).toBeGreaterThan(base.seq)
+  })
+
+  it('a comment moves updated_at and joins the history', () => {
+    const base = withIssue()
+    const e = ev('comment.created', { id: 'c1', body: 'hi @{a1}', mentions: ['a1'] }, { issue_key: 'ZIR-1' })
+    const r = applyEvent(base, e)
+    expect(issue(r).updated_at).toBe(e.at)
+    expect(r.history['ZIR-1']!.at(-1)).toEqual(e)
+  })
+
+  it('pause records who and when, resume clears it', () => {
+    const base = withIssue()
+    const paused = ev('issue.paused', {}, { issue_key: 'ZIR-1', actor: 'u2' })
+    let r = applyEvent(base, paused)
+    expect(issue(r)).toMatchObject({ paused_by: 'u2', paused_at: paused.at })
+    r = applyEvent(r, ev('issue.resumed', {}, { issue_key: 'ZIR-1' }))
+    expect(issue(r)).toMatchObject({ paused_by: null, paused_at: null })
+  })
+
+  it('creates a pending request from the actor and answers it', () => {
+    const base = withIssue()
+    const created = ev('request.created', { id: 'r1', to: 'u1', type: 'choice', title: 'Pick', body: 'b', options: [{ label: 'A', recommended: true }, { label: 'B' }] }, { issue_key: 'ZIR-1', actor: 'a1' })
+    let r = applyEvent(base, created)
+    expect(r.requests.r1).toMatchObject({ from: 'a1', to: 'u1', state: 'pending', answer: null, issue_key: 'ZIR-1', created_at: created.at })
+    const answered = ev('request.answered', { id: 'r1', kind: 'choose', index: 1 }, { issue_key: 'ZIR-1', actor: 'u1' })
+    r = applyEvent(r, answered)
+    expect(r.requests.r1).toMatchObject({ state: 'answered', answer: { kind: 'choose', index: 1, by: 'u1', at: answered.at } })
+  })
+
+  it('ignores an event it has already seen, and keeps seq at the highest', () => {
+    const e = ev('label.created', { name: 'x' })
+    const once = applyEvent(EMPTY_REPLICA, e)
+    expect(applyEvent(once, e)).toBe(once)
+    expect(once.seq).toBe(e.seq)
+  })
+
+  it('applies local events (seq 0) without moving seq', () => {
+    const base = withIssue()
+    const r = applyEvent(base, { seq: 0, at: 5, actor: 'u1', kind: 'issue.updated', issue_key: 'ZIR-1', payload: { title: { from: 'First', to: 'Second' } } })
+    expect(issue(r).title).toBe('Second')
+    expect(r.seq).toBe(base.seq)
+  })
+
+  it('leaves unknown kinds and events for unknown issues alone', () => {
+    const r = applyEvent(EMPTY_REPLICA, ev('issue.updated', { title: { from: 'a', to: 'b' } }, { issue_key: 'NOPE-1' }))
+    expect(r.issues).toEqual({})
+    expect(applyEvent(EMPTY_REPLICA, ev('something.new', {})).members).toEqual({})
+  })
+})
+
+describe('mergeHistory', () => {
+  it('merges loaded events with the ones that arrived live, once each, in order', () => {
+    const a = issueCreated()
+    const b = ev('comment.created', { id: 'c1', body: 'x', mentions: [] }, { issue_key: 'ZIR-1' })
+    const c = ev('comment.created', { id: 'c2', body: 'y', mentions: [] }, { issue_key: 'ZIR-1' })
+    const live = applyEvents(EMPTY_REPLICA, [a, c])
+    const r = mergeHistory(live, 'ZIR-1', [a, b])
+    expect(r.history['ZIR-1']!.map((e) => e.seq)).toEqual([a.seq, b.seq, c.seq])
+  })
+})
+
+describe('fromSnapshot', () => {
+  it('indexes every collection and takes the seq', () => {
+    const snap: Snapshot = {
+      seq: 42,
+      members: [{ id: 'u1', kind: 'human', name: 'U', short: 'U', avatar: 'U', email: null, role: null, created_at: 1, revoked_at: null }],
+      projects: [{ id: 'p1', key: 'ZIR', name: 'Z', next_number: 2, created_at: 1 }],
+      epics: [{ id: 'e1', project_id: 'p1', name: 'E', created_at: 1 }],
+      labels: ['bug'],
+      issues: [issue(withIssue())],
+      requests: [{ id: 'r1', issue_key: 'ZIR-1', from: 'a1', to: 'u1', type: 'approval', title: 't', body: 'b', state: 'pending', created_at: 5 }],
+    }
+    const r = fromSnapshot(snap)
+    expect(r.seq).toBe(42)
+    expect(Object.keys(r.issues)).toEqual(['ZIR-1'])
+    expect(r.requests.r1).toMatchObject({ options: [], answer: null })
+    expect(r.members.u1!.name).toBe('U')
+  })
+
+  it('accepts a snapshot from a server that has no requests yet', () => {
+    const r = fromSnapshot({ seq: 1, members: [], projects: [], epics: [], labels: [], issues: [] })
+    expect(r.requests).toEqual({})
+  })
+})
+
+describe('claims', () => {
+  const claimed = (payload: object = {}, extra: Partial<LogEvent> = {}) =>
+    ev('issue.claimed', { member: 'a1', session: 's1', label: 'PM chat', expires_at: 5_000_000, ...payload }, { issue_key: 'ZIR-1', actor: 'a1', ...extra })
+  const released = (reason = 'released') => ev('issue.released', { member: 'a1', reason }, { issue_key: 'ZIR-1', actor: 'u1' })
+
+  it('shows the claim with the event time as its last renewal, and leaves updated_at alone', () => {
+    const before = withIssue()
+    const e = claimed()
+    const r = applyEvent(before, e)
+    expect(issue(r).claim).toEqual({ member: 'a1', session: 's1', label: 'PM chat', expires_at: 5_000_000, renewed_at: e.at })
+    expect(issue(r).updated_at).toBe(issue(before).updated_at)
+    expect(r.history['ZIR-1']).toHaveLength(2)
+  })
+
+  it('renews in place and shows the new expiry', () => {
+    let r = applyEvent(withIssue(), claimed())
+    const e = claimed({ expires_at: 9_000_000 })
+    r = applyEvent(r, e)
+    expect(issue(r).claim).toMatchObject({ expires_at: 9_000_000, renewed_at: e.at })
+  })
+
+  it('drops the claim on a release, whatever the reason', () => {
+    const before = withIssue()
+    const r = applyEvents(before, [claimed(), released('done')])
+    expect(issue(r).claim).toBeNull()
+    expect(issue(r).updated_at).toBe(issue(before).updated_at)
+  })
+
+  it('drops the claim as soon as the issue moves to Done or Canceled, before the release arrives', () => {
+    for (const to of ['done', 'canceled']) {
+      let r = applyEvent(withIssue(), claimed())
+      r = applyEvent(r, ev('issue.updated', { status: { from: 'todo', to } }, { issue_key: 'ZIR-1' }))
+      expect(issue(r).claim).toBeNull()
+    }
+    let r = applyEvent(withIssue(), claimed())
+    r = applyEvent(r, ev('issue.updated', { status: { from: 'todo', to: 'in_review' } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).claim).not.toBeNull()
+  })
+
+  it('takes the claim from a snapshot', () => {
+    const claim = { member: 'a1', session: 's1', label: null, expires_at: 5, renewed_at: 1 }
+    const r = fromSnapshot({ seq: 3, members: [], projects: [], epics: [], labels: [], issues: [{ ...issue(withIssue()), claim }] })
+    expect(issue(r).claim).toEqual(claim)
+  })
+})

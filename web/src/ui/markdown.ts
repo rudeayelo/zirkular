@@ -1,0 +1,114 @@
+/** A small Markdown subset: what agents and people write in issues and comments. */
+
+export type Inline =
+  | { t: 'text'; text: string }
+  | { t: 'br' }
+  | { t: 'strong' | 'em'; children: Inline[] }
+  | { t: 'code'; text: string }
+  | { t: 'link'; href: string; children: Inline[] }
+  | { t: 'mention'; id: string }
+
+export type Block =
+  | { t: 'p'; children: Inline[] }
+  | { t: 'h'; level: number; children: Inline[] }
+  | { t: 'ul' | 'ol'; items: Inline[][] }
+  | { t: 'quote'; children: Inline[] }
+  | { t: 'pre'; text: string }
+
+const SAFE_HREF = /^(https?:\/\/|mailto:|\/)/i
+const FENCE = '```'
+const BULLET = /^\s*[-*]\s+(.*)$/
+const NUMBERED = /^\s*\d+[.)]\s+(.*)$/
+const HEADING = /^(#{1,4})\s+(.*)$/
+const QUOTE = /^>\s?(.*)$/
+
+// One alternative per inline form; the first that matches at the earliest position wins.
+const INLINE =
+  /@\{(\w+)\}|`([^`\n]+)`|\*\*(.+?)\*\*|(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])|\[([^\]\n]+)\]\(([^)\s]+)\)/
+
+export function parseInline(src: string): Inline[] {
+  const out: Inline[] = []
+  let rest = src
+  while (rest) {
+    const m = INLINE.exec(rest)
+    if (!m) break
+    if (m.index) out.push({ t: 'text', text: rest.slice(0, m.index) })
+    if (m[1] !== undefined) out.push({ t: 'mention', id: m[1] })
+    else if (m[2] !== undefined) out.push({ t: 'code', text: m[2] })
+    else if (m[3] !== undefined) out.push({ t: 'strong', children: parseInline(m[3]) })
+    else if (m[4] !== undefined) out.push({ t: 'em', children: parseInline(m[4]) })
+    else if (SAFE_HREF.test(m[6]!)) out.push({ t: 'link', href: m[6]!, children: parseInline(m[5]!) })
+    else out.push({ t: 'text', text: m[0] })
+    rest = rest.slice(m.index + m[0].length)
+  }
+  if (rest) out.push({ t: 'text', text: rest })
+  return merge(out)
+}
+
+/** Neighbouring plain text runs read as one. */
+function merge(parts: Inline[]): Inline[] {
+  const out: Inline[] = []
+  for (const p of parts) {
+    const last = out[out.length - 1]
+    if (p.t === 'text' && last?.t === 'text') last.text += p.text
+    else out.push(p)
+  }
+  return out
+}
+
+/** Lines of one paragraph, joined by hard breaks. */
+function lines(src: string[]): Inline[] {
+  return src.flatMap((l, k) => (k ? [{ t: 'br' } as Inline, ...parseInline(l)] : parseInline(l)))
+}
+
+export function parseMarkdown(src: string): Block[] {
+  const blocks: Block[] = []
+  const input = src.replace(/\r\n?/g, '\n').split('\n')
+  let para: string[] = []
+  const flush = () => {
+    if (para.length) blocks.push({ t: 'p', children: lines(para) })
+    para = []
+  }
+
+  for (let k = 0; k < input.length; k++) {
+    const line = input[k]!
+    if (line.trim().startsWith(FENCE)) {
+      flush()
+      const body: string[] = []
+      for (k++; k < input.length && !input[k]!.trim().startsWith(FENCE); k++) body.push(input[k]!)
+      blocks.push({ t: 'pre', text: body.join('\n') })
+      continue
+    }
+    if (!line.trim()) {
+      flush()
+      continue
+    }
+    const heading = HEADING.exec(line)
+    if (heading) {
+      flush()
+      blocks.push({ t: 'h', level: heading[1]!.length, children: parseInline(heading[2]!) })
+      continue
+    }
+    const list = BULLET.test(line) ? { t: 'ul' as const, re: BULLET } : NUMBERED.test(line) ? { t: 'ol' as const, re: NUMBERED } : null
+    if (list) {
+      flush()
+      const items: Inline[][] = []
+      for (; k < input.length && list.re.test(input[k]!); k++) items.push(parseInline(list.re.exec(input[k]!)![1]!))
+      k--
+      blocks.push({ t: list.t, items })
+      continue
+    }
+    const quote = QUOTE.exec(line)
+    if (quote) {
+      flush()
+      const body: string[] = []
+      for (; k < input.length && QUOTE.test(input[k]!); k++) body.push(QUOTE.exec(input[k]!)![1]!)
+      k--
+      blocks.push({ t: 'quote', children: lines(body) })
+      continue
+    }
+    para.push(line)
+  }
+  flush()
+  return blocks
+}

@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Isolated regression test for deploy/pre-reset.sh: fake HOME and systemctl, never
+# touches this host or the real prod/pre databases.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$(pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"
+mkdir -p "$HOME/bin"
+cat >"$HOME/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$HOME/bin/systemctl"
+export PATH="$HOME/bin:$PATH"
+
+prod="$HOME/.local/share/zirkular/zirkular.db"
+pre="$HOME/.local/share/zirkular-pre/zirkular.db"
+migrations=("$root"/src/store/sqlite/migrations/*.sql)
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+assert_eq() {
+  [ "$1" = "$2" ] || fail "$3: expected [$2], got [$1]"
+}
+q() { sqlite3 "$1" "$2"; }
+
+make_db() {
+  local path=$1
+  mkdir -p "$(dirname "$path")"
+  rm -f "$path" "$path-wal" "$path-shm"
+  local f
+  for f in "${migrations[@]}"; do sqlite3 "$path" <"$f"; done
+}
+
+seed_prod() {
+  make_db "$prod"
+  sqlite3 "$prod" <<'SQL'
+INSERT INTO events (at, actor, kind, payload) VALUES (1, 'system', 'member.joined', '{}');
+INSERT INTO members (id, kind, name, short, avatar, email, role, created_at)
+VALUES ('m_prod_agent', 'agent', 'Prod Agent', 'Prod', 'a', NULL, NULL, 1),
+       ('m_prod_human', 'human', 'Prod Human', 'Prod', 'b', 'prod@example.test', 'Admin', 2);
+INSERT INTO credentials (member_id, password_hash) VALUES ('m_prod_human', 'prod-password-hash');
+INSERT INTO tokens (secret_hash, member_id, created_at) VALUES ('prod-agent-token', 'm_prod_agent', 1);
+INSERT INTO sessions (secret_hash, member_id, created_at, expires_at)
+VALUES ('prod-session', 'm_prod_human', 1, 9999999999999);
+INSERT INTO codes (code_hash, kind, created_by, created_at, expires_at)
+VALUES ('prod-code', 'connect', 'm_prod_human', 1, 9999999999999);
+SQL
+}
+
+seed_old_pre() {
+  make_db "$pre"
+  sqlite3 "$pre" <<'SQL'
+INSERT INTO events (at, actor, kind, payload) VALUES (2, 'system', 'member.joined', '{}');
+INSERT INTO members (id, kind, name, short, avatar, email, role, created_at)
+VALUES ('m_prod_agent', 'agent', 'Renamed on pre', 'Ren', 'z', NULL, NULL, 1),
+       ('m_prod_human', 'human', 'Prod Human', 'Prod', 'b', 'prod@example.test', 'Admin', 2),
+       ('m_lark', 'agent', 'Lark', 'Lark', 'l', NULL, NULL, 3),
+       ('m_test_human', 'human', 'Test Human', 'Test', 't', 'test@example.test', 'Member', 4);
+INSERT INTO credentials (member_id, password_hash)
+VALUES ('m_prod_human', 'pre-password-hash'), ('m_test_human', 'test-password-hash');
+INSERT INTO tokens (secret_hash, member_id, created_at)
+VALUES ('pre-prod-agent-token', 'm_prod_agent', 1),
+       ('lark-token', 'm_lark', 3),
+       ('human-token', 'm_test_human', 4),
+       ('orphan-token', 'm_missing', 5);
+INSERT INTO sessions (secret_hash, member_id, created_at, expires_at)
+VALUES ('pre-session', 'm_test_human', 1, 9999999999999);
+INSERT INTO codes (code_hash, kind, created_by, created_at, expires_at)
+VALUES ('pre-code', 'connect', 'm_test_human', 1, 9999999999999);
+SQL
+}
+
+# 1. A normal reset keeps pre-only members, their credentials and agent tokens.
+seed_prod
+seed_old_pre
+out="$(deploy/pre-reset.sh 2>&1)"
+grep -q "missing or unreadable" <<<"$out" && fail "normal reset warned: $out"
+assert_eq "$(q "$pre" "SELECT group_concat(id || ':' || name, '|') FROM (SELECT id, name FROM members ORDER BY id);")" \
+  "m_lark:Lark|m_prod_agent:Prod Agent|m_prod_human:Prod Human|m_test_human:Test Human" \
+  "members after reset"
+assert_eq "$(q "$pre" "SELECT count(*) FROM (SELECT id FROM members GROUP BY id HAVING count(*) > 1);")" "0" \
+  "duplicate member ids"
+assert_eq "$(q "$pre" "SELECT group_concat(member_id || ':' || password_hash, '|') FROM (SELECT member_id, password_hash FROM credentials ORDER BY member_id);")" \
+  "m_prod_human:prod-password-hash|m_test_human:test-password-hash" \
+  "credentials after reset"
+assert_eq "$(q "$pre" "SELECT group_concat(secret_hash || ':' || member_id, '|') FROM (SELECT secret_hash, member_id FROM tokens ORDER BY secret_hash);")" \
+  "lark-token:m_lark|pre-prod-agent-token:m_prod_agent" \
+  "tokens after reset"
+assert_eq "$(q "$pre" "SELECT count(*) FROM sessions;")" "0" "sessions dropped"
+assert_eq "$(q "$pre" "SELECT count(*) FROM codes;")" "0" "codes dropped"
+assert_eq "$(q "$pre" "SELECT count(*) FROM events;")" "1" "events come from prod"
+
+# 2. Missing old pre database: fall back to prod members only, with one-line warning.
+rm -rf "$HOME/.local/share/zirkular-pre"
+seed_prod
+out="$(deploy/pre-reset.sh 2>&1)"
+assert_eq "$(grep -c "missing or unreadable" <<<"$out")" "1" "one warning when old pre is missing"
+assert_eq "$(q "$pre" "SELECT group_concat(id || ':' || name, '|') FROM (SELECT id, name FROM members ORDER BY id);")" \
+  "m_prod_agent:Prod Agent|m_prod_human:Prod Human" \
+  "members after fallback (missing)"
+assert_eq "$(q "$pre" "SELECT count(*) FROM tokens;")" "0" "no tokens after fallback (missing)"
+
+# 3. Unreadable old pre database: same fallback.
+mkdir -p "$(dirname "$pre")"
+echo "not a sqlite database" >"$pre"
+out="$(deploy/pre-reset.sh 2>&1)"
+assert_eq "$(grep -c "missing or unreadable" <<<"$out")" "1" "one warning when old pre is unreadable"
+assert_eq "$(q "$pre" "SELECT group_concat(id || ':' || name, '|') FROM (SELECT id, name FROM members ORDER BY id);")" \
+  "m_prod_agent:Prod Agent|m_prod_human:Prod Human" \
+  "members after fallback (unreadable)"
+assert_eq "$(q "$pre" "SELECT count(*) FROM tokens;")" "0" "no tokens after fallback (unreadable)"
+
+echo "pre-reset tests: ok"

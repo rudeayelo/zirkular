@@ -1,0 +1,130 @@
+import { useEffect, useRef } from 'react'
+import { matchPath, useLocation, useNavigate } from 'react-router'
+import { togglePause } from '../replica/actions'
+import { pauseOffered } from '../replica/select'
+import { useReplica } from '../replica/store'
+import { useMenu } from '../ui/menu'
+import { useUi } from '../ui/state'
+import { removeIssue } from '../views/removeIssue'
+import { openIssueMenu, type IssueMenuKind } from './issueMenus'
+import { path } from './routes'
+import { requestNewIssue } from './Topbar'
+
+const GO_WINDOW_MS = 900
+const PROPERTY_KEYS: Record<string, IssueMenuKind> = { s: 'status', a: 'assignee', l: 'labels', e: 'epic' }
+const TYPING = /^(input|textarea|select)$/i
+const SELECTED = 'sel'
+const HOVERABLE = '.row[data-key], .kcard[data-key]'
+
+const isIssueRoute = (p: string) => !!matchPath('/issue/:key', p)
+
+/** The app-wide keyboard shortcuts. Views with their own keys (the inbox) handle those themselves. */
+export function useGlobalKeys() {
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const here = useRef(pathname)
+  here.current = pathname
+  const hover = useRef<string | null>(null)
+  const selected = useRef(-1)
+  const goPending = useRef(false)
+
+  useEffect(() => {
+    selected.current = -1
+  }, [pathname])
+
+  useEffect(() => {
+    const onOver = (e: MouseEvent) => {
+      const row = (e.target as Element).closest?.(HOVERABLE)
+      if (row) hover.current = (row as HTMLElement).dataset.key ?? null
+    }
+    document.addEventListener('mouseover', onOver)
+
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey
+      const ui = useUi.getState()
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        ui.setPalette(!ui.palette)
+        return
+      }
+      if (ui.palette || ui.connect || ui.newIssue || useMenu.getState().menu) return
+      if (mod && e.key.toLowerCase() === 'b' && here.current.startsWith('/project/')) {
+        e.preventDefault()
+        ui.toggleLayout()
+        return
+      }
+      const t = e.target as HTMLElement
+      if (TYPING.test(t.tagName)) {
+        if (e.key === 'Escape') t.blur()
+        return
+      }
+      if (mod && e.key === 'Backspace' && isIssueRoute(here.current)) {
+        e.preventDefault()
+        removeIssue(matchPath('/issue/:key', here.current)!.params.key!, navigate)
+        return
+      }
+      if (mod || e.altKey) return
+      const route = here.current
+      if (goPending.current) {
+        goPending.current = false
+        if (e.key === 'i') void navigate(path.inbox())
+        if (e.key === 'm') void navigate(path.my)
+        return
+      }
+      if (e.key === 'g') {
+        goPending.current = true
+        setTimeout(() => (goPending.current = false), GO_WINDOW_MS)
+        return
+      }
+      if (e.key === 'c') {
+        e.preventDefault()
+        requestNewIssue()
+        return
+      }
+      if (e.key === 'Escape') {
+        const m = matchPath('/issue/:key', route)
+        if (m) {
+          const i = useReplica.getState().view.issues[m.params.key!]
+          void navigate(i ? path.project(i.project_id, i.epic_id) : path.inbox())
+        } else if (matchPath('/inbox/:id', route)) void navigate(path.inbox())
+        return
+      }
+      if (route.startsWith('/inbox')) return
+
+      const issueKey = isIssueRoute(route) ? matchPath('/issue/:key', route)!.params.key! : hover.current
+      const kind = PROPERTY_KEYS[e.key]
+      if (kind && issueKey) {
+        const scope = isIssueRoute(route)
+          ? document.querySelector(window.innerWidth <= 760 ? '.mprops' : '.props')
+          : document.querySelector(`.row[data-key="${issueKey}"], .kcard[data-key="${issueKey}"]`)
+        const anchor = scope?.querySelector(`[data-menu="${kind}"]`) ?? scope?.querySelector('button') ?? scope
+        if (anchor) {
+          e.preventDefault()
+          openIssueMenu(kind, issueKey, anchor)
+          return
+        }
+      }
+      const rows = [...document.querySelectorAll<HTMLElement>('.content .row')]
+      if (rows.length && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+        e.preventDefault()
+        const step = e.key === 'j' || e.key === 'ArrowDown' ? 1 : -1
+        selected.current = Math.min(rows.length - 1, Math.max(0, selected.current + step))
+        rows.forEach((r, k) => r.classList.toggle(SELECTED, k === selected.current))
+        const row = rows[selected.current]!
+        row.scrollIntoView({ block: 'nearest' })
+        hover.current = row.dataset.key ?? null
+        return
+      }
+      if (e.key === 'Enter' && selected.current >= 0) {
+        rows[selected.current]?.click()
+        return
+      }
+      if (isIssueRoute(route) && e.key === 'p' && pauseOffered(useReplica.getState().view, issueKey!)) void togglePause(issueKey!)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mouseover', onOver)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [navigate])
+}

@@ -1,0 +1,1736 @@
+//! Property tests for the laws in `LAWS.md` (all thirteen).
+//!
+//! Each case runs a random sequence of commands from random actors against a
+//! fresh in-memory store, then checks the laws on the result.
+//!
+//! To cover a new command:
+//!   1. add a variant to `CommandSpec`,
+//!   2. add its strategy to `command_spec()`,
+//!   3. add its `Command` to `CommandSpec::resolve()`.
+//!
+//! Specs name members, projects, epics, issues and labels by an index into what
+//! exists at that moment (wrapping around), so they stay valid whatever ids get
+//! generated and often hit real things. Time is a synthetic clock, one tick per
+//! step, so `updated_at` can be checked against the log.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use proptest::prelude::*;
+use zirkular::apply::apply_in;
+use zirkular::auth::hash_secret;
+use zirkular::events;
+use zirkular::model::{
+    Actor, AnswerDraft, AnswerKind, Code, CodeKind, Command, Event, Issue, IssueDraft, IssuePatch,
+    Kind, Member, RequestKind, RequestOption, Status, DEFAULT_CLAIM_TTL_SECS, GLYPHS,
+    MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS,
+};
+use zirkular::store::{Snapshot, SqliteStore, Store};
+use zirkular::Error;
+
+const CASES: u32 = 256;
+const MAX_STEPS: usize = 40;
+const ALL: usize = usize::MAX;
+const CLOCK_START: i64 = 1_000;
+const CLOCK_TICK: i64 = 10;
+const NOBODY: &str = "ghost";
+const NO_ISSUE: &str = "ZIR-0";
+/// The index that stands for something unknown, where one is meaningful.
+const UNKNOWN: usize = 7;
+
+#[derive(Debug, Clone)]
+enum ActorSpec {
+    System,
+    /// The n-th member created so far, wrapping around. System when there is none.
+    Member(usize),
+    /// Not a member at all.
+    Ghost,
+}
+
+/// What a human sends to answer a request.
+#[derive(Debug, Clone)]
+struct AnswerSpec {
+    /// Pick an answer kind that fits the request, rather than any kind.
+    fits: bool,
+    pick: usize,
+    kind: AnswerKind,
+    index: Option<usize>,
+    text: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum CommandSpec {
+    JoinHuman {
+        name: String,
+        email: String,
+        role: Option<String>,
+    },
+    JoinAgent {
+        name: String,
+        avatar: String,
+    },
+    UpdateMember {
+        /// `None` is the acting member itself.
+        target: Option<usize>,
+        name: Option<String>,
+        avatar: Option<String>,
+    },
+    CreateProject {
+        key: String,
+        name: String,
+    },
+    UpdateProject {
+        project: usize,
+        name: Option<String>,
+    },
+    DeleteProject {
+        project: usize,
+    },
+    CreateEpic {
+        project: usize,
+        name: String,
+    },
+    UpdateEpic {
+        epic: usize,
+        name: Option<String>,
+    },
+    CreateLabel {
+        name: String,
+    },
+    CreateIssue {
+        project: usize,
+        title: String,
+        description: Option<String>,
+        status: Option<Status>,
+        assignee: Option<usize>,
+        epic: Option<usize>,
+        labels: Vec<usize>,
+    },
+    UpdateIssue {
+        issue: usize,
+        title: Option<String>,
+        description: Option<String>,
+        status: Option<Status>,
+        assignee: Option<Option<usize>>,
+        epic: Option<Option<usize>>,
+        labels: Option<Vec<usize>>,
+    },
+    MoveIssue {
+        issue: usize,
+        status: Option<Status>,
+        before: Option<usize>,
+        after: Option<usize>,
+    },
+    CreateComment {
+        issue: usize,
+        text: String,
+        mentions: Vec<usize>,
+    },
+    CreateInvite,
+    CreateConnectCode,
+    AcceptInvite {
+        code: usize,
+        name: String,
+        email: String,
+    },
+    Connect {
+        code: usize,
+        name: String,
+        avatar: String,
+    },
+    RevokeMember {
+        target: usize,
+    },
+    CreateRequest {
+        issue: usize,
+        to: usize,
+        kind: RequestKind,
+        title: String,
+        body: String,
+        options: Vec<(String, bool)>,
+    },
+    AnswerRequest {
+        request: usize,
+        /// Answer as the human the request is addressed to, when it exists.
+        as_addressee: bool,
+        answer: AnswerSpec,
+    },
+    PauseIssue {
+        issue: usize,
+    },
+    ResumeIssue {
+        issue: usize,
+    },
+    DeleteIssue {
+        issue: usize,
+    },
+    ClaimIssue {
+        issue: usize,
+        /// A session out of a few, so renewals and conflicts both happen.
+        session: ClaimSession,
+        label: Option<String>,
+        ttl_secs: Option<i64>,
+    },
+    ReleaseIssue {
+        issue: usize,
+    },
+}
+
+/// The session a claim names: mostly one of three, now and then one the limits refuse.
+#[derive(Debug, Clone)]
+enum ClaimSession {
+    Known(usize),
+    Empty,
+    TooLong,
+}
+
+impl ClaimSession {
+    fn text(&self) -> String {
+        match self {
+            ClaimSession::Known(n) => format!("session-{n}"),
+            ClaimSession::Empty => "  ".into(),
+            ClaimSession::TooLong => "s".repeat(MAX_SESSION_CHARS + 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Step {
+    actor: ActorSpec,
+    command: CommandSpec,
+}
+
+fn text() -> impl Strategy<Value = String> {
+    // Includes blank values, which every command rejects.
+    prop_oneof![
+        1 => Just(String::new()),
+        1 => Just("  ".into()),
+        10 => "[A-Za-z]{1,8}( [A-Za-z]{1,8})?"
+    ]
+}
+
+/// Mostly valid titles and bodies.
+fn title() -> impl Strategy<Value = String> {
+    prop_oneof![
+        1 => Just(String::new()),
+        15 => "[A-Za-z]{1,8}( [A-Za-z]{1,8})?"
+    ]
+}
+
+/// Mostly a glyph the prototype knows; now and then anything.
+fn avatar() -> impl Strategy<Value = String> {
+    prop_oneof![
+        6 => prop::sample::select(GLYPHS.to_vec()).prop_map(String::from),
+        1 => text(),
+    ]
+}
+
+/// A request's kind with options that mostly suit it.
+fn request_shape() -> impl Strategy<Value = (RequestKind, Vec<(String, bool)>)> {
+    let options = |n| prop::collection::vec((title(), any::<bool>()), n);
+    prop_oneof![
+        4 => (
+            prop::sample::select(vec![RequestKind::Question, RequestKind::Approval]),
+            Just(vec![])
+        ),
+        6 => (Just(RequestKind::Choice), options(2..4usize)),
+        2 => (
+            prop::sample::select(vec![
+                RequestKind::Question,
+                RequestKind::Approval,
+                RequestKind::Choice
+            ]),
+            options(0..3usize)
+        ),
+    ]
+}
+
+fn answer_spec() -> impl Strategy<Value = AnswerSpec> {
+    (
+        prop_oneof![4 => Just(true), 1 => Just(false)],
+        0..4usize,
+        prop::sample::select(vec![
+            AnswerKind::Approve,
+            AnswerKind::Reject,
+            AnswerKind::Choose,
+            AnswerKind::Other,
+            AnswerKind::Answer,
+        ]),
+        prop::option::of(0..4usize),
+        prop::option::of(text()),
+        prop::option::of(text()),
+    )
+        .prop_map(|(fits, pick, kind, index, text, note)| AnswerSpec {
+            fits,
+            pick,
+            kind,
+            index,
+            text,
+            note,
+        })
+}
+
+fn email() -> impl Strategy<Value = String> {
+    // A small pool, so duplicates are common, plus malformed values.
+    prop_oneof![
+        8 => prop::sample::select(vec!["a@x.io", "b@x.io", "C@x.io", "d@x.io", "e@x.io", "f@x.io"]).prop_map(String::from),
+        1 => Just("not-an-email".to_string()),
+    ]
+}
+
+fn status() -> impl Strategy<Value = Status> {
+    // Few statuses, so lanes fill up and neighbors are common.
+    prop::sample::select(vec![
+        Status::Backlog,
+        Status::Todo,
+        Status::Todo,
+        Status::InProgress,
+        Status::Done,
+    ])
+}
+
+fn index() -> impl Strategy<Value = usize> {
+    0..=UNKNOWN
+}
+
+fn project_key() -> impl Strategy<Value = String> {
+    prop_oneof![
+        8 => prop::sample::select(vec!["ZIR", "REF", "OPS", "zir", "ab"]).prop_map(String::from),
+        1 => prop::sample::select(vec!["X", "TOOLONGKEY", "a b", ""]).prop_map(String::from),
+    ]
+}
+
+fn label_name() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["bug", "Bug", "feature", "docs", "Docs", "ux", "  "])
+        .prop_map(String::from)
+}
+
+fn actor_spec() -> impl Strategy<Value = ActorSpec> {
+    prop_oneof![
+        3 => Just(ActorSpec::System),
+        6 => (0..8usize).prop_map(ActorSpec::Member),
+        1 => Just(ActorSpec::Ghost),
+    ]
+}
+
+fn command_spec() -> impl Strategy<Value = CommandSpec> {
+    // Weighted so that most runs get members, a project and plenty of issues to
+    // reorder, while still hitting the rejections.
+    prop_oneof![
+        2 => (text(), email(), prop::option::of(text()))
+            .prop_map(|(name, email, role)| CommandSpec::JoinHuman { name, email, role }),
+        4 => (text(), avatar()).prop_map(|(name, avatar)| CommandSpec::JoinAgent { name, avatar }),
+        1 => (
+            prop::option::of(0..8usize),
+            prop::option::of(text()),
+            prop::option::of(avatar())
+        )
+            .prop_map(|(target, name, avatar)| CommandSpec::UpdateMember {
+                target,
+                name,
+                avatar
+            }),
+        3 => (project_key(), title()).prop_map(|(key, name)| CommandSpec::CreateProject { key, name }),
+        1 => (index(), prop::option::of(text()))
+            .prop_map(|(project, name)| CommandSpec::UpdateProject { project, name }),
+        1 => index().prop_map(|project| CommandSpec::DeleteProject { project }),
+        2 => (index(), title()).prop_map(|(project, name)| CommandSpec::CreateEpic { project, name }),
+        1 => (index(), prop::option::of(text()))
+            .prop_map(|(epic, name)| CommandSpec::UpdateEpic { epic, name }),
+        3 => label_name().prop_map(|name| CommandSpec::CreateLabel { name }),
+        14 => (
+            index(),
+            title(),
+            prop::option::of(text()),
+            prop::option::of(status()),
+            prop::option::of(index()),
+            prop::option::of(index()),
+            prop::collection::vec(index(), 0..3),
+        )
+            .prop_map(
+                |(project, title, description, status, assignee, epic, labels)| {
+                    CommandSpec::CreateIssue {
+                        project,
+                        title,
+                        description,
+                        status,
+                        assignee,
+                        epic,
+                        labels,
+                    }
+                }
+            ),
+        8 => (
+            index(),
+            prop::option::of(text()),
+            prop::option::of(text()),
+            prop::option::of(status()),
+            prop::option::of(prop::option::of(index())),
+            prop::option::of(prop::option::of(index())),
+            prop::option::of(prop::collection::vec(index(), 0..3)),
+        )
+            .prop_map(
+                |(issue, title, description, status, assignee, epic, labels)| {
+                    CommandSpec::UpdateIssue {
+                        issue,
+                        title,
+                        description,
+                        status,
+                        assignee,
+                        epic,
+                        labels,
+                    }
+                }
+            ),
+        14 => (
+            index(),
+            prop::option::of(status()),
+            prop::option::of(index()),
+            prop::option::of(index()),
+        )
+            .prop_map(|(issue, status, before, after)| CommandSpec::MoveIssue {
+                issue,
+                status,
+                before,
+                after
+            }),
+        8 => (index(), title(), prop::collection::vec(index(), 0..3)).prop_map(
+            |(issue, text, mentions)| CommandSpec::CreateComment {
+                issue,
+                text,
+                mentions
+            }
+        ),
+        2 => Just(CommandSpec::CreateInvite),
+        2 => Just(CommandSpec::CreateConnectCode),
+        4 => (index(), text(), email())
+            .prop_map(|(code, name, email)| CommandSpec::AcceptInvite { code, name, email }),
+        3 => (index(), text(), avatar())
+            .prop_map(|(code, name, avatar)| CommandSpec::Connect { code, name, avatar }),
+        1 => index().prop_map(|target| CommandSpec::RevokeMember { target }),
+        10 => (index(), index(), request_shape(), title(), title()).prop_map(
+            |(issue, to, (kind, options), title, body)| CommandSpec::CreateRequest {
+                issue,
+                to,
+                kind,
+                title,
+                body,
+                options
+            }
+        ),
+        10 => (index(), prop_oneof![3 => Just(true), 1 => Just(false)], answer_spec()).prop_map(
+            |(request, as_addressee, answer)| CommandSpec::AnswerRequest {
+                request,
+                as_addressee,
+                answer
+            }
+        ),
+        4 => index().prop_map(|issue| CommandSpec::PauseIssue { issue }),
+        4 => index().prop_map(|issue| CommandSpec::ResumeIssue { issue }),
+        3 => index().prop_map(|issue| CommandSpec::DeleteIssue { issue }),
+        10 => (
+            index(),
+            prop_oneof![
+                12 => (0..3usize).prop_map(ClaimSession::Known),
+                1 => Just(ClaimSession::Empty),
+                1 => Just(ClaimSession::TooLong),
+            ],
+            prop::option::of(text()),
+            prop::option::of(prop_oneof![
+                Just(MIN_CLAIM_TTL_SECS - 1),
+                Just(MIN_CLAIM_TTL_SECS),
+                Just(DEFAULT_CLAIM_TTL_SECS),
+                Just(MAX_CLAIM_TTL_SECS),
+                Just(MAX_CLAIM_TTL_SECS + 1),
+            ]),
+        )
+            .prop_map(|(issue, session, label, ttl_secs)| CommandSpec::ClaimIssue {
+                issue,
+                session,
+                label,
+                ttl_secs
+            }),
+        4 => index().prop_map(|issue| CommandSpec::ReleaseIssue { issue }),
+    ]
+}
+
+/// A team, a project and an issue to work on, so that runs reach requests and
+/// pauses instead of mostly being rejected for having nothing to act on.
+fn setup() -> Vec<Step> {
+    let by = |actor, command| Step { actor, command };
+    vec![
+        by(
+            ActorSpec::System,
+            CommandSpec::JoinHuman {
+                name: "Ada".into(),
+                email: "ada@x.io".into(),
+                role: None,
+            },
+        ),
+        by(
+            ActorSpec::System,
+            CommandSpec::JoinAgent {
+                name: "Bot".into(),
+                avatar: GLYPHS[0].into(),
+            },
+        ),
+        by(
+            ActorSpec::System,
+            CommandSpec::CreateProject {
+                key: "ZIR".into(),
+                name: "Zirkular".into(),
+            },
+        ),
+        by(
+            ActorSpec::Member(1),
+            CommandSpec::CreateIssue {
+                project: 0,
+                title: "First".into(),
+                description: None,
+                status: None,
+                assignee: Some(1),
+                epic: None,
+                labels: vec![],
+            },
+        ),
+        by(
+            ActorSpec::Member(1),
+            CommandSpec::ClaimIssue {
+                issue: 0,
+                session: ClaimSession::Known(0),
+                label: None,
+                ttl_secs: None,
+            },
+        ),
+    ]
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let random = prop::collection::vec(
+        (actor_spec(), command_spec()).prop_map(|(actor, command)| Step { actor, command }),
+        0..MAX_STEPS,
+    );
+    // Half the runs start from the setup, half from nothing.
+    (any::<bool>(), random).prop_map(|(with_setup, mut steps)| {
+        if with_setup {
+            steps.splice(0..0, setup());
+        }
+        steps
+    })
+}
+
+fn nth<T>(items: &[T], n: usize) -> Option<&T> {
+    (!items.is_empty()).then(|| &items[n % items.len()])
+}
+
+impl CommandSpec {
+    /// `codes` are the codes issued so far; `nonce` makes the secrets this
+    /// command mints unique, so two commands never collide on a hash.
+    fn resolve(
+        &self,
+        world: &Snapshot,
+        codes: &[(String, Code)],
+        actor: &Actor,
+        nonce: &str,
+    ) -> Command {
+        let member = |n: usize| nth(&world.members, n).map_or(NOBODY.into(), |m| m.id.clone());
+        let project = |n: usize| nth(&world.projects, n).map_or(NOBODY.into(), |p| p.id.clone());
+        let epic = |n: usize| nth(&world.epics, n).map_or(NOBODY.into(), |e| e.id.clone());
+        let issue = |n: usize| nth(&world.issues, n).map_or(NO_ISSUE.into(), |i| i.key.clone());
+        // Mostly someone who exists, now and then someone who does not.
+        let assignee_of = |n: usize| {
+            (n == UNKNOWN)
+                .then(|| NOBODY.into())
+                .or_else(|| nth(&world.members, n).map(|m| m.id.clone()))
+        };
+        // An epic of the issue's project when there is one; an epic of another
+        // project or an unknown one now and then, which must be rejected.
+        let epic_of = |project_id: &str, n: usize| -> Option<String> {
+            if n == UNKNOWN {
+                return Some(NOBODY.into());
+            }
+            let own: Vec<_> = world
+                .epics
+                .iter()
+                .filter(|e| e.project_id == project_id)
+                .collect();
+            if n >= UNKNOWN - 2 {
+                return nth(&world.epics, n).map(|e| e.id.clone());
+            }
+            nth(&own, n).map(|e| e.id.clone())
+        };
+        let subject_project =
+            |n: usize| nth(&world.issues, n).map_or(NOBODY.into(), |i| i.project_id.clone());
+        // Existing labels, the odd ones in capitals (the store must find them
+        // anyway); an unknown one now and then.
+        let label = |n: usize| -> Option<String> {
+            if n == UNKNOWN {
+                return Some(NOBODY.into());
+            }
+            nth(&world.labels, n).map(|name| {
+                if n % 2 == 1 {
+                    name.to_uppercase()
+                } else {
+                    name.clone()
+                }
+            })
+        };
+        // Neighbors of a move: mostly issues of the lane the issue lands in.
+        let neighbor = |subject: usize, status: Option<Status>, n: usize| -> String {
+            let Some(moving) = nth(&world.issues, subject) else {
+                return NO_ISSUE.into();
+            };
+            let target = status.unwrap_or(moving.status);
+            let lane: Vec<_> = world
+                .issues
+                .iter()
+                .filter(|i| {
+                    i.project_id == moving.project_id && i.status == target && i.key != moving.key
+                })
+                .collect();
+            if n < UNKNOWN - 1 {
+                if let Some(i) = nth(&lane, n) {
+                    return i.key.clone();
+                }
+            }
+            issue(n)
+        };
+        let request = |n: usize| nth(&world.requests, n).map_or("r_none".into(), |r| r.id.clone());
+        let unknown_code = || hash_secret("no such code");
+        let code_of = |kind: CodeKind, n: usize| -> String {
+            let of_kind: Vec<_> = codes.iter().filter(|(_, c)| c.kind == kind).collect();
+            match nth(&of_kind, n) {
+                Some((hash, _)) if n != UNKNOWN => hash.clone(),
+                _ => unknown_code(),
+            }
+        };
+        // Mostly a human, now and then anyone, and someone who does not exist.
+        let addressee = |n: usize| -> String {
+            if n == UNKNOWN {
+                return NOBODY.into();
+            }
+            let humans: Vec<_> = world
+                .members
+                .iter()
+                .filter(|m| m.kind == Kind::Human)
+                .collect();
+            if n < UNKNOWN - 1 {
+                if let Some(h) = nth(&humans, n) {
+                    return h.id.clone();
+                }
+            }
+            member(n)
+        };
+        match self {
+            CommandSpec::JoinHuman { name, email, role } => Command::JoinHuman {
+                name: name.clone(),
+                email: email.clone(),
+                role: role.clone(),
+                password_hash: "hash".into(),
+            },
+            CommandSpec::JoinAgent { name, avatar } => Command::JoinAgent {
+                name: name.clone(),
+                avatar: avatar.clone(),
+            },
+            CommandSpec::UpdateMember {
+                target,
+                name,
+                avatar,
+            } => Command::UpdateMember {
+                short: None,
+                // No target means the actor edits itself, the one allowed case.
+                id: target.map_or_else(|| actor.id().to_string(), member),
+                name: name.clone(),
+                avatar: avatar.clone(),
+            },
+            CommandSpec::CreateProject { key, name } => Command::CreateProject {
+                key: key.clone(),
+                name: name.clone(),
+            },
+            CommandSpec::UpdateProject { project: p, name } => Command::UpdateProject {
+                id: project(*p),
+                name: name.clone(),
+            },
+            CommandSpec::DeleteProject { project: p } => Command::DeleteProject { id: project(*p) },
+            CommandSpec::CreateEpic { project: p, name } => Command::CreateEpic {
+                project_id: project(*p),
+                name: name.clone(),
+            },
+            CommandSpec::UpdateEpic { epic: e, name } => Command::UpdateEpic {
+                id: epic(*e),
+                name: name.clone(),
+            },
+            CommandSpec::CreateLabel { name } => Command::CreateLabel { name: name.clone() },
+            CommandSpec::CreateIssue {
+                project: p,
+                title,
+                description,
+                status,
+                assignee,
+                epic: e,
+                labels,
+            } => Command::CreateIssue(IssueDraft {
+                project_id: project(*p),
+                title: title.clone(),
+                description: description.clone(),
+                status: *status,
+                assignee_id: assignee.and_then(assignee_of),
+                epic_id: e.and_then(|n| epic_of(&project(*p), n)),
+                labels: labels.iter().filter_map(|n| label(*n)).collect(),
+            }),
+            CommandSpec::UpdateIssue {
+                issue: i,
+                title,
+                description,
+                status,
+                assignee,
+                epic: e,
+                labels,
+            } => Command::UpdateIssue {
+                key: issue(*i),
+                patch: IssuePatch {
+                    title: title.clone(),
+                    description: description.clone(),
+                    status: *status,
+                    assignee_id: assignee.map(|a| a.and_then(assignee_of)),
+                    epic_id: e.map(|e| e.and_then(|n| epic_of(&subject_project(*i), n))),
+                    labels: labels
+                        .as_ref()
+                        .map(|names| names.iter().filter_map(|n| label(*n)).collect()),
+                },
+            },
+            CommandSpec::MoveIssue {
+                issue: i,
+                status,
+                before,
+                after,
+            } => Command::MoveIssue {
+                key: issue(*i),
+                status: *status,
+                before: before.map(|n| neighbor(*i, *status, n)),
+                after: after.map(|n| neighbor(*i, *status, n)),
+            },
+            CommandSpec::CreateComment {
+                issue: i,
+                text,
+                mentions,
+            } => {
+                let tokens: Vec<String> = mentions
+                    .iter()
+                    .map(|n| format!("@{{{}}}", member(*n)))
+                    .collect();
+                Command::CreateComment {
+                    issue_key: issue(*i),
+                    body: format!("{text} {}", tokens.join(" ")),
+                }
+            }
+            CommandSpec::CreateInvite => Command::CreateInvite {
+                code_hash: hash_secret(&format!("invite {nonce}")),
+            },
+            CommandSpec::CreateConnectCode => Command::CreateConnectCode {
+                code_hash: hash_secret(&format!("connect {nonce}")),
+            },
+            CommandSpec::AcceptInvite { code, name, email } => Command::AcceptInvite {
+                code_hash: code_of(CodeKind::Invite, *code),
+                name: name.clone(),
+                email: email.clone(),
+                password_hash: "hash".into(),
+            },
+            CommandSpec::Connect { code, name, avatar } => Command::Connect {
+                code_hash: code_of(CodeKind::Connect, *code),
+                name: name.clone(),
+                avatar: avatar.clone(),
+                token_hash: hash_secret(&format!("token {nonce}")),
+            },
+            CommandSpec::RevokeMember { target } => Command::RevokeMember {
+                id: member(*target),
+            },
+            CommandSpec::CreateRequest {
+                issue: i,
+                to,
+                kind,
+                title,
+                body,
+                options,
+            } => Command::CreateRequest {
+                issue_key: issue(*i),
+                to: addressee(*to),
+                kind: *kind,
+                title: title.clone(),
+                body: body.clone(),
+                options: options
+                    .iter()
+                    .map(|(label, recommended)| RequestOption {
+                        label: label.clone(),
+                        recommended: *recommended,
+                    })
+                    .collect(),
+            },
+            CommandSpec::AnswerRequest {
+                request: r, answer, ..
+            } => {
+                let fitting: &[AnswerKind] = match nth(&world.requests, *r).map(|t| t.kind) {
+                    Some(RequestKind::Approval) => &[AnswerKind::Approve, AnswerKind::Reject],
+                    Some(RequestKind::Choice) => &[AnswerKind::Choose, AnswerKind::Other],
+                    Some(RequestKind::Question) => &[AnswerKind::Answer],
+                    None => &[],
+                };
+                let kind = if answer.fits && !fitting.is_empty() {
+                    fitting[answer.pick % fitting.len()]
+                } else {
+                    answer.kind
+                };
+                Command::AnswerRequest {
+                    id: request(*r),
+                    answer: AnswerDraft {
+                        kind,
+                        index: answer.index,
+                        text: answer.text.clone(),
+                        note: answer.note.clone(),
+                    },
+                }
+            }
+            CommandSpec::PauseIssue { issue: i } => Command::PauseIssue { key: issue(*i) },
+            CommandSpec::ResumeIssue { issue: i } => Command::ResumeIssue { key: issue(*i) },
+            CommandSpec::DeleteIssue { issue: i } => Command::DeleteIssue { key: issue(*i) },
+            CommandSpec::ClaimIssue {
+                issue: i,
+                session,
+                label,
+                ttl_secs,
+            } => Command::ClaimIssue {
+                key: issue(*i),
+                session: session.text(),
+                label: label.clone(),
+                ttl_secs: *ttl_secs,
+            },
+            CommandSpec::ReleaseIssue { issue: i } => Command::ReleaseIssue { key: issue(*i) },
+        }
+    }
+}
+
+impl Step {
+    /// Who acts. A human answer comes from the human it is addressed to, when
+    /// there is such a request, so answers often get through.
+    fn actor(&self, world: &Snapshot) -> Actor {
+        if let CommandSpec::AnswerRequest {
+            request,
+            as_addressee: true,
+            ..
+        } = &self.command
+        {
+            if let Some(asked) = nth(&world.requests, *request) {
+                return Actor::Member(asked.to.clone());
+            }
+        }
+        self.actor.resolve(&world.members)
+    }
+}
+
+impl ActorSpec {
+    fn resolve(&self, members: &[Member]) -> Actor {
+        match self {
+            ActorSpec::System => Actor::System,
+            ActorSpec::Ghost => Actor::Member(NOBODY.into()),
+            ActorSpec::Member(_) if members.is_empty() => Actor::System,
+            ActorSpec::Member(n) => Actor::Member(members[n % members.len()].id.clone()),
+        }
+    }
+}
+
+fn log(store: &SqliteStore) -> Vec<Event> {
+    store.events_after(0, ALL).unwrap()
+}
+
+/// State that is not in the snapshot: the codes (with whether each is spent)
+/// and whether each member can still get in.
+type Extras = (Vec<(String, Code)>, Vec<(String, bool)>);
+
+fn extras(store: &SqliteStore) -> Extras {
+    let access = store
+        .members()
+        .unwrap()
+        .into_iter()
+        .map(|m| {
+            let open = store.has_access(&m.id).unwrap();
+            (m.id, open)
+        })
+        .collect();
+    (store.codes().unwrap(), access)
+}
+
+/// Everything about one executed step.
+struct Outcome {
+    step: Step,
+    actor: Actor,
+    command: Command,
+    log_before: Vec<Event>,
+    world_before: Snapshot,
+    extras_before: Extras,
+    result: Result<Vec<Event>, Error>,
+}
+
+impl Outcome {
+    fn events(&self) -> &[Event] {
+        self.result.as_deref().unwrap_or(&[])
+    }
+}
+
+/// Execute step number `index` on the synthetic clock.
+fn execute(store: &SqliteStore, step: &Step, index: usize) -> Outcome {
+    let world_before = store.snapshot().unwrap();
+    let log_before = log(store);
+    let extras_before = extras(store);
+    let actor = step.actor(&world_before);
+    let command = step.command.resolve(
+        &world_before,
+        &extras_before.0,
+        &actor,
+        &format!("step {index}"),
+    );
+    let now = CLOCK_START + CLOCK_TICK * i64::try_from(index).unwrap();
+    let result = store.transact(&mut |tx| apply_in(tx, &actor, &command, now));
+    Outcome {
+        step: step.clone(),
+        actor,
+        command,
+        log_before,
+        world_before,
+        extras_before,
+        result,
+    }
+}
+
+/// Run the steps one by one, calling `after_each(store, outcome)`.
+fn run(steps: &[Step], mut after_each: impl FnMut(&SqliteStore, &Outcome)) -> SqliteStore {
+    let store = SqliteStore::open_in_memory().unwrap();
+    for (index, step) in steps.iter().enumerate() {
+        let outcome = execute(&store, step, index);
+        after_each(&store, &outcome);
+    }
+    store
+}
+
+fn state(store: &SqliteStore) -> (Vec<Event>, Snapshot, Extras) {
+    (log(store), store.snapshot().unwrap(), extras(store))
+}
+
+fn lane<'a>(world: &'a Snapshot, project_id: &str, status: Status) -> Vec<&'a Issue> {
+    world
+        .issues
+        .iter()
+        .filter(|i| i.project_id == project_id && i.status == status)
+        .collect()
+}
+
+fn lane_keys(world: &Snapshot, project_id: &str, status: Status) -> Vec<String> {
+    lane(world, project_id, status)
+        .into_iter()
+        .map(|i| i.key.clone())
+        .collect()
+}
+
+fn issue<'a>(world: &'a Snapshot, key: &str) -> Option<&'a Issue> {
+    world.issues.iter().find(|i| i.key == key)
+}
+
+/// Who is involved in which issue, computed from the raw log alone. An event
+/// is relevant to a member who is involved just before or just after it, when
+/// someone else caused it, except reorders, which are never news; member
+/// events are relevant to the member they are about. Requests are the
+/// exception: a new one reaches the human it is addressed to and the involved
+/// humans, an answer only the member who asked.
+fn expected_feed(events: &[Event], member: &str) -> Vec<i64> {
+    let mut humans: BTreeSet<&str> = BTreeSet::new();
+    let mut askers: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut permanent: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut assignee: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    let involved = |permanent: &BTreeMap<&str, BTreeSet<String>>,
+                    assignee: &BTreeMap<&str, Option<String>>,
+                    key: &str| {
+        permanent.get(key).is_some_and(|s| s.contains(member))
+            || assignee
+                .get(key)
+                .and_then(Option::as_ref)
+                .is_some_and(|a| a == member)
+    };
+    let mut feed = vec![];
+    for event in events {
+        if event.kind == events::MEMBER_JOINED && event.payload["kind"].as_str() == Some("human") {
+            humans.insert(event.payload["id"].as_str().unwrap());
+        }
+        let about_me = [events::MEMBER_JOINED, events::MEMBER_UPDATED]
+            .contains(&event.kind.as_str())
+            && event.payload["id"].as_str() == Some(member);
+        let Some(key) = event.issue_key.as_deref() else {
+            if about_me && event.actor != member {
+                feed.push(event.seq);
+            }
+            continue;
+        };
+        let was = involved(&permanent, &assignee, key);
+        match event.kind.as_str() {
+            events::ISSUE_CREATED => {
+                permanent
+                    .entry(key)
+                    .or_default()
+                    .insert(event.actor.clone());
+                assignee.insert(key, event.payload["assignee_id"].as_str().map(String::from));
+            }
+            events::ISSUE_UPDATED => {
+                if let Some(change) = event.payload.get("assignee") {
+                    assignee.insert(key, change["to"].as_str().map(String::from));
+                }
+            }
+            events::COMMENT_CREATED => {
+                let set = permanent.entry(key).or_default();
+                set.insert(event.actor.clone());
+                for m in event.payload["mentions"].as_array().into_iter().flatten() {
+                    set.insert(m.as_str().unwrap().to_string());
+                }
+            }
+            events::ISSUE_CLAIMED => {
+                permanent
+                    .entry(key)
+                    .or_default()
+                    .insert(event.payload["member"].as_str().unwrap().to_string());
+            }
+            events::REQUEST_CREATED => {
+                permanent
+                    .entry(key)
+                    .or_default()
+                    .insert(event.actor.clone());
+                askers.insert(event.payload["id"].as_str().unwrap(), &event.actor);
+            }
+            _ => {}
+        }
+        let is = involved(&permanent, &assignee, key);
+        let relevant = match event.kind.as_str() {
+            events::REQUEST_CREATED => {
+                event.payload["to"].as_str() == Some(member)
+                    || (humans.contains(member) && (was || is))
+            }
+            events::REQUEST_ANSWERED => {
+                askers.get(event.payload["id"].as_str().unwrap()) == Some(&member)
+            }
+            _ => was || is,
+        };
+        if event.actor != member && event.kind != events::ISSUE_RANKED && relevant {
+            feed.push(event.seq);
+        }
+    }
+    feed
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+    /// Law 1. Replay: rebuilding the projections from the log gives the live state.
+    #[test]
+    fn law_1_replay(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let live = state(&store);
+
+        store.rebuild_projections().unwrap();
+
+        prop_assert_eq!(state(&store), live);
+    }
+
+    /// Law 2. Append-only: earlier events never change, `seq` rises with no gaps.
+    #[test]
+    fn law_2_append_only(steps in steps()) {
+        let mut failure = None;
+        run(&steps, |store, o| {
+            let now = log(store);
+            let ok = now.starts_with(&o.log_before)
+                && now.iter().enumerate().all(|(i, e)| e.seq == i as i64 + 1);
+            if !ok && failure.is_none() {
+                failure = Some(format!("after {:?}: {:?} -> {now:?}", o.step, o.log_before));
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+    }
+
+    /// Law 3. Atomic commands: a rejected command writes no events and changes no
+    /// state, including when it fails after its events were already written.
+    #[test]
+    fn law_3_atomic_commands(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |store, o| {
+            let unchanged = state(store)
+                == (o.log_before.clone(), o.world_before.clone(), o.extras_before.clone());
+            if o.result.is_err() && !unchanged && failure.is_none() {
+                failure = Some(format!("rejected {:?} changed state", o.step));
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+
+        // Fail late: run each command's events through the write path, then abort.
+        for step in &steps {
+            let before = state(&store);
+            let actor = step.actor(&before.1);
+            let command = step
+                .command
+                .resolve(&before.1, &before.2 .0, &actor, "late");
+            let aborted = store.transact(&mut |tx| {
+                apply_in(tx, &actor, &command, 1)?;
+                Err(Error::Internal("abort after writing".into()))
+            });
+            prop_assert!(aborted.is_err());
+            prop_assert_eq!(state(&store), before);
+        }
+    }
+
+    /// Law 4. Feed cursor: reading a feed page by page with `after = next`
+    /// returns each relevant event exactly once, in order, however many events
+    /// are written between the pages.
+    #[test]
+    fn law_4_feed_cursor(steps in steps(), limit in 1..6usize, every in 1..4usize) {
+        let store = SqliteStore::open_in_memory().unwrap();
+        // Per member: the cursor and what its pages returned so far.
+        let mut readers: BTreeMap<String, (i64, Vec<i64>)> = BTreeMap::new();
+        let mut read_page = |store: &SqliteStore| -> Result<(), TestCaseError> {
+            for member in store.members().unwrap() {
+                let (after, seen) = readers.entry(member.id.clone()).or_default();
+                let page = store.feed(&member.id, *after, limit).unwrap();
+                prop_assert!(page.events.len() <= limit);
+                prop_assert!(page.next >= *after);
+                prop_assert!(page.events.iter().all(|e| e.seq > *after && e.seq <= page.next));
+                seen.extend(page.events.iter().map(|e| e.seq));
+                *after = page.next;
+            }
+            Ok(())
+        };
+        for (index, step) in steps.iter().enumerate() {
+            execute(&store, step, index);
+            if index % every == 0 {
+                read_page(&store)?;
+            }
+        }
+        // Drain: every member reads until a page comes back empty.
+        for _ in 0..=steps.len() * 2 + 2 {
+            read_page(&store)?;
+        }
+
+        let events = log(&store);
+        for member in store.members().unwrap() {
+            let (after, seen) = &readers[&member.id];
+            prop_assert!(seen.windows(2).all(|w| w[0] < w[1]), "out of order: {:?}", seen);
+            prop_assert_eq!(seen, &expected_feed(&events, &member.id));
+            prop_assert_eq!(*after, events.last().map_or(0, |e| e.seq));
+        }
+    }
+
+    /// Law 5. Feed relevance: the feed holds exactly the events of issues the
+    /// member is involved in (assignee, creator, commenter, mentioned, claimer),
+    /// never one the member caused and never a reorder.
+    #[test]
+    fn law_5_feed_relevance(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let events = log(&store);
+        for member in store.members().unwrap() {
+            let feed = store.feed(&member.id, 0, ALL).unwrap().events;
+            prop_assert!(feed.iter().all(|e| e.actor != member.id), "own event in feed");
+            prop_assert!(feed.iter().all(|e| e.kind != events::ISSUE_RANKED), "reorder in feed");
+            let seqs: Vec<i64> = feed.iter().map(|e| e.seq).collect();
+            prop_assert_eq!(seqs, expected_feed(&events, &member.id));
+        }
+    }
+
+    /// Law 6. Human-only: answering, pausing, resuming, inviting, connect codes,
+    /// revoking and adding members succeed only for humans (or the operator),
+    /// and an agent is always told so. Requests only go to humans.
+    #[test]
+    fn law_6_human_only(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |_, o| {
+            if failure.is_some() || !human_only(&o.command) {
+                return;
+            }
+            let acting = match &o.actor {
+                Actor::System => None,
+                Actor::Member(id) => o.world_before.members.iter().find(|m| &m.id == id),
+            };
+            let live_agent = acting.is_some_and(|m| m.kind == Kind::Agent && m.revoked_at.is_none());
+            if live_agent && !matches!(o.result, Err(Error::HumanOnly)) {
+                failure = Some(format!("an agent got past {:?}: {:?}", o.command, o.result));
+            }
+            if o.result.is_ok() && acting.is_some_and(|m| m.kind != Kind::Human) {
+                failure = Some(format!("a non-human did {:?}", o.command));
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+
+        let world = store.snapshot().unwrap();
+        for request in &world.requests {
+            let to = world.members.iter().find(|m| m.id == request.to);
+            prop_assert_eq!(to.map(|m| m.kind), Some(Kind::Human));
+        }
+    }
+
+    /// Law 7. Parity: every other command gives an agent the same result as a
+    /// human, from the same state.
+    #[test]
+    fn law_7_parity(steps in steps()) {
+        let store = SqliteStore::open_in_memory().unwrap();
+        for (index, step) in steps.iter().enumerate() {
+            if let Some(difference) = parity_difference(&store, step, index) {
+                prop_assert!(false, "{difference}");
+            }
+            execute(&store, step, index);
+        }
+    }
+
+    /// Law 10. Requests: a request is answered at most once, by the human it
+    /// is addressed to, and the answer fits it: an option of a choice, or
+    /// `other` with text.
+    #[test]
+    fn law_10_requests(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let events = log(&store);
+        let world = store.snapshot().unwrap();
+        let mut answered: BTreeSet<&str> = BTreeSet::new();
+        for event in events.iter().filter(|e| e.kind == events::REQUEST_ANSWERED) {
+            let id = event.payload["id"].as_str().unwrap();
+            prop_assert!(answered.insert(id), "{id} answered twice");
+            let Some(asked) = world.requests.iter().find(|r| r.id == id) else {
+                // Only an issue's deletion takes a request away.
+                prop_assert!(deleted_keys(&events).contains(event.issue_key.as_deref().unwrap()));
+                continue;
+            };
+            prop_assert_eq!(&event.actor, &asked.to);
+            let text = event.payload["text"].as_str().map(str::trim).unwrap_or("");
+            let fits = match (asked.kind, event.payload["kind"].as_str().unwrap()) {
+                (RequestKind::Approval, "approve" | "reject") => true,
+                (RequestKind::Question, "answer") => !text.is_empty(),
+                (RequestKind::Choice, "other") => !text.is_empty(),
+                (RequestKind::Choice, "choose") => event.payload["index"]
+                    .as_u64()
+                    .is_some_and(|i| (i as usize) < asked.options.len()),
+                _ => false,
+            };
+            prop_assert!(fits, "{id} has an answer that does not fit: {:?}", event.payload);
+        }
+        for request in &world.requests {
+            prop_assert_eq!(
+                request.answer.is_some(),
+                answered.contains(request.id.as_str()),
+                "{}", request.id
+            );
+        }
+    }
+
+    /// Law 8. Order: in a lane (one status of one project) ranks are unique and
+    /// ordered; a move puts the issue exactly where it was asked to go and
+    /// leaves the others in their order; new issues and status changes go first.
+    #[test]
+    fn law_8_order(steps in steps()) {
+        let mut failure = None;
+        run(&steps, |store, o| {
+            if failure.is_none() {
+                failure = order_violation(store, o);
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+    }
+
+    /// Law 9. Quiet reorder: `issue.ranked` never changes `updated_at` and
+    /// never shows in an issue's history. Claims do not change `updated_at`
+    /// either, but they do show in the history.
+    #[test]
+    fn law_9_quiet_reorder(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |store, o| {
+            if failure.is_some() { return; }
+            // An issue whose `updated_at` moved must have had a real edit.
+            let world = store.snapshot().unwrap();
+            for before in &o.world_before.issues {
+                let Some(now) = issue(&world, &before.key) else {
+                    continue;
+                };
+                let edited = o.events().iter().any(|e| {
+                    e.issue_key.as_deref() == Some(&before.key) && !is_not_an_edit(&e.kind)
+                });
+                if now.updated_at != before.updated_at && !edited {
+                    failure = Some(format!("{} changed updated_at after {:?}", before.key, o.step));
+                }
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+
+        let events = log(&store);
+        for issue in store.snapshot().unwrap().issues {
+            let of_issue: Vec<&Event> = events
+                .iter()
+                .filter(|e| e.issue_key.as_deref() == Some(&issue.key))
+                .collect();
+            let last_edit = of_issue
+                .iter()
+                .filter(|e| !is_not_an_edit(&e.kind))
+                .map(|e| e.at)
+                .max();
+            prop_assert_eq!(Some(issue.updated_at), last_edit, "{}", issue.key);
+
+            let history = store.issue_history(&issue.key).unwrap();
+            prop_assert!(history.iter().all(|e| e.kind != events::ISSUE_RANKED));
+            let expected: Vec<&Event> =
+                of_issue.into_iter().filter(|e| e.kind != events::ISSUE_RANKED).collect();
+            prop_assert_eq!(history.iter().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    /// Law 12. Claims: an issue has at most one active claim, a claim never
+    /// outlives its issue's Done, Canceled or deletion, and the read model
+    /// shows exactly what the log says. Claiming changes nothing but the claim.
+    #[test]
+    fn law_12_claims(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |store, o| {
+            if failure.is_some() { return; }
+            let world = store.snapshot().unwrap();
+            for now in &world.issues {
+                if matches!(now.status, Status::Done | Status::Canceled) && now.claim.is_some() {
+                    failure = Some(format!("{} is {:?} and claimed after {:?}", now.key, now.status, o.step));
+                }
+            }
+            // A claim touches the claim alone: not who is responsible, the status or the place.
+            for event in o.events().iter().filter(|e| e.kind == events::ISSUE_CLAIMED) {
+                let key = event.issue_key.as_deref().unwrap();
+                let (Some(before), Some(after)) = (issue(&o.world_before, key), issue(&world, key)) else {
+                    failure = Some(format!("{key} claimed but missing after {:?}", o.step));
+                    return;
+                };
+                let same = (&before.assignee_id, before.status, &before.rank, before.updated_at)
+                    == (&after.assignee_id, after.status, &after.rank, after.updated_at);
+                if !same {
+                    failure = Some(format!("a claim changed {key} after {:?}", o.step));
+                }
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+
+        // Fold the log: who holds each issue, and until when.
+        let events = log(&store);
+        let mut held: BTreeMap<String, (String, String, i64)> = BTreeMap::new();
+        let mut project_of: BTreeMap<String, String> = BTreeMap::new();
+        for event in &events {
+            if event.kind == events::PROJECT_DELETED {
+                // A project takes the claims of all its issues with it.
+                let id = event.payload["id"].as_str().unwrap();
+                held.retain(|key, _| project_of.get(key).map(String::as_str) != Some(id));
+                continue;
+            }
+            let Some(key) = event.issue_key.clone() else { continue };
+            match event.kind.as_str() {
+                events::ISSUE_CLAIMED => {
+                    let who = (
+                        event.payload["member"].as_str().unwrap().to_string(),
+                        event.payload["session"].as_str().unwrap().to_string(),
+                    );
+                    if let Some((member, session, expires_at)) = held.get(&key) {
+                        prop_assert!(
+                            *expires_at <= event.at || (member, session) == (&who.0, &who.1),
+                            "{key} was claimed over an active claim"
+                        );
+                    }
+                    held.insert(key, (who.0, who.1, event.payload["expires_at"].as_i64().unwrap()));
+                }
+                events::ISSUE_CREATED => {
+                    project_of.insert(key, event.payload["project_id"].as_str().unwrap().to_string());
+                }
+                events::ISSUE_RELEASED => {
+                    prop_assert!(held.remove(&key).is_some(), "{key} released without a claim");
+                }
+                events::ISSUE_DELETED => {
+                    held.remove(&key);
+                }
+                _ => {}
+            }
+        }
+        let world = store.snapshot().unwrap();
+        for key in held.keys() {
+            prop_assert!(issue(&world, key).is_some(), "{key} is claimed in the log but gone");
+        }
+        for now in &world.issues {
+            let shown = now
+                .claim
+                .as_ref()
+                .map(|c| (c.member.clone(), c.session.clone(), c.expires_at));
+            prop_assert_eq!(shown.as_ref(), held.get(&now.key), "{}", now.key);
+        }
+    }
+
+    /// Law 13. Ownership: an issue assigned to an agent changes status only by
+    /// that agent. Anyone else can only send it to Backlog. The check is made
+    /// against the assignee the issue had before the command.
+    #[test]
+    fn law_13_ownership(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |_, o| {
+            if failure.is_some() { return; }
+            for event in o.events().iter().filter(|e| e.kind == events::ISSUE_UPDATED) {
+                let Some(to) = event.payload.get("status").and_then(|d| d["to"].as_str()) else {
+                    continue;
+                };
+                let key = event.issue_key.as_deref().unwrap();
+                let Some(before) = issue(&o.world_before, key) else { continue };
+                let owner = before.assignee_id.as_deref().and_then(|id| {
+                    o.world_before.members.iter().find(|m| m.id == id && m.kind == Kind::Agent)
+                });
+                if let Some(owner) = owner {
+                    if event.actor != owner.id && to != Status::Backlog.as_str() {
+                        failure = Some(format!(
+                            "{} moved {key} of {} to {to} after {:?}", event.actor, owner.id, o.step
+                        ));
+                    }
+                }
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+        let _ = store;
+    }
+
+    /// Law 11, deleting. After an issue is deleted nothing in the read model
+    /// refers to its key, no later event is about it, and no new issue gets it.
+    #[test]
+    fn law_11_a_deleted_issue_leaves_no_trace_and_its_key_stays_taken(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let events = log(&store);
+        let gone = deleted_keys(&events);
+        let world = store.snapshot().unwrap();
+        for key in &gone {
+            prop_assert!(store.issue(key).unwrap().is_none(), "{key} still readable");
+            prop_assert!(issue(&world, key).is_none());
+            prop_assert!(world.comments.iter().all(|c| &c.issue_key != key));
+            prop_assert!(world.requests.iter().all(|r| &r.issue_key != key));
+            prop_assert!(store.comments(key).unwrap().is_empty());
+            prop_assert!(store.issue_requests(key).unwrap().is_empty());
+            let delete_seq = removal_seq(&events, key).unwrap();
+            prop_assert!(
+                events
+                    .iter()
+                    .filter(|e| e.issue_key.as_ref() == Some(key))
+                    .all(|e| e.seq <= delete_seq),
+                "{key} has an event after its delete"
+            );
+            let created = events
+                .iter()
+                .filter(|e| e.kind == events::ISSUE_CREATED && e.issue_key.as_ref() == Some(key))
+                .count();
+            prop_assert_eq!(created, 1, "{} was created again", key);
+        }
+    }
+
+    /// Law 11, deleting a project. Nothing in the read model refers to it or to
+    /// what hung off it, and nothing is written about it afterwards.
+    #[test]
+    fn law_11_a_deleted_project_leaves_no_trace(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let events = log(&store);
+        let world = store.snapshot().unwrap();
+        for deleted in events.iter().filter(|e| e.kind == events::PROJECT_DELETED) {
+            let id = deleted.payload["id"].as_str().unwrap();
+            prop_assert!(store.project_by_id(id).unwrap().is_none());
+            prop_assert!(world.projects.iter().all(|p| p.id != id));
+            prop_assert!(world.epics.iter().all(|e| e.project_id != id));
+            prop_assert!(world.issues.iter().all(|i| i.project_id != id));
+            prop_assert!(
+                events
+                    .iter()
+                    .filter(|e| e.payload["project_id"].as_str() == Some(id)
+                        || e.payload["id"].as_str() == Some(id))
+                    .all(|e| e.seq <= deleted.seq),
+                "{id} has an event after its delete"
+            );
+            let count = events
+                .iter()
+                .filter(|e| e.kind == events::ISSUE_CREATED && e.seq < deleted.seq)
+                .filter(|e| e.payload["project_id"].as_str() == Some(id))
+                .filter(|e| removal_seq(&events, e.issue_key.as_deref().unwrap()) >= Some(deleted.seq))
+                .count();
+            prop_assert_eq!(deleted.payload["issues"].as_i64(), Some(count as i64));
+        }
+        for key in deleted_keys(&events) {
+            prop_assert!(store.issue(&key).unwrap().is_none(), "{key} still readable");
+        }
+    }
+
+    /// Law 11. Keys: an issue key is `<project key>-<n>`, numbers run 1, 2, 3...
+    /// per project in creation order, no key is ever reused, and the project
+    /// key never changes.
+    #[test]
+    fn law_11_keys(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |store, o| {
+            if failure.is_some() { return; }
+            let world = store.snapshot().unwrap();
+            for before in &o.world_before.issues {
+                let deleted = o.events().iter().any(|e| {
+                    (e.kind == events::ISSUE_DELETED && e.issue_key.as_deref() == Some(&before.key))
+                        || (e.kind == events::PROJECT_DELETED
+                            && e.payload["id"].as_str() == Some(before.project_id.as_str()))
+                });
+                if !deleted
+                    && issue(&world, &before.key).map(|i| (&i.project_id, i.number))
+                        != Some((&before.project_id, before.number))
+                {
+                    failure = Some(format!("{} moved or vanished after {:?}", before.key, o.step));
+                }
+            }
+            for before in &o.world_before.projects {
+                let deleted = o.events().iter().any(|e| {
+                    e.kind == events::PROJECT_DELETED
+                        && e.payload["id"].as_str() == Some(before.id.as_str())
+                });
+                let now = world.projects.iter().find(|p| p.id == before.id);
+                if !deleted && now.map(|p| &p.key) != Some(&before.key) {
+                    failure = Some(format!("project key changed after {:?}", o.step));
+                }
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+
+        let world = store.snapshot().unwrap();
+        let events = log(&store);
+        let mut seen = BTreeSet::new();
+        let mut project_keys = BTreeSet::new();
+        for made in events.iter().filter(|e| e.kind == events::PROJECT_CREATED) {
+            let (id, project_key) = (
+                made.payload["id"].as_str().unwrap(),
+                made.payload["key"].as_str().unwrap(),
+            );
+            prop_assert!(project_keys.insert(project_key), "project key {project_key} reused");
+            let created: Vec<&Event> = events
+                .iter()
+                .filter(|e| e.kind == events::ISSUE_CREATED)
+                .filter(|e| e.payload["project_id"].as_str() == Some(id))
+                .collect();
+            for (n, event) in created.iter().enumerate() {
+                let key = event.issue_key.clone().unwrap();
+                prop_assert_eq!(&key, &format!("{project_key}-{}", n + 1));
+                prop_assert!(seen.insert(key), "key reused");
+            }
+            if let Some(project) = world.projects.iter().find(|p| p.id == id) {
+                prop_assert_eq!(project.next_number, created.len() as i64 + 1);
+            }
+        }
+        prop_assert_eq!(seen.len(), world.issues.len() + deleted_keys(&events).len());
+        for event in events.iter().filter(|e| e.kind == events::PROJECT_UPDATED) {
+            prop_assert!(event.payload.get("key").is_none());
+        }
+    }
+}
+
+/// Events that are on an issue's history (or not) but never count as editing it.
+fn is_not_an_edit(kind: &str) -> bool {
+    matches!(
+        kind,
+        events::ISSUE_RANKED | events::ISSUE_CLAIMED | events::ISSUE_RELEASED
+    )
+}
+
+/// The keys of the issues the log has deleted, one by one or with their project.
+fn deleted_keys(events: &[Event]) -> BTreeSet<String> {
+    events
+        .iter()
+        .filter(|e| e.kind == events::ISSUE_DELETED)
+        .filter_map(|e| e.issue_key.clone())
+        .chain(
+            events
+                .iter()
+                .filter(|e| e.kind == events::ISSUE_CREATED)
+                .filter(|e| {
+                    let project = e.payload["project_id"].as_str();
+                    events.iter().any(|d| {
+                        d.kind == events::PROJECT_DELETED && d.payload["id"].as_str() == project
+                    })
+                })
+                .filter_map(|e| e.issue_key.clone()),
+        )
+        .collect()
+}
+
+/// The seq at which the log removed an issue: its own delete or its project's.
+fn removal_seq(events: &[Event], key: &str) -> Option<i64> {
+    let own = events
+        .iter()
+        .find(|e| e.kind == events::ISSUE_DELETED && e.issue_key.as_deref() == Some(key));
+    let project = events
+        .iter()
+        .find(|e| e.kind == events::ISSUE_CREATED && e.issue_key.as_deref() == Some(key))
+        .and_then(|e| e.payload["project_id"].as_str())
+        .and_then(|id| {
+            events
+                .iter()
+                .find(|d| d.kind == events::PROJECT_DELETED && d.payload["id"].as_str() == Some(id))
+        });
+    own.into_iter().chain(project).map(|e| e.seq).min()
+}
+
+/// The commands only humans (or the operator) may give.
+fn human_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::JoinHuman { .. }
+            | Command::JoinAgent { .. }
+            | Command::CreateInvite { .. }
+            | Command::CreateConnectCode { .. }
+            | Command::RevokeMember { .. }
+            | Command::AnswerRequest { .. }
+            | Command::PauseIssue { .. }
+            | Command::ResumeIssue { .. }
+            | Command::DeleteProject { .. }
+    )
+}
+
+/// What a command did, without who did it or the ids it made up: the error
+/// code, or the events with the new ids blanked.
+fn outcome_shape(result: &Result<Vec<Event>, Error>) -> String {
+    match result {
+        Err(error) => format!("error {}", error.code()),
+        Ok(events) => events
+            .iter()
+            .map(|e| {
+                let mut payload = e.payload.clone();
+                if e.kind.ends_with(".created") || e.kind == events::MEMBER_JOINED {
+                    if let Some(fields) = payload.as_object_mut() {
+                        fields.remove("id");
+                    }
+                }
+                format!("{} {:?} {payload}", e.kind, e.issue_key)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// The step as a live human and as a live agent, each in the same state (the
+/// attempts are rolled back). `None` when they got the same result.
+fn parity_difference(store: &SqliteStore, step: &Step, index: usize) -> Option<String> {
+    let world = store.snapshot().unwrap();
+    let codes = store.codes().unwrap();
+    let live = |kind: Kind| {
+        world
+            .members
+            .iter()
+            .find(|m| m.kind == kind && m.revoked_at.is_none())
+    };
+    let (human, agent) = (live(Kind::Human)?, live(Kind::Agent)?);
+    // Editing a member depends on that member's own data, which differs
+    // between the two, so the same edit is not the same change.
+    let about_a_member = matches!(step.command, CommandSpec::UpdateMember { .. });
+    // A claim belongs to whoever made it, and only its holder (or a human)
+    // can release it, so who acts is part of the result by design.
+    let about_a_holder = matches!(
+        step.command,
+        CommandSpec::ClaimIssue { .. } | CommandSpec::ReleaseIssue { .. }
+    );
+    // A status change of an issue assigned to one of the two is the case where
+    // who acts decides the result: only the assignee may make it (law 13).
+    let about_the_assignee = {
+        let command =
+            step.command
+                .resolve(&world, &codes, &Actor::Member(human.id.clone()), "parity");
+        let key = match &command {
+            Command::MoveIssue { key, .. } | Command::UpdateIssue { key, .. } => Some(key),
+            _ => None,
+        };
+        key.and_then(|key| issue(&world, key))
+            .and_then(|issue| issue.assignee_id.as_deref())
+            .is_some_and(|id| id == human.id || id == agent.id)
+    };
+    let now = CLOCK_START + CLOCK_TICK * i64::try_from(index).unwrap();
+    let mut shapes = vec![];
+    for who in [human, agent] {
+        let actor = Actor::Member(who.id.clone());
+        let command = step
+            .command
+            .resolve(&world, &codes, &actor, &format!("parity {index}"));
+        if human_only(&command) || about_a_member || about_a_holder || about_the_assignee {
+            return None;
+        }
+        let mut result = None;
+        let _ = store.transact(&mut |tx| {
+            result = Some(apply_in(tx, &actor, &command, now));
+            Err(Error::Internal("roll back".into()))
+        });
+        shapes.push(outcome_shape(&result?));
+    }
+    (shapes[0] != shapes[1]).then(|| {
+        format!(
+            "{:?} gave a human {:?} and an agent {:?}",
+            step.command, shapes[0], shapes[1]
+        )
+    })
+}
+
+/// The first way the step left a lane out of order, if any.
+fn order_violation(store: &SqliteStore, o: &Outcome) -> Option<String> {
+    let world = store.snapshot().unwrap();
+    for project in &world.projects {
+        for status in Status::ALL {
+            let ranks: Vec<&str> = lane(&world, &project.id, status)
+                .iter()
+                .map(|i| i.rank.as_str())
+                .collect();
+            if !ranks.windows(2).all(|w| w[0] < w[1]) {
+                return Some(format!(
+                    "ranks not unique and ordered in {} {status:?}: {ranks:?}",
+                    project.key
+                ));
+            }
+        }
+    }
+    if o.result.is_err() {
+        return None;
+    }
+    let context = format!("after {:?}", o.command);
+    match &o.command {
+        Command::CreateIssue(_) => {
+            let key = o.events().first()?.issue_key.clone()?;
+            let created = issue(&world, &key)?;
+            let keys = lane_keys(&world, &created.project_id, created.status);
+            (keys.first() != Some(&key)).then(|| format!("new issue not first {context}"))
+        }
+        Command::UpdateIssue { key, .. } => {
+            let (was, now) = (issue(&o.world_before, key)?, issue(&world, key)?);
+            if was.status == now.status {
+                return None;
+            }
+            let keys = lane_keys(&world, &now.project_id, now.status);
+            (keys.first() != Some(key)).then(|| format!("status change not first {context}"))
+        }
+        Command::MoveIssue {
+            key,
+            status,
+            before,
+            after,
+        } => {
+            let (was, now) = (issue(&o.world_before, key)?, issue(&world, key)?);
+            let target = status.unwrap_or(was.status);
+            let mut others_before = lane_keys(&o.world_before, &was.project_id, target);
+            others_before.retain(|k| k != key);
+            let lane_now = lane_keys(&world, &now.project_id, target);
+            let position = lane_now.iter().position(|k| k == key);
+            let Some(position) = position else {
+                return Some(format!("moved issue not in its lane {context}"));
+            };
+            let mut others_now = lane_now.clone();
+            others_now.remove(position);
+            if others_now != others_before {
+                return Some(format!("a move reordered other issues {context}"));
+            }
+            let rank_of = |k: &String| issue(&world, k).map(|i| i.rank.clone());
+            let ok = match (before, after) {
+                (Some(b), Some(a)) => {
+                    rank_of(a) < Some(now.rank.clone()) && Some(now.rank.clone()) < rank_of(b)
+                }
+                (Some(b), None) => lane_now.get(position + 1) == Some(b),
+                (None, Some(a)) => position > 0 && lane_now.get(position - 1) == Some(a),
+                (None, None) => position == 0,
+            };
+            (!ok).then(|| format!("moved issue is in the wrong place {context}: {lane_now:?}"))
+        }
+        _ => None,
+    }
+}

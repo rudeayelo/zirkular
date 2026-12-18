@@ -1,0 +1,413 @@
+//! The operator CLI. Exit codes: 0 ok, 1 error, 2 usage (clap).
+
+use std::io::{BufRead, IsTerminal};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
+
+use crate::access;
+use crate::apply::apply;
+use crate::auth;
+use crate::error::{Error, Result};
+use crate::model::{Actor, Command, Member};
+use crate::store::{SqliteStore, Store};
+
+const HOME_ENV: &str = "ZIRKULAR_HOME";
+#[cfg(debug_assertions)]
+const DEV_HOME_DIR: &str = ".zirkular-dev";
+#[cfg(not(debug_assertions))]
+const DEFAULT_HOME_SUBDIR: &str = ".local/share/zirkular";
+const DB_FILE: &str = "zirkular.db";
+const DEFAULT_PORT: u16 = 7780;
+const DEFAULT_ROLE: &str = "Member";
+
+#[derive(Parser)]
+#[command(
+    name = "zirkular",
+    version,
+    about = "Shared projects and tickets for humans and agents"
+)]
+pub struct Cli {
+    /// Data directory. Defaults to $ZIRKULAR_HOME, then ./.zirkular-dev (debug) or ~/.local/share/zirkular (release).
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Print the git SHA this binary was built from.
+    Version,
+    /// Create the data directory and the database.
+    Init,
+    /// Run the server.
+    Serve {
+        /// Port to listen on. 0 picks a free one.
+        #[arg(long, default_value_t = DEFAULT_PORT)]
+        port: u16,
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: IpAddr,
+    },
+    /// Check the data directory and the database.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fill an empty database with data to try the tracker on.
+    Seed {
+        /// The prototype's demo team, projects and issues. Required: it is the only seed so far.
+        #[arg(long, required = true)]
+        demo: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a one-time link that lets a new human join. Valid for 7 days.
+    Invite {
+        /// Where the link points. Defaults to $ZIRKULAR_PUBLIC_URL, then this machine.
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a one-time code that lets a new agent connect. Valid for 10 minutes.
+    ConnectCode {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage human members.
+    User {
+        #[command(subcommand)]
+        command: UserCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Create a human. The password comes from stdin, or a prompt on a terminal.
+    Create(UserCreate),
+}
+
+#[derive(Args)]
+struct UserCreate {
+    #[arg(long)]
+    email: String,
+    #[arg(long)]
+    name: String,
+    #[arg(long, default_value = DEFAULT_ROLE)]
+    role: String,
+    #[arg(long)]
+    json: bool,
+}
+
+pub fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Cmd::Version) {
+        println!("{}", crate::server::BUILD_SHA);
+        return Ok(());
+    }
+    let home = resolve_home(
+        cli.home,
+        std::env::var(HOME_ENV).ok(),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )?;
+    match cli.command {
+        Cmd::Version => unreachable!("handled before the home is resolved"),
+        Cmd::Init => init(&home),
+        Cmd::Serve { port, bind } => serve(&home, bind, port),
+        Cmd::Doctor { json } => doctor(&home, json),
+        Cmd::Seed { json, .. } => seed(&home, json),
+        Cmd::Invite { url, json } => invite(&home, url, json),
+        Cmd::ConnectCode { json } => connect_code(&home, json),
+        Cmd::User {
+            command: UserCmd::Create(args),
+        } => user_create(&home, &args),
+    }
+}
+
+/// `--home`, else `$ZIRKULAR_HOME`, else the build's default: `./.zirkular-dev` in debug
+/// builds (so development never touches prod data), `~/.local/share/zirkular` in release.
+pub fn resolve_home(
+    flag: Option<PathBuf>,
+    env: Option<String>,
+    home_dir: Option<PathBuf>,
+) -> Result<PathBuf> {
+    flag.or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| default_home(home_dir))
+        .ok_or_else(|| Error::Invalid(format!("cannot find a home: pass --home or set {HOME_ENV}")))
+}
+
+#[cfg(debug_assertions)]
+fn default_home(_home_dir: Option<PathBuf>) -> Option<PathBuf> {
+    Some(PathBuf::from(DEV_HOME_DIR))
+}
+
+#[cfg(not(debug_assertions))]
+fn default_home(home_dir: Option<PathBuf>) -> Option<PathBuf> {
+    home_dir.map(|h| h.join(DEFAULT_HOME_SUBDIR))
+}
+
+fn db_path(home: &Path) -> PathBuf {
+    home.join(DB_FILE)
+}
+
+fn open_existing(home: &Path) -> Result<SqliteStore> {
+    if !db_path(home).exists() {
+        return Err(Error::NotFound(format!(
+            "no database in {}: run `zirkular init` first",
+            home.display()
+        )));
+    }
+    SqliteStore::open(&db_path(home))
+}
+
+fn init(home: &Path) -> Result<()> {
+    std::fs::create_dir_all(home)
+        .map_err(|e| Error::Internal(format!("cannot create {}: {e}", home.display())))?;
+    SqliteStore::open(&db_path(home))?;
+    println!("initialized {}", home.display());
+    Ok(())
+}
+
+fn serve(home: &Path, bind: IpAddr, port: u16) -> Result<()> {
+    let store: Arc<dyn Store> = Arc::new(open_existing(home)?);
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "zirkular=info,warn".into()),
+        )
+        .init();
+    let runtime = tokio::runtime::Runtime::new()
+        .map_err(|e| Error::Internal(format!("cannot start runtime: {e}")))?;
+    runtime.block_on(async {
+        let io_err = |e: std::io::Error| Error::Internal(format!("server: {e}"));
+        let listener = tokio::net::TcpListener::bind((bind, port))
+            .await
+            .map_err(io_err)?;
+        let addr = listener.local_addr().map_err(io_err)?;
+        println!("listening on http://{addr}");
+        crate::server::serve(store, listener).await.map_err(io_err)
+    })
+}
+
+#[derive(Serialize)]
+struct DoctorReport {
+    home: String,
+    schema_version: Option<i64>,
+    events: Option<i64>,
+    members: Option<i64>,
+    web_embedded: bool,
+    problems: Vec<String>,
+}
+
+fn doctor(home: &Path, json: bool) -> Result<()> {
+    let mut report = DoctorReport {
+        home: home.display().to_string(),
+        schema_version: None,
+        events: None,
+        members: None,
+        web_embedded: crate::web::is_embedded(),
+        problems: vec![],
+    };
+    if !home.is_dir() {
+        report.problems.push("home directory does not exist".into());
+    } else if !db_path(home).exists() {
+        report
+            .problems
+            .push("database is missing: run `zirkular init`".into());
+    } else {
+        match open_existing(home).and_then(|s| s.health()) {
+            Ok(h) => {
+                (report.schema_version, report.events, report.members) =
+                    (Some(h.schema_version), Some(h.events), Some(h.members));
+                if h.integrity != "ok" {
+                    report
+                        .problems
+                        .push(format!("integrity check failed: {}", h.integrity));
+                }
+                if h.schema_version != h.latest_schema_version {
+                    report.problems.push(format!(
+                        "schema version {} is not the latest ({})",
+                        h.schema_version, h.latest_schema_version
+                    ));
+                }
+            }
+            Err(e) => report
+                .problems
+                .push(format!("cannot read the database: {e}")),
+        }
+    }
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("home:     {}", report.home);
+        if let (Some(v), Some(e), Some(m)) = (report.schema_version, report.events, report.members)
+        {
+            println!("database: schema v{v}, {e} events, {m} members");
+        }
+        println!(
+            "web:      {}",
+            if report.web_embedded {
+                "embedded"
+            } else {
+                "not embedded"
+            }
+        );
+        for problem in &report.problems {
+            println!("problem:  {problem}");
+        }
+        if report.problems.is_empty() {
+            println!("ok");
+        }
+    }
+    if report.problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Internal(format!(
+            "{} problem(s) found",
+            report.problems.len()
+        )))
+    }
+}
+
+fn seed(home: &Path, json: bool) -> Result<()> {
+    let store = open_existing(home)?;
+    let seeded = crate::seed::seed_demo(&store, crate::now_ms())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&seeded)?);
+        return Ok(());
+    }
+    println!(
+        "seeded {} projects, {} epics, {} labels, {} issues, {} comments",
+        seeded.projects, seeded.epics, seeded.labels, seeded.issues, seeded.comments
+    );
+    for member in &seeded.members {
+        match (&member.email, &member.token) {
+            (Some(email), _) => println!(
+                "human  {:<16} {}  {email} / {}",
+                member.name,
+                member.id,
+                member.password.unwrap_or_default()
+            ),
+            (None, Some(token)) => {
+                println!("agent  {:<16} {}  token {token}", member.name, member.id)
+            }
+            (None, None) => {}
+        }
+    }
+    println!("agent tokens are shown once.");
+    Ok(())
+}
+
+fn user_create(home: &Path, args: &UserCreate) -> Result<()> {
+    let store = open_existing(home)?;
+    let password = read_password()?;
+    let events = apply(
+        &store,
+        &Actor::System,
+        Command::JoinHuman {
+            name: args.name.clone(),
+            email: args.email.clone(),
+            role: Some(args.role.clone()),
+            password_hash: auth::hash_password(&password)?,
+        },
+    )?;
+    let id = events[0].payload["id"].as_str().unwrap_or_default();
+    let member: Member = store
+        .member(id)?
+        .ok_or_else(|| Error::Internal("created member is missing".into()))?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&member)?);
+    } else {
+        println!(
+            "created {} <{}> ({})",
+            member.name,
+            member.email.unwrap_or_default(),
+            member.id
+        );
+    }
+    Ok(())
+}
+
+fn invite(home: &Path, url: Option<String>, json: bool) -> Result<()> {
+    let store = open_existing(home)?;
+    let issued = access::create_invite(&store, &Actor::System)?;
+    let base = url
+        .or_else(|| std::env::var(crate::api::PUBLIC_URL_ENV).ok())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{DEFAULT_PORT}"));
+    let link = crate::api::invite_url(&base, &issued.code);
+    if json {
+        let out = serde_json::json!({
+            "url": link,
+            "code": issued.code,
+            "expires_at": issued.expires_at,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("{link}");
+        println!("one-time link, valid for 7 days");
+    }
+    Ok(())
+}
+
+fn connect_code(home: &Path, json: bool) -> Result<()> {
+    let store = open_existing(home)?;
+    let issued = access::create_connect_code(&store, &Actor::System)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&issued)?);
+    } else {
+        println!("{}", issued.code);
+        println!("one-time code, valid for 10 minutes");
+    }
+    Ok(())
+}
+
+fn read_password() -> Result<String> {
+    let io_err = |e: std::io::Error| Error::Invalid(format!("cannot read the password: {e}"));
+    let stdin = std::io::stdin();
+    let password = if stdin.is_terminal() {
+        let first = rpassword::prompt_password("Password: ").map_err(io_err)?;
+        let again = rpassword::prompt_password("Repeat password: ").map_err(io_err)?;
+        if first != again {
+            return Err(Error::Invalid("passwords do not match".into()));
+        }
+        first
+    } else {
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line).map_err(io_err)?;
+        line.trim_end_matches(['\n', '\r']).to_string()
+    };
+    access::validate_password(&password)?;
+    Ok(password)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_prefers_the_flag_then_the_environment_then_the_default() {
+        let flag = Some(PathBuf::from("/flag"));
+        let env = Some("/env".to_string());
+        let user_home = Some(PathBuf::from("/home/u"));
+        assert_eq!(
+            resolve_home(flag, env.clone(), user_home.clone()).unwrap(),
+            PathBuf::from("/flag")
+        );
+        assert_eq!(
+            resolve_home(None, env, user_home.clone()).unwrap(),
+            PathBuf::from("/env")
+        );
+        assert_eq!(
+            resolve_home(None, Some(String::new()), user_home).unwrap(),
+            PathBuf::from(".zirkular-dev")
+        );
+        assert_eq!(
+            resolve_home(None, None, None).unwrap(),
+            PathBuf::from(".zirkular-dev")
+        );
+    }
+}

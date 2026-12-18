@@ -1,0 +1,128 @@
+import { create } from 'zustand'
+import type { Status } from '../replica/types'
+import { GROUPINGS, type Grouping } from '../views/board/lanes'
+
+export const MOBILE_MAX_WIDTH = 760
+export const isMobile = () => window.innerWidth <= MOBILE_MAX_WIDTH
+
+export const TL_ORDER_KEY = 'zk-tl'
+export type TimelineOrder = 'newest' | 'oldest'
+
+export const LAYOUT_KEY = 'zk-layout'
+export const GROUP_KEY = 'zk-group'
+export type Layout = 'list' | 'board'
+
+function stored(key: string, fallback: string) {
+  try {
+    return localStorage.getItem(key) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Private mode: the choice lasts for this visit only.
+  }
+}
+
+type UiState = {
+  /** The project page shows a board or a list. */
+  layout: Layout
+  setLayout: (layout: Layout) => void
+  toggleLayout: () => void
+  /** How the board is split into lanes. */
+  groupBy: Grouping
+  setGroupBy: (by: Grouping) => void
+  /** Done starts collapsed; these are the scopes where it was opened. */
+  doneOpen: Record<string, boolean>
+  toggleDone: (key: string) => void
+  /** Canceled issues are hidden until asked for, per page like Done. */
+  canceledOpen: Record<string, boolean>
+  toggleCanceled: (key: string) => void
+  laneClosed: Record<string, boolean>
+  toggleLane: (key: string) => void
+  /** The new-issue dialog, with the status the opener asked for. */
+  newIssue: { status?: Status } | null
+  openNewIssue: (status?: Status) => void
+  closeNewIssue: () => void
+  /** The new-project dialog. */
+  newProject: boolean
+  setNewProject: (open: boolean) => void
+  /** The project the delete confirm is asking about. */
+  confirmDelete: string | null
+  setConfirmDelete: (id: string | null) => void
+  /** The project whose sidebar row is being renamed. */
+  renaming: string | null
+  setRenaming: (id: string | null) => void
+  /** The key of an issue to flash once it shows. */
+  flash: string | null
+  setFlash: (key: string | null) => void
+  /** One order for the activity of every issue. */
+  tlOrder: TimelineOrder
+  toggleTlOrder: () => void
+  /** Which projects are open in the sidebar. */
+  projOpen: Record<string, boolean>
+  toggleProject: (id: string) => void
+  answeredOpen: boolean
+  toggleAnswered: () => void
+  /** The project page hides issues someone is handling now. */
+  unclaimedOnly: boolean
+  toggleUnclaimedOnly: () => void
+  palette: boolean
+  setPalette: (open: boolean) => void
+  connect: boolean
+  setConnect: (open: boolean) => void
+  invite: boolean
+  setInvite: (open: boolean) => void
+}
+
+export const useUi = create<UiState>((set, get) => ({
+  layout: stored(LAYOUT_KEY, 'board') === 'list' ? 'list' : 'board',
+  setLayout(layout) {
+    remember(LAYOUT_KEY, layout)
+    set({ layout })
+  },
+  toggleLayout: () => get().setLayout(get().layout === 'board' ? 'list' : 'board'),
+  groupBy: ((g) => (GROUPINGS.find((x) => x === g) ?? 'none'))(stored(GROUP_KEY, 'none')),
+  setGroupBy(groupBy) {
+    remember(GROUP_KEY, groupBy)
+    set({ groupBy })
+  },
+  doneOpen: {},
+  toggleDone: (key) => set((s) => ({ doneOpen: { ...s.doneOpen, [key]: !s.doneOpen[key] } })),
+  canceledOpen: {},
+  toggleCanceled: (key) => set((s) => ({ canceledOpen: { ...s.canceledOpen, [key]: !s.canceledOpen[key] } })),
+  laneClosed: {},
+  toggleLane: (key) => set((s) => ({ laneClosed: { ...s.laneClosed, [key]: !s.laneClosed[key] } })),
+  newIssue: null,
+  openNewIssue: (status) => set({ newIssue: { status }, palette: false }),
+  closeNewIssue: () => set({ newIssue: null }),
+  newProject: false,
+  setNewProject: (newProject) => set({ newProject, palette: false }),
+  confirmDelete: null,
+  setConfirmDelete: (confirmDelete) => set({ confirmDelete }),
+  renaming: null,
+  setRenaming: (renaming) => set({ renaming }),
+  flash: null,
+  setFlash: (flash) => set({ flash }),
+  tlOrder: stored(TL_ORDER_KEY, 'newest') === 'oldest' ? 'oldest' : 'newest',
+  toggleTlOrder() {
+    const tlOrder = get().tlOrder === 'newest' ? 'oldest' : 'newest'
+    remember(TL_ORDER_KEY, tlOrder)
+    set({ tlOrder })
+  },
+  projOpen: {},
+  toggleProject: (id) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !s.projOpen[id] } })),
+  answeredOpen: false,
+  toggleAnswered: () => set((s) => ({ answeredOpen: !s.answeredOpen })),
+  unclaimedOnly: false,
+  toggleUnclaimedOnly: () => set((s) => ({ unclaimedOnly: !s.unclaimedOnly })),
+  palette: false,
+  setPalette: (palette) => set({ palette }),
+  connect: false,
+  setConnect: (connect) => set({ connect }),
+  invite: false,
+  setInvite: (invite) => set({ invite }),
+}))

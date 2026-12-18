@@ -1,0 +1,68 @@
+import { Fragment, type ReactNode } from 'react'
+import { Mention } from './people'
+import { parseMarkdown, type Block, type Inline } from './markdown'
+
+const inline = (nodes: Inline[]): ReactNode =>
+  nodes.map((n, k) => {
+    switch (n.t) {
+      case 'text':
+        return <Fragment key={k}>{n.text}</Fragment>
+      case 'br':
+        return <br key={k} />
+      case 'strong':
+        return <strong key={k}>{inline(n.children)}</strong>
+      case 'em':
+        return <em key={k}>{inline(n.children)}</em>
+      case 'code':
+        return <code key={k}>{n.text}</code>
+      case 'link':
+        return (
+          <a key={k} href={n.href} target="_blank" rel="noreferrer noopener">
+            {inline(n.children)}
+          </a>
+        )
+      case 'mention':
+        return <Mention key={k} id={n.id} />
+    }
+  })
+
+function block(b: Block, k: number): ReactNode {
+  switch (b.t) {
+    case 'p':
+      return <p key={k}>{inline(b.children)}</p>
+    case 'h':
+      return (
+        <p key={k} className="md-h">
+          <strong>{inline(b.children)}</strong>
+        </p>
+      )
+    case 'ul':
+    case 'ol': {
+      const List = b.t
+      return (
+        <List key={k} className="md-list">
+          {b.items.map((it, i) => (
+            <li key={i}>{inline(it)}</li>
+          ))}
+        </List>
+      )
+    }
+    case 'quote':
+      return (
+        <blockquote key={k} className="md-quote">
+          {inline(b.children)}
+        </blockquote>
+      )
+    case 'pre':
+      return (
+        <pre key={k} className="md-pre">
+          {b.text}
+        </pre>
+      )
+  }
+}
+
+/** Markdown with `@{id}` mentions, rendered as React nodes (no raw HTML anywhere). */
+export function Rich({ text }: { text: string }) {
+  return <>{parseMarkdown(text).map(block)}</>
+}

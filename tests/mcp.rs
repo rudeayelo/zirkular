@@ -1,0 +1,1522 @@
+//! The MCP endpoint, driven with raw JSON-RPC over HTTP through the real router.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use zirkular::apply::apply;
+use zirkular::auth;
+use zirkular::model::{Actor, Command};
+use zirkular::server::{router, SESSION_COOKIE};
+use zirkular::store::{SqliteStore, Store};
+
+const PASSWORD: &str = "correct horse";
+const PROTOCOL_VERSION: &str = "2025-06-18";
+/// Every tool a signed-in caller sees, with its toolset.
+const MEMBER_TOOLS: [(&str, &str); 14] = [
+    ("get_workspace", "workspace"),
+    ("create_project", "workspace"),
+    ("update_project", "workspace"),
+    ("list_issues", "issues"),
+    ("get_issue", "issues"),
+    ("create_issue", "issues"),
+    ("update_issue", "issues"),
+    ("move_issue", "issues"),
+    ("delete_issue", "issues"),
+    ("add_comment", "issues"),
+    ("get_feed", "feed"),
+    ("claim_issue", "claims"),
+    ("release_issue", "claims"),
+    ("ask_human", "requests"),
+];
+/// The one tool for a caller with no credentials.
+const VISITOR_TOOL: &str = "connect_agent";
+const READ_TOOLS: [&str; 4] = ["get_workspace", "list_issues", "get_issue", "get_feed"];
+const IDEMPOTENT_TOOLS: [&str; 2] = ["update_issue", "update_project"];
+const DESTRUCTIVE_TOOLS: [&str; 1] = ["delete_issue"];
+const MAX_DESCRIPTION: usize = 250;
+
+#[derive(Clone)]
+enum Credential {
+    None,
+    Bearer(String),
+    Cookie(String),
+}
+
+#[derive(Clone)]
+struct Server {
+    store: Arc<SqliteStore>,
+}
+
+/// What a tool call returned: the error flag and the JSON in its text.
+struct Reply {
+    is_error: bool,
+    json: Value,
+}
+
+impl Reply {
+    fn code(&self) -> &str {
+        self.json["error"]["code"].as_str().unwrap_or_default()
+    }
+}
+
+impl Server {
+    fn new() -> Server {
+        Server {
+            store: Arc::new(SqliteStore::open_in_memory().unwrap()),
+        }
+    }
+
+    async fn http(
+        &self,
+        method: &str,
+        path: &str,
+        credential: &Credential,
+        body: Option<Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "zirkular.test");
+        req = match credential {
+            Credential::None => req,
+            Credential::Bearer(t) => req.header(header::AUTHORIZATION, format!("Bearer {t}")),
+            Credential::Cookie(s) => req.header(header::COOKIE, format!("{SESSION_COOKIE}={s}")),
+        };
+        let body = match body {
+            Some(b) => {
+                req = req
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json, text/event-stream");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = router(self.store.clone())
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = res.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        (parts.status, parts.headers, json)
+    }
+
+    async fn rest(
+        &self,
+        credential: &Credential,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let (status, _, json) = self.http(method, path, credential, body).await;
+        (status, json)
+    }
+
+    /// One JSON-RPC request to `/mcp`; the `result` (or the whole error).
+    async fn rpc(&self, credential: &Credential, method: &str, params: Value) -> Value {
+        self.rpc_at("/mcp", credential, method, params).await
+    }
+
+    /// The same, at a path with a query string (`/mcp?read_only=true`).
+    async fn rpc_at(
+        &self,
+        path: &str,
+        credential: &Credential,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let (status, _, json) = self
+            .http(
+                "POST",
+                path,
+                credential,
+                Some(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert!(json.get("error").is_none(), "{json}");
+        json["result"].clone()
+    }
+
+    async fn tool(&self, credential: &Credential, name: &str, arguments: Value) -> Reply {
+        let result = self
+            .rpc(
+                credential,
+                "tools/call",
+                json!({"name": name, "arguments": arguments}),
+            )
+            .await;
+        let text = result["content"][0]["text"].as_str().unwrap();
+        Reply {
+            is_error: result["isError"].as_bool().unwrap_or(false),
+            json: serde_json::from_str(text).unwrap(),
+        }
+    }
+
+    /// A tool call that must succeed.
+    async fn ok(&self, credential: &Credential, name: &str, arguments: Value) -> Value {
+        let reply = self.tool(credential, name, arguments).await;
+        assert!(!reply.is_error, "{name}: {}", reply.json);
+        reply.json
+    }
+
+    async fn human(&self, name: &str, email: &str) -> Credential {
+        apply(
+            &*self.store,
+            &Actor::System,
+            Command::JoinHuman {
+                name: name.into(),
+                email: email.into(),
+                role: None,
+                password_hash: auth::hash_password(PASSWORD).unwrap(),
+            },
+        )
+        .unwrap();
+        let (_, headers, _) = self
+            .http(
+                "POST",
+                "/api/login",
+                &Credential::None,
+                Some(json!({"email": email, "password": PASSWORD})),
+            )
+            .await;
+        let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        let secret = cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1
+            .to_string();
+        Credential::Cookie(secret)
+    }
+
+    /// An agent made by the operator, with a token.
+    fn agent(&self, name: &str) -> Credential {
+        let events = apply(
+            &*self.store,
+            &Actor::System,
+            Command::JoinAgent {
+                name: name.into(),
+                avatar: "orbit".into(),
+            },
+        )
+        .unwrap();
+        let id = events[0].payload["id"].as_str().unwrap();
+        Credential::Bearer(auth::mint_token(&*self.store, id, 1).unwrap())
+    }
+
+    async fn project(&self, who: &Credential, key: &str) -> String {
+        let (status, body) = self
+            .rest(
+                who,
+                "POST",
+                "/api/projects",
+                Some(json!({"key": key, "name": "Zirkular"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["project"]["id"].as_str().unwrap().to_string()
+    }
+}
+
+async fn my_id(server: &Server, who: &Credential) -> String {
+    let workspace = server.ok(who, "get_workspace", json!({})).await;
+    workspace["me"].as_str().unwrap().to_string()
+}
+
+const INIT_PARAMS: fn() -> Value = || {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"},
+    })
+};
+
+/// The tools and the instructions a caller gets at `path`.
+async fn catalogue(server: &Server, path: &str, who: &Credential) -> (Vec<Value>, String) {
+    let init = server.rpc_at(path, who, "initialize", INIT_PARAMS()).await;
+    assert_eq!(init["serverInfo"]["name"], "zirkular");
+    assert!(init["capabilities"]["tools"].is_object());
+    let instructions = init["instructions"].as_str().unwrap().to_string();
+    let listed = server.rpc_at(path, who, "tools/list", json!({})).await;
+    (listed["tools"].as_array().unwrap().clone(), instructions)
+}
+
+fn names(tools: &[Value]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    names
+}
+
+fn sorted(mut names: Vec<&str>) -> Vec<&str> {
+    names.sort_unstable();
+    names
+}
+
+/// Every tool name that shows up in the instructions, as `name`.
+fn mentioned<'a>(instructions: &str, tools: &[&'a str]) -> Vec<&'a str> {
+    tools
+        .iter()
+        .copied()
+        .filter(|name| instructions.contains(&format!("`{name}`")))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_caller_without_credentials_sees_only_how_to_connect() {
+    let server = Server::new();
+    let (tools, instructions) = catalogue(&server, "/mcp", &Credential::None).await;
+    assert_eq!(names(&tools), [VISITOR_TOOL]);
+    assert!(instructions.contains("`connect_agent`"), "{instructions}");
+    let all: Vec<&str> = MEMBER_TOOLS.iter().map(|(name, _)| *name).collect();
+    assert!(mentioned(&instructions, &all).is_empty(), "{instructions}");
+
+    // A bad token is no credential either.
+    let (bad, _) = catalogue(&server, "/mcp", &Credential::Bearer("zkt_nope".into())).await;
+    assert_eq!(names(&bad), [VISITOR_TOOL]);
+}
+
+#[tokio::test]
+async fn a_signed_in_caller_sees_every_tool_but_connect_agent() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let ana = server.human("Ana", "ana@example.test").await;
+    for who in [&forge, &ana] {
+        let (tools, instructions) = catalogue(&server, "/mcp", who).await;
+        let expected: Vec<&str> = MEMBER_TOOLS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names(&tools), sorted(expected.clone()));
+        // The instructions teach the tools that are there, and only those.
+        assert!(!instructions.contains("connect_agent"), "{instructions}");
+        for name in [
+            "get_workspace",
+            "get_feed",
+            "move_issue",
+            "claim_issue",
+            "ask_human",
+        ] {
+            assert!(instructions.contains(&format!("`{name}`")), "{name}");
+        }
+        assert!(instructions.contains("in_progress"));
+        assert!(instructions.contains("Claim only issues assigned to you"));
+    }
+}
+
+#[tokio::test]
+async fn every_tool_is_annotated_described_briefly_and_strict() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let (mut tools, _) = catalogue(&server, "/mcp", &forge).await;
+    let (visitor, _) = catalogue(&server, "/mcp", &Credential::None).await;
+    tools.extend(visitor);
+    assert_eq!(tools.len(), MEMBER_TOOLS.len() + 1);
+    for tool in &tools {
+        let name = tool["name"].as_str().unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.is_empty(), "{name}");
+        assert!(description.len() < MAX_DESCRIPTION, "{name}: {description}");
+
+        // verb_noun
+        assert!(
+            name.split('_').count() == 2
+                && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{name}"
+        );
+
+        let hints = &tool["annotations"];
+        let is_read = READ_TOOLS.contains(&name);
+        assert_eq!(hints["readOnlyHint"], is_read, "{name}");
+        assert_eq!(hints["openWorldHint"], false, "{name}");
+        if !is_read {
+            assert_eq!(
+                hints["destructiveHint"],
+                DESTRUCTIVE_TOOLS.contains(&name),
+                "{name}"
+            );
+            assert_eq!(
+                hints["idempotentHint"],
+                IDEMPOTENT_TOOLS.contains(&name),
+                "{name}"
+            );
+        }
+
+        // A flat, strict object: no `$schema`, no references, nothing extra allowed.
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{name}");
+        assert_eq!(schema["additionalProperties"], false, "{name}");
+        let text = schema.to_string();
+        assert!(
+            !text.contains("$schema") && !text.contains("$ref") && !text.contains("$defs"),
+            "{name}: {text}"
+        );
+        for (field, property) in schema["properties"].as_object().unwrap() {
+            // Single-`type` dialects (Gemini's) reject `type: [.., "null"]`.
+            assert!(!property["type"].is_array(), "{name}.{field}: {property}");
+            let nullable = property.to_string().contains("null");
+            let clears = name == "update_issue" && (field == "assignee_id" || field == "epic_id");
+            assert_eq!(nullable, clears, "{name}.{field}: {property}");
+            assert!(property["description"].is_string(), "{name}.{field}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn read_only_and_toolsets_narrow_what_a_connection_sees_and_can_call() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+
+    let (tools, instructions) = catalogue(&server, "/mcp?read_only=true", &forge).await;
+    assert_eq!(names(&tools), sorted(READ_TOOLS.to_vec()));
+    let hidden: Vec<&str> = MEMBER_TOOLS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !READ_TOOLS.contains(name))
+        .collect();
+    assert!(
+        mentioned(&instructions, &hidden).is_empty(),
+        "{instructions}"
+    );
+    assert!(instructions.contains("`get_feed`"));
+
+    let (tools, instructions) = catalogue(&server, "/mcp?toolsets=feed,claims", &forge).await;
+    assert_eq!(names(&tools), ["claim_issue", "get_feed", "release_issue"]);
+    assert!(!instructions.contains("`move_issue`"), "{instructions}");
+    assert!(instructions.contains("Claim only issues"), "{instructions}");
+
+    let (tools, _) = catalogue(&server, "/mcp?toolsets=issues&read_only=true", &forge).await;
+    assert_eq!(names(&tools), ["get_issue", "list_issues"]);
+
+    // A hidden tool cannot be called either, and nothing is written.
+    let (_, _) = catalogue(&server, "/mcp?read_only=true", &forge).await;
+    let blocked = server
+        .rpc_at(
+            "/mcp?read_only=true",
+            &forge,
+            "tools/call",
+            json!({"name": "create_issue", "arguments": {"project": project, "title": "No"}}),
+        )
+        .await;
+    assert_eq!(blocked["isError"], true);
+    assert_eq!(
+        blocked["structuredContent"]["error"]["code"], "forbidden",
+        "{blocked}"
+    );
+    let (_, issues) = server.rest(&forge, "GET", "/api/issues", None).await;
+    assert!(issues.as_array().unwrap().is_empty());
+    let allowed = server
+        .rpc_at(
+            "/mcp?read_only=true",
+            &forge,
+            "tools/call",
+            json!({"name": "list_issues", "arguments": {}}),
+        )
+        .await;
+    assert_ne!(allowed["isError"], true, "{allowed}");
+
+    // A caller with no credentials can still get one on a narrowed connection.
+    let (tools, _) = catalogue(&server, "/mcp?read_only=true", &Credential::None).await;
+    assert_eq!(names(&tools), [VISITOR_TOOL]);
+}
+
+#[tokio::test]
+async fn an_unknown_toolset_or_flag_is_refused_with_the_valid_names() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    for path in ["/mcp?toolsets=issues,bogus", "/mcp?read_only=maybe"] {
+        let (status, _, body) = server
+            .http(
+                "POST",
+                path,
+                &forge,
+                Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+    let (_, _, body) = server
+        .http(
+            "POST",
+            "/mcp?toolsets=bogus",
+            &forge,
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})),
+        )
+        .await;
+    let text = body.to_string();
+    for (_, set) in MEMBER_TOOLS {
+        assert!(text.contains(set), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn connect_agent_is_for_callers_without_credentials_only() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let reply = server
+        .tool(
+            &forge,
+            "connect_agent",
+            json!({"code": "AAA-AAA", "name": "Again", "avatar": "orbit"}),
+        )
+        .await;
+    assert!(reply.is_error);
+    assert_eq!(reply.code(), "forbidden");
+}
+
+/// Every tool is exercised end to end by this tour. The tour records each name
+/// it calls, and the test fails when the catalogue has a tool it never called.
+#[tokio::test]
+async fn the_tour_calls_every_tool_the_server_lists() {
+    struct Tour<'a> {
+        server: &'a Server,
+        called: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    }
+    impl Tour<'_> {
+        async fn ok(&self, who: &Credential, name: &str, args: Value) -> Value {
+            self.called.borrow_mut().insert(name.to_string());
+            self.server.ok(who, name, args).await
+        }
+    }
+
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let tour = Tour {
+        server: &server,
+        called: Default::default(),
+    };
+
+    // connect_agent
+    let (_, code) = server
+        .rest(&ana, "POST", "/api/connect-codes", Some(json!({})))
+        .await;
+    let joined = tour
+        .ok(
+            &Credential::None,
+            "connect_agent",
+            json!({"code": code["code"], "name": "Forge", "avatar": "star"}),
+        )
+        .await;
+    let forge = Credential::Bearer(joined["token"].as_str().unwrap().to_string());
+
+    // workspace
+    let created = tour
+        .ok(
+            &forge,
+            "create_project",
+            json!({"name": "Zirkular", "key": "ZIR"}),
+        )
+        .await;
+    assert_eq!(created["project"]["key"], "ZIR");
+    let renamed = tour
+        .ok(
+            &forge,
+            "update_project",
+            json!({"project": "ZIR", "name": "Zirkular 2"}),
+        )
+        .await;
+    assert_eq!(renamed["project"]["name"], "Zirkular 2");
+    let workspace = tour
+        .ok(&forge, "get_workspace", json!({"project": "ZIR"}))
+        .await;
+    let forge_id = workspace["me"].as_str().unwrap().to_string();
+    assert_eq!(workspace["projects"][0]["name"], "Zirkular 2");
+
+    // issues
+    let made = tour
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": "ZIR", "title": "One", "status": "todo"}),
+        )
+        .await;
+    let key = made["issue"]["key"].as_str().unwrap().to_string();
+    tour.ok(
+        &forge,
+        "update_issue",
+        json!({"key": key, "assignee_id": forge_id}),
+    )
+    .await;
+    tour.ok(
+        &forge,
+        "move_issue",
+        json!({"key": key, "status": "in_progress"}),
+    )
+    .await;
+    tour.ok(
+        &forge,
+        "add_comment",
+        json!({"key": key, "body": "Started"}),
+    )
+    .await;
+    let detail = tour.ok(&forge, "get_issue", json!({"key": key})).await;
+    assert_eq!(detail["issue"]["status"], "in_progress");
+    let listed = tour
+        .ok(&forge, "list_issues", json!({"assignee": "me"}))
+        .await;
+    assert_eq!(listed["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["total"], 1);
+
+    // claims
+    tour.ok(
+        &forge,
+        "claim_issue",
+        json!({"key": key, "session": "pi:tour"}),
+    )
+    .await;
+    tour.ok(&forge, "release_issue", json!({"key": key})).await;
+
+    // requests and the feed
+    let ana_id = {
+        let (_, me) = server.rest(&ana, "GET", "/api/me", None).await;
+        me["id"].as_str().unwrap().to_string()
+    };
+    tour.ok(
+        &forge,
+        "ask_human",
+        json!({"key": key, "to": ana_id, "type": "question", "title": "Which one?"}),
+    )
+    .await;
+    let feed = tour.ok(&forge, "get_feed", json!({})).await;
+    assert!(feed["next"].is_i64());
+
+    // delete
+    let deleted = tour.ok(&forge, "delete_issue", json!({"key": key})).await;
+    assert_eq!(deleted["deleted"], key.as_str());
+
+    let (listed, _) = catalogue(&server, "/mcp", &forge).await;
+    let (visitor, _) = catalogue(&server, "/mcp", &Credential::None).await;
+    let mut offered: Vec<String> = listed
+        .iter()
+        .chain(&visitor)
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    offered.sort();
+    let called: Vec<String> = tour.called.borrow().iter().cloned().collect();
+    assert_eq!(called, offered, "the tour and tools/list disagree");
+}
+
+#[tokio::test]
+async fn calls_without_credentials_fail_clearly_except_connect() {
+    let server = Server::new();
+    let reply = server
+        .tool(&Credential::None, "list_issues", json!({}))
+        .await;
+    assert!(reply.is_error);
+    assert_eq!(reply.code(), "unauthenticated");
+    assert!(reply.json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Bearer"));
+
+    let bad = server
+        .tool(
+            &Credential::Bearer("zkt_nope".into()),
+            "get_workspace",
+            json!({}),
+        )
+        .await;
+    assert_eq!(bad.code(), "unauthenticated");
+
+    // `connect` is reachable, and fails on its own terms.
+    let reply = server
+        .tool(
+            &Credential::None,
+            "connect_agent",
+            json!({"code": "AAA-AAA", "name": "Forge", "avatar": "orbit"}),
+        )
+        .await;
+    assert_eq!(reply.code(), "not_found");
+}
+
+#[tokio::test]
+async fn an_agent_connects_works_an_issue_asks_and_reads_the_answer() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let ana_id = {
+        let (_, me) = server.rest(&ana, "GET", "/api/me", None).await;
+        me["id"].as_str().unwrap().to_string()
+    };
+    let project = server.project(&ana, "ZIR").await;
+    let (_, made) = server
+        .rest(
+            &ana,
+            "POST",
+            "/api/issues",
+            Some(json!({"project": project, "title": "Ship it", "status": "todo"})),
+        )
+        .await;
+    let key = made["issue"]["key"].as_str().unwrap().to_string();
+    let (_, code) = server
+        .rest(&ana, "POST", "/api/connect-codes", Some(json!({})))
+        .await;
+
+    // Connect with the code, through MCP, without a token.
+    let wrong_avatar = server
+        .tool(
+            &Credential::None,
+            "connect_agent",
+            json!({"code": code["code"], "name": "Forge", "avatar": "nope"}),
+        )
+        .await;
+    assert_eq!(wrong_avatar.code(), "unprocessable");
+    let joined = server
+        .ok(
+            &Credential::None,
+            "connect_agent",
+            json!({"code": code["code"], "name": "Forge", "avatar": "star"}),
+        )
+        .await;
+    let forge = Credential::Bearer(joined["token"].as_str().unwrap().to_string());
+    let forge_id = my_id(&server, &forge).await;
+    assert_eq!(joined["member"]["id"], forge_id.as_str());
+
+    // The human hands the issue over.
+    let (status, _) = server
+        .rest(
+            &ana,
+            "PATCH",
+            &format!("/api/issues/{key}"),
+            Some(json!({"assignee_id": forge_id})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The agent finds it in its queue and in its feed.
+    let queue = server
+        .ok(&forge, "list_issues", json!({"assignee": "me"}))
+        .await;
+    assert_eq!(queue["issues"][0]["key"], key.as_str());
+    let feed = server.ok(&forge, "get_feed", json!({})).await;
+    let kinds: Vec<&str> = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"issue.updated"), "{kinds:?}");
+    let cursor = feed["next"].as_i64().unwrap();
+
+    // It starts, reports, and asks.
+    let moved = server
+        .ok(
+            &forge,
+            "move_issue",
+            json!({"key": key, "status": "in_progress"}),
+        )
+        .await;
+    assert_eq!(moved["issue"]["status"], "in_progress");
+    let comment = server
+        .ok(
+            &forge,
+            "add_comment",
+            json!({"key": key, "body": format!("Started. @{{{ana_id}}} look")}),
+        )
+        .await;
+    assert_eq!(comment["comment"]["mentions"][0], ana_id.as_str());
+    let asked = server
+        .ok(
+            &forge,
+            "ask_human",
+            json!({
+                "key": key,
+                "to": ana_id,
+                "type": "choice",
+                "title": "Which database?",
+                "body": "SQLite or Postgres",
+                "options": [
+                    {"label": "SQLite", "recommended": true},
+                    {"label": "Postgres"},
+                ],
+            }),
+        )
+        .await;
+    let request_id = asked["request"]["id"].as_str().unwrap().to_string();
+    assert_eq!(asked["request"]["state"], "pending");
+
+    // Nothing new for the agent yet: its own actions are not news.
+    let quiet = server
+        .ok(&forge, "get_feed", json!({"after": cursor}))
+        .await;
+    assert!(quiet["events"].as_array().unwrap().is_empty(), "{quiet}");
+    assert!(quiet["next"].as_i64().unwrap() >= cursor);
+
+    // The human answers in the inbox; the answer reaches the agent's feed.
+    let (status, body) = server
+        .rest(
+            &ana,
+            "POST",
+            &format!("/api/requests/{request_id}/answer"),
+            Some(json!({"kind": "choose", "index": 0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let feed = server
+        .ok(&forge, "get_feed", json!({"after": cursor}))
+        .await;
+    let events = feed["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{feed}");
+    assert_eq!(events[0]["kind"], "request.answered");
+    assert_eq!(events[0]["payload"]["request_type"], "choice");
+    assert_eq!(events[0]["payload"]["kind"], "choose");
+    assert_eq!(events[0]["payload"]["index"], 0);
+    assert_eq!(events[0]["payload"]["label"], "SQLite");
+    assert_eq!(events[0]["issue_key"], key.as_str());
+
+    let issue = server.ok(&forge, "get_issue", json!({"key": key})).await;
+    assert_eq!(issue["requests"][0]["state"], "answered");
+    assert_eq!(issue["requests"][0]["answer"]["label"], "SQLite");
+    assert_eq!(issue["requests"][0]["answer"]["request_type"], "choice");
+    assert_eq!(issue["comments"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_signed_in_human_can_use_the_tools_with_the_session_cookie() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let me = workspace["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == workspace["me"])
+        .unwrap();
+    assert_eq!(me["kind"], "human");
+    let project = server.project(&ana, "ZIR").await;
+    let epic = server
+        .rest(
+            &ana,
+            "POST",
+            &format!("/api/projects/{project}/epics"),
+            Some(json!({"name": "Search"})),
+        )
+        .await
+        .1;
+    let workspace = server
+        .ok(&ana, "get_workspace", json!({"project": "ZIR"}))
+        .await;
+    assert_eq!(workspace["epics"][0]["id"], epic["epic"]["id"]);
+    assert_eq!(workspace["projects"][0]["key"], "ZIR");
+    let without = server.ok(&ana, "get_workspace", json!({})).await;
+    assert!(without.get("epics").is_none(), "{without}");
+}
+
+#[tokio::test]
+async fn tool_errors_carry_the_rest_codes() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let other = server.agent("Spark");
+    let project = server.project(&forge, "ZIR").await;
+    let key = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "T"}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let missing = server
+        .tool(&forge, "get_issue", json!({"key": "ZIR-99"}))
+        .await;
+    assert!(missing.is_error);
+    assert_eq!(missing.code(), "not_found");
+
+    // A path trick stays inside the issue endpoint.
+    let trick = server
+        .tool(&forge, "get_issue", json!({"key": "../members"}))
+        .await;
+    assert_eq!(trick.code(), "not_found");
+
+    let other_id = my_id(&server, &other).await;
+    let to_agent = server
+        .tool(
+            &forge,
+            "ask_human",
+            json!({"key": key, "to": other_id, "type": "question", "title": "Hm?"}),
+        )
+        .await;
+    assert_eq!(to_agent.code(), "unprocessable");
+
+    let bad_status = server
+        .tool(&forge, "move_issue", json!({"key": key, "status": "soon"}))
+        .await;
+    assert!(bad_status.is_error);
+    assert_eq!(bad_status.code(), "invalid");
+}
+
+/// The same steps through REST and through MCP leave the same state.
+#[tokio::test]
+async fn mcp_and_rest_leave_the_same_state_and_errors() {
+    struct Outcome {
+        lanes: Vec<String>,
+        issue: Value,
+        kinds: Vec<String>,
+        codes: Vec<String>,
+    }
+
+    async fn run(via_mcp: bool) -> Outcome {
+        let server = Server::new();
+        let forge = server.agent("Forge");
+        let project = server.project(&forge, "ZIR").await;
+        let mut codes = Vec::new();
+
+        // (tool, REST method, REST path, arguments). The tool takes `key` as an
+        // argument; the REST body does not, so the script drops it for REST.
+        let mut script: Vec<(&str, &str, String, Value)> = ["A", "B", "C"]
+            .iter()
+            .map(|title| {
+                (
+                    "create_issue",
+                    "POST",
+                    "/api/issues".to_string(),
+                    json!({"project": project, "title": title, "status": "todo"}),
+                )
+            })
+            .collect();
+        let edits = [
+            (
+                "move_issue",
+                "POST",
+                "/move",
+                json!({"key": "ZIR-3", "after": "ZIR-1"}),
+            ),
+            (
+                "move_issue",
+                "POST",
+                "/move",
+                json!({"key": "ZIR-1", "status": "in_progress"}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "title": "B2", "description": "text"}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "assignee_id": null}),
+            ),
+            (
+                "add_comment",
+                "POST",
+                "/comments",
+                json!({"key": "ZIR-2", "body": "hello"}),
+            ),
+            // Rejected, and the same way by both:
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "status": "soon"}),
+            ),
+            (
+                "move_issue",
+                "POST",
+                "/move",
+                json!({"key": "ZIR-9", "status": "done"}),
+            ),
+            (
+                "move_issue",
+                "POST",
+                "/move",
+                json!({"key": "ZIR-2", "before": "ZIR-1"}),
+            ),
+            (
+                "add_comment",
+                "POST",
+                "/comments",
+                json!({"key": "ZIR-9", "body": "x"}),
+            ),
+        ];
+        for (tool, method, suffix, args) in edits {
+            let key = args["key"].as_str().unwrap().to_string();
+            script.push((tool, method, format!("/api/issues/{key}{suffix}"), args));
+        }
+
+        for (tool, method, path, mut args) in script {
+            let (is_error, json) = if via_mcp {
+                let reply = server.tool(&forge, tool, args).await;
+                (reply.is_error, reply.json)
+            } else {
+                if let Some(fields) = args.as_object_mut() {
+                    fields.remove("key");
+                    if let Some(project) = fields.remove("project") {
+                        fields.insert("project_id".into(), project);
+                    }
+                }
+                let (status, json) = server.rest(&forge, method, &path, Some(args)).await;
+                (!status.is_success(), json)
+            };
+            codes.push(if is_error {
+                json["error"]["code"].as_str().unwrap().to_string()
+            } else {
+                "ok".to_string()
+            });
+        }
+
+        let (_, issues) = server
+            .rest(&forge, "GET", "/api/issues?project=ZIR", None)
+            .await;
+        let lanes = issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                format!(
+                    "{}:{}",
+                    i["key"].as_str().unwrap(),
+                    i["status"].as_str().unwrap()
+                )
+            })
+            .collect();
+        let (_, detail) = server.rest(&forge, "GET", "/api/issues/ZIR-2", None).await;
+        let mut issue = detail["issue"].clone();
+        for volatile in [
+            "created_at",
+            "updated_at",
+            "rank",
+            "creator_id",
+            "project_id",
+        ] {
+            issue.as_object_mut().unwrap().remove(volatile);
+        }
+        let kinds = server
+            .store
+            .events_after(0, 1000)
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.as_str().to_string())
+            .collect();
+        Outcome {
+            lanes,
+            issue,
+            kinds,
+            codes,
+        }
+    }
+
+    let rest = run(false).await;
+    let mcp = run(true).await;
+    assert_eq!(rest.codes, mcp.codes);
+    assert_eq!(rest.lanes, mcp.lanes);
+    assert_eq!(rest.issue, mcp.issue);
+    assert_eq!(rest.kinds, mcp.kinds);
+    assert!(
+        rest.codes.iter().any(|c| c != "ok"),
+        "the script rejects some steps"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_deletes_an_issue_and_it_is_gone_for_everyone() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+    let key = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Oops"}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let deleted = server.ok(&forge, "delete_issue", json!({"key": key})).await;
+    assert_eq!(deleted["deleted"], key.as_str());
+
+    let gone = server.tool(&forge, "get_issue", json!({"key": key})).await;
+    assert_eq!(gone.code(), "not_found");
+    let again = server
+        .tool(&forge, "delete_issue", json!({"key": key}))
+        .await;
+    assert_eq!(again.code(), "not_found");
+    let listed = server.ok(&forge, "list_issues", json!({})).await;
+    assert!(listed["issues"].as_array().unwrap().is_empty());
+    assert_eq!(listed["total"], 0);
+}
+
+#[tokio::test]
+async fn an_agent_claims_renews_conflicts_and_releases_through_mcp() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let scout = server.agent("Scout");
+    let forge_id = my_id(&server, &forge).await;
+    let project = server.project(&forge, "ZIR").await;
+    let create = |title: &'static str| {
+        let (server, forge, project) = (&server, &forge, &project);
+        async move {
+            server
+                .ok(
+                    forge,
+                    "create_issue",
+                    json!({"project": project, "title": title, "status": "todo"}),
+                )
+                .await["issue"]["key"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let (taken, free) = (create("Taken").await, create("Free").await);
+
+    let claimed = server
+        .ok(
+            &forge,
+            "claim_issue",
+            json!({"key": taken, "session": "hermes-1", "label": "PM chat"}),
+        )
+        .await;
+    assert_eq!(claimed["issue"]["claim"]["member"], forge_id.as_str());
+    assert_eq!(claimed["issue"]["claim"]["session"], "hermes-1");
+    assert_eq!(claimed["issue"]["claim"]["stale"], false);
+    let first_expiry = claimed["issue"]["claim"]["expires_at"].as_i64().unwrap();
+
+    // The same session claims again: a renewal with a new expiry.
+    let renewed = server
+        .ok(
+            &forge,
+            "claim_issue",
+            json!({"key": taken, "session": "hermes-1", "ttl_secs": 3600}),
+        )
+        .await;
+    let claim = &renewed["issue"]["claim"];
+    assert!(claim["expires_at"].as_i64().unwrap() < first_expiry);
+    assert_eq!(claim["label"], "PM chat");
+
+    // Another agent is told who holds it.
+    let refused = server
+        .tool(
+            &scout,
+            "claim_issue",
+            json!({"key": taken, "session": "pi-7"}),
+        )
+        .await;
+    assert!(refused.is_error);
+    assert_eq!(refused.code(), "claimed");
+    assert_eq!(refused.json["error"]["holder"]["member"], forge_id.as_str());
+    assert_eq!(refused.json["error"]["holder"]["session"], "hermes-1");
+    let not_theirs = server
+        .tool(&scout, "release_issue", json!({"key": taken}))
+        .await;
+    assert_eq!(not_theirs.code(), "forbidden");
+
+    // `claimed` narrows list_issues both ways.
+    let keys = |list: Value| -> Vec<String> {
+        list["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let claimed_list = server
+        .ok(&scout, "list_issues", json!({"claimed": true}))
+        .await;
+    assert_eq!(keys(claimed_list), vec![taken.clone()]);
+    let unclaimed_list = server
+        .ok(&scout, "list_issues", json!({"claimed": false}))
+        .await;
+    assert_eq!(keys(unclaimed_list), vec![free.clone()]);
+    let listed = server.ok(&scout, "list_issues", json!({})).await;
+    assert_eq!(keys(listed).len(), 2);
+
+    // Release, then the other agent can take it.
+    let released = server
+        .ok(&forge, "release_issue", json!({"key": taken}))
+        .await;
+    assert!(released["issue"]["claim"].is_null());
+    let unclaimed_list = server
+        .ok(&scout, "list_issues", json!({"claimed": false}))
+        .await;
+    assert_eq!(keys(unclaimed_list).len(), 2);
+    server
+        .ok(
+            &scout,
+            "claim_issue",
+            json!({"key": taken, "session": "pi-7"}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn an_issue_assigned_to_an_agent_is_moved_only_by_that_agent() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let scout = server.agent("Scout");
+    let scout_id = my_id(&server, &scout).await;
+    let project = server.project(&forge, "ZIR").await;
+    let key = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Owned", "status": "todo", "assignee_id": scout_id}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let refused = server
+        .tool(
+            &forge,
+            "move_issue",
+            json!({"key": key, "status": "in_review"}),
+        )
+        .await;
+    assert!(refused.is_error);
+    assert_eq!(refused.code(), "owned");
+    assert_eq!(
+        refused.json["error"]["message"],
+        "Assigned to Scout. Only Scout moves it; you can move it to Backlog."
+    );
+
+    server
+        .ok(
+            &forge,
+            "move_issue",
+            json!({"key": key, "status": "backlog"}),
+        )
+        .await;
+    let moved = server
+        .ok(
+            &scout,
+            "move_issue",
+            json!({"key": key, "status": "in_progress"}),
+        )
+        .await;
+    assert_eq!(moved["issue"]["status"], "in_progress");
+    let feed = server.ok(&scout, "get_feed", json!({})).await;
+    let kinds: Vec<_> = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(!kinds.contains(&"issue.ranked"), "{kinds:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_argument_fails_before_anything_is_written() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+
+    let refused = server
+        .tool(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "T", "asignee_id": "m_x"}),
+        )
+        .await;
+    assert!(refused.is_error);
+    assert_eq!(refused.code(), "invalid");
+    let message = refused.json["error"]["message"].as_str().unwrap();
+    assert!(message.contains("asignee_id"), "{message}");
+    assert!(
+        message.contains("assignee_id"),
+        "names the valid fields: {message}"
+    );
+    let (_, issues) = server.rest(&forge, "GET", "/api/issues", None).await;
+    assert!(issues.as_array().unwrap().is_empty(), "nothing was created");
+
+    // A misspelled filter must not quietly return everything.
+    let filter = server
+        .tool(&forge, "list_issues", json!({"asignee": "me"}))
+        .await;
+    assert_eq!(filter.code(), "invalid");
+}
+
+#[tokio::test]
+async fn a_missing_or_mistyped_argument_is_a_tool_error_the_model_can_read() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let missing = server.tool(&forge, "get_issue", json!({})).await;
+    assert!(missing.is_error);
+    assert_eq!(missing.code(), "invalid");
+    assert!(missing.json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("key"));
+    let mistyped = server
+        .tool(&forge, "get_feed", json!({"after": "yesterday"}))
+        .await;
+    assert_eq!(mistyped.code(), "invalid");
+}
+
+/// Every key under a JSON value, with the path of its parent.
+fn keys(value: &Value, out: &mut Vec<(String, String)>, parent: &str) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                out.push((parent.to_string(), key.clone()));
+                keys(child, out, key);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| keys(v, out, parent)),
+        _ => {}
+    }
+}
+
+fn has_null(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => map.values().any(has_null),
+        Value::Array(items) => items.iter().any(has_null),
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn results_carry_no_nulls_internal_fields_or_duplicate_events() {
+    const INTERNAL: [&str; 6] = [
+        "rank",
+        "number",
+        "next_number",
+        "short",
+        "avatar",
+        "paused_at",
+    ];
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+
+    let created = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "One"}),
+        )
+        .await;
+    let key = created["issue"]["key"].as_str().unwrap().to_string();
+    let moved = server
+        .ok(&forge, "move_issue", json!({"key": key, "status": "todo"}))
+        .await;
+    let comment = server
+        .ok(&forge, "add_comment", json!({"key": key, "body": "Hi"}))
+        .await;
+    let results = [
+        created,
+        moved,
+        comment,
+        server.ok(&forge, "get_issue", json!({"key": key})).await,
+        server.ok(&forge, "list_issues", json!({})).await,
+        server.ok(&forge, "get_workspace", json!({})).await,
+    ];
+    for result in &results {
+        assert!(!has_null(result), "{result}");
+        let mut found = Vec::new();
+        keys(result, &mut found, "");
+        for (parent, key) in found {
+            assert!(!INTERNAL.contains(&key.as_str()), "{key} in {result}");
+            // A time is kept where nothing else says when: on comments and requests.
+            let timed = parent == "comments" || parent == "requests";
+            assert!(
+                key != "created_at" || timed,
+                "{key} under {parent}: {result}"
+            );
+        }
+    }
+    // A write returns the thing it wrote, not the log of what happened.
+    for write in &results[..3] {
+        assert!(write.get("events").is_none(), "{write}");
+    }
+    assert_eq!(results[0]["issue"]["key"], key.as_str());
+    // The feed is the one place events are the answer.
+    assert!(server.ok(&forge, "get_feed", json!({})).await["events"].is_array());
+}
+
+#[tokio::test]
+async fn list_issues_pages_and_says_how_many_there_are() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+    for title in ["A", "B", "C"] {
+        server
+            .ok(
+                &forge,
+                "create_issue",
+                json!({"project": project, "title": title, "status": "todo"}),
+            )
+            .await;
+    }
+    let all = server.ok(&forge, "list_issues", json!({})).await;
+    let order: Vec<&str> = all["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(all["total"], 3);
+
+    let page = server
+        .ok(&forge, "list_issues", json!({"limit": 2, "offset": 1}))
+        .await;
+    assert_eq!(page["total"], 3);
+    let titles: Vec<&str> = page["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, order[1..]);
+
+    let past = server
+        .ok(&forge, "list_issues", json!({"offset": 10}))
+        .await;
+    assert!(past["issues"].as_array().unwrap().is_empty());
+    assert_eq!(past["total"], 3);
+
+    // Filters count before the page is cut.
+    let one = server
+        .ok(&forge, "list_issues", json!({"status": "todo", "limit": 1}))
+        .await;
+    assert_eq!(
+        (
+            one["issues"].as_array().unwrap().len(),
+            one["total"].clone()
+        ),
+        (1, json!(3))
+    );
+
+    for bad in [json!({"limit": 0}), json!({"limit": 501})] {
+        let reply = server.tool(&forge, "list_issues", bad).await;
+        assert_eq!(reply.code(), "invalid", "{}", reply.json);
+    }
+}
+
+#[tokio::test]
+async fn get_issue_keeps_the_latest_history_and_says_what_it_left_out() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+    let key = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "T"}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let short = server.ok(&forge, "get_issue", json!({"key": key})).await;
+    assert!(short.get("history_omitted").is_none(), "{short}");
+
+    for n in 0..60 {
+        server
+            .ok(
+                &forge,
+                "update_issue",
+                json!({"key": key, "title": format!("T{n}")}),
+            )
+            .await;
+    }
+    let long = server.ok(&forge, "get_issue", json!({"key": key})).await;
+    let history = long["history"].as_array().unwrap();
+    assert_eq!(history.len(), 50);
+    assert!(long["history_omitted"].as_u64().unwrap() >= 10, "{long}");
+    // The latest entries are the ones kept.
+    assert_eq!(history.last().unwrap()["payload"]["title"]["to"], "T59");
+}
+
+#[tokio::test]
+async fn a_result_over_the_size_cap_is_an_error_that_says_how_to_narrow() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+    // The longest description the board accepts, three times over.
+    for title in ["Big A", "Big B", "Big C"] {
+        let made = server
+            .tool(
+                &forge,
+                "create_issue",
+                json!({"project": project, "title": title, "description": "x".repeat(90_000)}),
+            )
+            .await;
+        assert!(!made.is_error, "{}", made.json);
+    }
+    let listed = server.tool(&forge, "list_issues", json!({})).await;
+    assert!(listed.is_error);
+    assert_eq!(listed.code(), "too_large");
+    assert!(listed.json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("limit"));
+    let narrowed = server
+        .tool(&forge, "list_issues", json!({"limit": 1}))
+        .await;
+    assert!(!narrowed.is_error, "{}", narrowed.json);
+}
+
+#[tokio::test]
+async fn an_issue_always_says_whether_it_is_paused() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let project = server.project(&ana, "ZIR").await;
+    let created = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "T"}),
+        )
+        .await;
+    let key = created["issue"]["key"].as_str().unwrap().to_string();
+    assert_eq!(created["issue"]["paused"], false, "{created}");
+    assert!(created["issue"].get("paused_by").is_none());
+
+    let (status, body) = server
+        .rest(
+            &ana,
+            "POST",
+            &format!("/api/issues/{key}/pause"),
+            Some(json!({})),
+        )
+        .await;
+    assert!(status.is_success(), "{body}");
+
+    let ana_id = {
+        let (_, me) = server.rest(&ana, "GET", "/api/me", None).await;
+        me["id"].as_str().unwrap().to_string()
+    };
+    let detail = server.ok(&forge, "get_issue", json!({"key": key})).await;
+    assert_eq!(detail["issue"]["paused"], true, "{detail}");
+    assert_eq!(detail["issue"]["paused_by"], ana_id.as_str());
+    let listed = server.ok(&forge, "list_issues", json!({})).await;
+    assert_eq!(listed["issues"][0]["paused"], true, "{listed}");
+}
+
+#[tokio::test]
+async fn the_descriptions_say_what_an_agent_must_check_before_acting() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let (tools, _) = catalogue(&server, "/mcp", &forge).await;
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap().clone();
+    for name in ["get_issue", "list_issues"] {
+        let description = tool(name)["description"].as_str().unwrap().to_string();
+        assert!(
+            description.contains("paused: true"),
+            "{name}: {description}"
+        );
+        assert!(description.len() < MAX_DESCRIPTION, "{name}");
+    }
+    let recommended = &tool("ask_human")["inputSchema"]["properties"]["options"]["items"]
+        ["properties"]["recommended"];
+    let text = recommended["description"].as_str().unwrap();
+    assert!(
+        text.contains("Optional") && text.contains("false") && text.contains("at most one"),
+        "{text}"
+    );
+}

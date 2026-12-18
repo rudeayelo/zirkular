@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""Tests for zk-wait against a fake HTTP server (stdlib unittest)."""
+
+import copy
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ZK_WAIT = pathlib.Path(__file__).resolve().with_name("zk-wait")
+
+
+class FakeZirkular:
+    def __init__(self, port=0):
+        self.lock = threading.RLock()
+        self.port = port
+        self.me_id = "m_tenex"
+        self.token = "zkt_test_secret_token"
+        self.members = [
+            {
+                "id": self.me_id,
+                "kind": "agent",
+                "name": "Tenex",
+                "short": "Tenex",
+                "avatar": "orbit",
+                "email": None,
+                "role": None,
+                "created_at": 1,
+                "revoked_at": None,
+            },
+            {
+                "id": "u_unai",
+                "kind": "human",
+                "name": "Unai Esteibar",
+                "short": "Unai",
+                "avatar": "UE",
+                "email": "unai@example.test",
+                "role": "Admin",
+                "created_at": 1,
+                "revoked_at": None,
+            },
+            {
+                "id": "u_ane",
+                "kind": "human",
+                "name": "Ane Goikoetxea",
+                "short": "Ane",
+                "avatar": "AG",
+                "email": "ane@example.test",
+                "role": "Member",
+                "created_at": 1,
+                "revoked_at": None,
+            },
+        ]
+        self.feed = []
+        self.seq = 0
+        self.now = 1_000_000
+        self.forced_error = None
+        self.request_log = []
+        self.httpd = None
+        self.thread = None
+
+    def _add_event(self, actor, kind, issue_key, payload):
+        with self.lock:
+            self.seq += 1
+            self.now += 1000
+            event = {
+                "seq": self.seq,
+                "at": self.now,
+                "actor": actor,
+                "kind": kind,
+                "issue_key": issue_key,
+                "payload": copy.deepcopy(payload),
+            }
+            self.feed.append(event)
+            return copy.deepcopy(event)
+
+    def comment(self, key, actor, body, mentions=None):
+        return self._add_event(
+            actor,
+            "comment.created",
+            key,
+            {"id": "c_%d" % (self.seq + 1), "body": body, "mentions": mentions or []},
+        )
+
+    def pause(self, key, actor="u_unai"):
+        return self._add_event(actor, "issue.paused", key, {})
+
+    def resume(self, key, actor="u_unai"):
+        return self._add_event(actor, "issue.resumed", key, {})
+
+    def set_status(self, key, status, actor="u_unai"):
+        return self._add_event(
+            actor,
+            "issue.updated",
+            key,
+            {"status": {"from": "todo", "to": status}},
+        )
+
+    def assign(self, key, assignee_id, actor="u_unai"):
+        return self._add_event(
+            actor,
+            "issue.updated",
+            key,
+            {"assignee": {"from": None, "to": assignee_id}},
+        )
+
+    def create_issue_assigned(self, key, assignee_id, actor="u_unai"):
+        return self._add_event(
+            actor,
+            "issue.created",
+            key,
+            {"assignee_id": assignee_id, "title": "Issue " + key},
+        )
+
+    def release(self, key, member=None, actor="u_unai"):
+        return self._add_event(
+            actor,
+            "issue.released",
+            key,
+            {"member": member or self.me_id, "reason": "released"},
+        )
+
+    def delete_issue(self, key, actor="u_unai"):
+        return self._add_event(
+            actor,
+            "issue.deleted",
+            key,
+            {"key": key, "title": "Issue " + key, "project_id": "p1"},
+        )
+
+    def answer_request(self, key, actor, request_id, payload):
+        event_payload = {"id": request_id}
+        event_payload.update(payload)
+        return self._add_event(actor, "request.answered", key, event_payload)
+
+    def _feed_page(self, after, limit):
+        with self.lock:
+            events = [e for e in self.feed if e["seq"] > after]
+            page = events[:limit]
+            if page and len(page) >= limit:
+                nxt = page[-1]["seq"]
+            else:
+                nxt = max(after, self.seq)
+            return {"events": copy.deepcopy(page), "next": nxt}
+
+    @property
+    def base_url(self):
+        port = self.httpd.server_address[1] if self.httpd is not None else self.port
+        return "http://127.0.0.1:%d" % port
+
+    def start(self):
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def _send(self, status, payload):
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                query = urllib.parse.parse_qs(parsed.query)
+                with fake.lock:
+                    fake.request_log.append(self.path)
+                    if fake.forced_error is not None:
+                        status, payload = fake.forced_error
+                        self._send(status, payload)
+                        return
+                    auth = self.headers.get("Authorization", "")
+                    if auth != "Bearer " + fake.token:
+                        self._send(
+                            401,
+                            {"error": {"code": "unauthenticated", "message": "not signed in"}},
+                        )
+                        return
+                    if parsed.path == "/api/me":
+                        self._send(200, copy.deepcopy(fake.members[0]))
+                        return
+                    if parsed.path == "/api/members":
+                        self._send(200, copy.deepcopy(fake.members))
+                        return
+                    if parsed.path == "/api/me/events":
+                        after = int((query.get("after") or ["0"])[0])
+                        limit = int((query.get("limit") or ["100"])[0])
+                        self._send(200, fake._feed_page(after, limit))
+                        return
+                    self._send(
+                        404,
+                        {"error": {"code": "not_found", "message": "no such endpoint"}},
+                    )
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        if self.port == 0:
+            self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(
+            target=lambda: self.httpd.serve_forever(poll_interval=0.02), daemon=True
+        )
+        self.thread.start()
+        return self
+
+    def stop(self):
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
+        if self.thread is not None:
+            self.thread.join(timeout=2)
+            self.thread = None
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, exc_type, exc, tb):
+        self.stop()
+
+
+def wait_until(predicate, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+class ZkWaitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def cursor_path(self, name="s1"):
+        return os.path.join(self.tmp.name, "zk-wait", name + ".cursor")
+
+    def spawn(self, server, session="s1", cursor=None, timeout=3.0, interval=0.05,
+              extra_args=None, env_override=None):
+        cursor = cursor or self.cursor_path(session)
+        env = os.environ.copy()
+        env["ZIRKULAR_URL"] = server.base_url
+        env["ZIRKULAR_TOKEN"] = server.token
+        if env_override:
+            env.update(env_override)
+        cmd = [
+            str(ZK_WAIT),
+            "--url",
+            server.base_url,
+            "--session",
+            session,
+            "--interval",
+            str(interval),
+            "--timeout",
+            str(timeout),
+            "--cursor-file",
+            cursor,
+        ]
+        if extra_args:
+            cmd.extend(extra_args)
+        return subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+
+    def finish(self, proc, timeout=5):
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err
+
+    def test_executable(self):
+        self.assertTrue(os.access(ZK_WAIT, os.X_OK))
+
+    def test_first_run_skips_history_then_comment_wakes_and_next_run_waits(self):
+        with FakeZirkular() as server:
+            server.comment("ZIR-1", "u_unai", "old history")
+            cursor = self.cursor_path()
+
+            proc = self.spawn(server, cursor=cursor, timeout=3)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            with open(cursor, "r", encoding="utf-8") as handle:
+                self.assertEqual(int(handle.read()), 1)
+            server.comment("ZIR-1", "u_unai", "looks good, but too long")
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                out.strip().splitlines(),
+                [
+                    'ZIR-1 · Unai commented: "looks good, but too long"',
+                    "next: act, then run zk-wait again",
+                ],
+            )
+            with open(cursor, "r", encoding="utf-8") as handle:
+                self.assertEqual(int(handle.read()), server.seq)
+            self.assertEqual(os.stat(cursor).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(os.path.dirname(cursor)).st_mode & 0o777, 0o700)
+
+            proc2 = self.spawn(server, cursor=cursor, timeout=0.3)
+            code2, out2, err2 = self.finish(proc2)
+            self.assertEqual(code2, 2, err2)
+            self.assertEqual(out2, "")
+
+            proc3 = self.spawn(server, cursor=cursor, timeout=3)
+            server.pause("ZIR-1", "u_unai")
+            code3, out3, err3 = self.finish(proc3)
+            self.assertEqual(code3, 0, err3)
+            self.assertEqual(
+                out3.strip().splitlines(),
+                [
+                    "ZIR-1 · paused by Unai",
+                    "next: act, then run zk-wait again",
+                ],
+            )
+
+    def test_pause_resume_status_release_and_delete_digests(self):
+        scenarios = [
+            ("pause", lambda s: s.pause("ZIR-1", "u_unai"),
+             "ZIR-1 · paused by Unai"),
+            ("resume", lambda s: s.resume("ZIR-1", "u_unai"),
+             "ZIR-1 · resumed by Unai"),
+            ("status", lambda s: s.set_status("ZIR-1", "backlog", "u_unai"),
+             "ZIR-1 · moved to Backlog by Unai"),
+            ("release", lambda s: s.release("ZIR-1", actor="u_unai"),
+             "ZIR-1 · claim released by Unai"),
+            ("delete", lambda s: s.delete_issue("ZIR-1", "u_unai"),
+             "ZIR-1 · deleted by Unai"),
+        ]
+        for name, trigger, expected in scenarios:
+            with self.subTest(name=name):
+                with FakeZirkular() as server:
+                    cursor = self.cursor_path(name)
+                    proc = self.spawn(server, session=name, cursor=cursor, timeout=3)
+                    self.assertTrue(wait_until(lambda p=cursor: os.path.exists(p)))
+                    trigger(server)
+                    code, out, err = self.finish(proc)
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(
+                        out.strip().splitlines(),
+                        [expected, "next: act, then run zk-wait again"],
+                    )
+
+    def test_request_answer_mention_and_assignment_digests(self):
+        with FakeZirkular() as server:
+            cursor = self.cursor_path("req")
+            proc = self.spawn(server, session="req", cursor=cursor, timeout=3)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.answer_request(
+                "ZIR-4", "u_unai", "r_12", {"kind": "choose", "label": "Waiting"}
+            )
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                out.strip().splitlines(),
+                [
+                    'ZIR-4 · request r_12 answered: "Waiting"',
+                    "next: act, then run zk-wait again",
+                ],
+            )
+
+        with FakeZirkular() as server:
+            cursor = self.cursor_path("mention")
+            proc = self.spawn(server, session="mention", cursor=cursor, timeout=3)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.comment(
+                "ZIR-5", "u_ane", "ping @tenex", mentions=[server.me_id]
+            )
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                out.strip().splitlines(),
+                [
+                    'ZIR-5 · Ane commented: "ping @tenex"',
+                    "next: act, then run zk-wait again",
+                ],
+            )
+
+        with FakeZirkular() as server:
+            cursor = self.cursor_path("assign")
+            proc = self.spawn(server, session="assign", cursor=cursor, timeout=3)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.assign("ZIR-2", server.me_id, "u_unai")
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                out.strip().splitlines(),
+                [
+                    "ZIR-2 · assigned to you by Unai",
+                    "next: act, then run zk-wait again",
+                ],
+            )
+
+        with FakeZirkular() as server:
+            cursor = self.cursor_path("created")
+            proc = self.spawn(server, session="created", cursor=cursor, timeout=3)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.create_issue_assigned("ZIR-3", server.me_id, "u_unai")
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                out.strip().splitlines(),
+                [
+                    "ZIR-3 · assigned to you by Unai",
+                    "next: act, then run zk-wait again",
+                ],
+            )
+
+    def test_events_caused_by_member_never_wake(self):
+        with FakeZirkular() as server:
+            cursor = self.cursor_path()
+            proc = self.spawn(server, cursor=cursor, timeout=0.4)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.comment("ZIR-1", server.me_id, "my own note")
+            server.set_status("ZIR-1", "in_progress", server.me_id)
+            server.release("ZIR-1", member=server.me_id, actor=server.me_id)
+            server.create_issue_assigned("ZIR-9", server.me_id, server.me_id)
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 2, err)
+            self.assertEqual(out, "")
+
+    def test_digest_is_capped_at_20_lines_newest_last(self):
+        with FakeZirkular() as server:
+            cursor = self.cursor_path()
+            proc = self.spawn(server, cursor=cursor, timeout=3)
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            for i in range(25):
+                server.comment("ZIR-1", "u_unai", "comment %d" % i)
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 0, err)
+            lines = out.strip().splitlines()
+            self.assertEqual(len(lines), 21)
+            self.assertEqual(lines[-1], "next: act, then run zk-wait again")
+            self.assertIn("comment 5", lines[0])
+            self.assertIn("comment 24", lines[-2])
+            self.assertEqual([line for line in lines if line.startswith("ZIR-1 ·")], lines[:-1])
+
+    def test_timeout_and_default_cursor_location_and_permissions(self):
+        with FakeZirkular() as server:
+            home = os.path.join(self.tmp.name, "home")
+            os.makedirs(home)
+            env = os.environ.copy()
+            env["HOME"] = home
+            env["ZIRKULAR_URL"] = server.base_url
+            env["ZIRKULAR_TOKEN"] = server.token
+            cmd = [
+                str(ZK_WAIT),
+                "--session",
+                "s1",
+                "--interval",
+                "0.05",
+                "--timeout",
+                "0.3",
+            ]
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+            )
+            out, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 2, err)
+            self.assertEqual(out, "")
+            cursor = os.path.join(home, ".cache", "zk-wait", "s1.cursor")
+            self.assertTrue(os.path.exists(cursor))
+            self.assertEqual(os.stat(cursor).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(os.path.dirname(cursor)).st_mode & 0o777, 0o700)
+
+    def test_401_exits_3_and_never_prints_token(self):
+        with FakeZirkular() as server:
+            cursor = self.cursor_path()
+            secret = "zkt_wrong_secret_should_not_appear"
+            proc = self.spawn(
+                server,
+                cursor=cursor,
+                timeout=2,
+                env_override={"ZIRKULAR_TOKEN": secret},
+            )
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 3)
+            self.assertIn("token rejected", err)
+            self.assertNotIn(secret, out + err)
+            self.assertNotIn(server.token, out + err)
+
+    def test_other_4xx_exits_4_with_server_message(self):
+        with FakeZirkular() as server:
+            server.forced_error = (
+                403,
+                {"error": {"code": "forbidden", "message": "nope from server"}},
+            )
+            secret = server.token
+            proc = self.spawn(server, cursor=self.cursor_path(), timeout=2)
+            code, out, err = self.finish(proc)
+            self.assertEqual(code, 4)
+            self.assertIn("nope from server", err)
+            self.assertNotIn(secret, out + err)
+
+    def test_token_env_option_and_env_url(self):
+        with FakeZirkular() as server:
+            cursor = self.cursor_path("envs")
+            env = os.environ.copy()
+            env["ZIRKULAR_URL"] = server.base_url
+            env["ZIRKULAR_TOKEN"] = ""
+            env["MY_AGENT_TOKEN"] = server.token
+            cmd = [
+                str(ZK_WAIT),
+                "--token-env",
+                "MY_AGENT_TOKEN",
+                "--session",
+                "envs",
+                "--interval",
+                "0.05",
+                "--timeout",
+                "3",
+                "--cursor-file",
+                cursor,
+            ]
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+            )
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.pause("ZIR-1", "u_unai")
+            out, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertIn("ZIR-1 · paused by Unai", out)
+
+    def test_network_error_retries_until_server_starts(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        server = FakeZirkular(port=port)
+        cursor = self.cursor_path()
+        env = os.environ.copy()
+        env["ZIRKULAR_URL"] = server.base_url
+        env["ZIRKULAR_TOKEN"] = server.token
+        cmd = [
+            str(ZK_WAIT),
+            "--url",
+            server.base_url,
+            "--session",
+            "s1",
+            "--interval",
+            "0.05",
+            "--timeout",
+            "3",
+            "--cursor-file",
+            cursor,
+        ]
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+        )
+        try:
+            time.sleep(0.15)
+            self.assertIsNone(proc.poll())
+            server.start()
+            self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+            server.pause("ZIR-1", "u_unai")
+            out, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertIn("ZIR-1 · paused by Unai", out)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+            server.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from 'react'
+import { matchPath, useLocation, useNavigate } from 'react-router'
+import { createIssue } from '../replica/actions'
+import { sortedProjects, STATUS_LABEL } from '../replica/select'
+import { useReplica } from '../replica/store'
+import type { Status } from '../replica/types'
+import { Chevron, Icon, StatusIcon } from '../ui/icons'
+import { openMenu, useMenu, type MenuConfig } from '../ui/menu'
+import { Av } from '../ui/people'
+import { useUi } from '../ui/state'
+import { showToast } from '../ui/toast'
+import { epicItems, labelItems, NONE, peopleItems, statusItems } from './issueMenus'
+import { path } from './routes'
+
+/** The dialog offers the open statuses; canceled is for existing issues. */
+const MODAL_STATUS_COUNT = 5
+const DEFAULT_STATUS: Status = 'todo'
+
+type Draft = { project: string; epic: string | null; status: Status; assignee: string | null; labels: string[] }
+
+type ModalMenu = 'status' | 'assignee' | 'project' | 'epic' | 'labels'
+
+/** The page the dialog opens from decides the project and the epic. */
+function useOrigin() {
+  const { pathname } = useLocation()
+  const view = useReplica((s) => s.view)
+  const first = sortedProjects(view)[0]?.id ?? ''
+  const proj = matchPath('/project/:id/*', pathname)
+  const epic = matchPath('/project/:id/epic/:epicId', pathname)
+  const issue = matchPath('/issue/:key', pathname)
+  const project = proj?.params.id ?? (issue ? view.issues[issue.params.key!]?.project_id : undefined) ?? first
+  return { project: view.projects[project] ? project : first, epic: epic?.params.epicId ?? null }
+}
+
+export function NewIssue() {
+  const opener = useUi((s) => s.newIssue)
+  return opener ? <Dialog status={opener.status ?? DEFAULT_STATUS} /> : null
+}
+
+function Dialog({ status }: { status: Status }) {
+  const origin = useOrigin()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const view = useReplica((s) => s.view)
+  const [draft, setDraft] = useState<Draft>({ ...origin, status, assignee: null, labels: [] })
+  const [busy, setBusy] = useState(false)
+  const [text, setText] = useState('')
+  const title = useRef<HTMLInputElement>(null)
+  const desc = useRef<HTMLTextAreaElement>(null)
+  // Labels made in the dialog exist on the server only once the issue is created.
+  const extraLabels = useRef<string[]>([])
+  const now = useRef(draft)
+  now.current = draft
+
+  useEffect(() => title.current?.focus(), [])
+
+  const close = () => useUi.getState().closeNewIssue()
+  const create = async () => {
+    const typed = text.trim()
+    if (!typed || busy) return
+    setBusy(true)
+    const d = now.current
+    const key = await createIssue({
+      project_id: d.project,
+      title: typed,
+      description: desc.current?.value.trim() ?? '',
+      status: d.status,
+      assignee_id: d.assignee,
+      epic_id: d.epic,
+      labels: d.labels,
+    })
+    if (!key) return setBusy(false)
+    close()
+    useUi.getState().setFlash(key)
+    if (!matchPath(`/project/${d.project}/*`, pathname)) void navigate(path.project(d.project))
+    showToast(`${key} created`)
+  }
+  const createRef = useRef(create)
+  createRef.current = create
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !useMenu.getState().menu) {
+        e.preventDefault()
+        close()
+      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault()
+        void createRef.current()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
+
+  const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }))
+  const live = () => useReplica.getState().view
+  const open = (kind: ModalMenu, anchor: Element) => {
+    const base = { sig: 'ni-' + kind, kind: 'pick' as const, onClose: () => title.current?.focus() }
+    const cfg: Record<ModalMenu, MenuConfig> = {
+      status: {
+        ...base,
+        title: 'Status',
+        items: statusItems().slice(0, MODAL_STATUS_COUNT),
+        selected: () => [now.current.status],
+        placeholder: 'Status…',
+        onPick: (v) => set({ status: v as Status }),
+      },
+      assignee: {
+        ...base,
+        title: 'Assignee',
+        items: peopleItems(live()),
+        selected: () => [now.current.assignee ?? NONE],
+        placeholder: 'Assign to…',
+        onPick: (v) => set({ assignee: v || null }),
+      },
+      project: {
+        ...base,
+        title: 'Project',
+        items: sortedProjects(live()).map((p) => ({ id: p.id, label: p.name, lead: <Icon name="box" size="sm" /> })),
+        selected: () => [now.current.project],
+        placeholder: 'Project…',
+        // An epic belongs to one project, so a new project clears it.
+        onPick: (v) => set(v === now.current.project ? {} : { project: v, epic: null }),
+      },
+      epic: {
+        ...base,
+        title: 'Epic',
+        items: epicItems(live(), now.current.project),
+        selected: () => [now.current.epic ?? NONE],
+        placeholder: 'Epic…',
+        onPick: (v) => set({ epic: v || null }),
+      },
+      labels: {
+        ...base,
+        title: 'Labels',
+        multi: true,
+        items: labelItems(live()),
+        itemsNow: () => [...labelItems(live()), ...labelItems({ ...live(), labels: extraLabels.current })],
+        selected: () => now.current.labels,
+        placeholder: 'Add labels…',
+        onPick: (v) => {
+          const d = now.current
+          set({ labels: d.labels.includes(v) ? d.labels.filter((l) => l !== v) : [...d.labels, v] })
+        },
+        onCreate: (name) => {
+          extraLabels.current.push(name)
+          set({ labels: [...now.current.labels, name] })
+        },
+      },
+    }
+    openMenu(anchor, cfg[kind])
+  }
+
+  const project = view.projects[draft.project]
+  const epic = draft.epic ? view.epics[draft.epic] : undefined
+  const assignee = draft.assignee ? view.members[draft.assignee] : undefined
+  const chip = (kind: ModalMenu, className = '') => ({
+    className: 'chip' + className,
+    'data-menu': 'ni-' + kind,
+    onClick: (e: { currentTarget: Element }) => open(kind, e.currentTarget),
+  })
+  return (
+    <>
+      <div className="scrim" onClick={close} />
+      <div className="modal" role="dialog" aria-modal="true" aria-label="New issue">
+        <div className="modal-h">
+          <button {...chip('project')} title="Project">
+            <Icon name="box" />
+            {project?.name}
+            <Icon name="chevron-down" size="sm" />
+          </button>
+          <Chevron open={false} small />
+          <span>New issue</span>
+        </div>
+        <input
+          className="title-in"
+          id="ni-title"
+          ref={title}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Issue title"
+          autoComplete="off"
+        />
+        <textarea id="ni-desc" ref={desc} placeholder="Add a description" rows={3} />
+        <div className="modal-chips">
+          <button {...chip('status')}>
+            <StatusIcon status={draft.status} />
+            {STATUS_LABEL[draft.status]}
+          </button>
+          <button {...chip('assignee')}>
+            <Av member={assignee} size="s16" />
+            {assignee ? assignee.short : 'Assignee'}
+          </button>
+          <button {...chip('epic', epic ? '' : ' muted')}>
+            <Icon name="layers" />
+            {epic ? epic.name : 'Epic'}
+          </button>
+          {draft.labels.map((l) => (
+            <button key={l} {...chip('labels')}>
+              <span className="dot" />
+              {l}
+            </button>
+          ))}
+          <button {...chip('labels', draft.labels.length ? '' : ' muted')}>
+            <Icon name="plus" />
+            {draft.labels.length ? '' : 'Label'}
+          </button>
+        </div>
+        <div className="modal-f">
+          <span className="hint" id="ni-hint">
+            {assignee?.kind === 'agent' ? `${assignee.short} sees it in its next feed read.` : ''}
+          </span>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={() => void create()} disabled={busy || !text.trim()}>
+            Create issue <kbd className="key-hint">⌘↵</kbd>
+          </button>
+        </div>
+      </div>
+    </>
+  )
+}
+

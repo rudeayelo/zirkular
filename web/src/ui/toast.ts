@@ -1,0 +1,31 @@
+import { create } from 'zustand'
+
+export type Toast = { id: number; message: string; icon: string; undo?: () => void; leaving: boolean }
+
+const SHORT_MS = 2600
+const UNDO_MS = 5000
+const LEAVE_MS = 220
+
+let nextId = 1
+let timer: ReturnType<typeof setTimeout> | undefined
+
+type ToastStore = { toast: Toast | null }
+
+export const useToast = create<ToastStore>(() => ({ toast: null }))
+
+/** One toast at a time, like the prototype: a new one replaces the old. */
+export function showToast(message: string, icon = 'check', undo?: () => void) {
+  clearTimeout(timer)
+  const id = nextId++
+  useToast.setState({ toast: { id, message, icon, undo, leaving: false } })
+  timer = setTimeout(() => dismissToast(id), undo ? UNDO_MS : SHORT_MS)
+}
+
+export function dismissToast(id?: number) {
+  const t = useToast.getState().toast
+  if (!t || (id !== undefined && t.id !== id)) return
+  useToast.setState({ toast: { ...t, leaving: true } })
+  setTimeout(() => {
+    if (useToast.getState().toast?.id === t.id) useToast.setState({ toast: null })
+  }, LEAVE_MS)
+}

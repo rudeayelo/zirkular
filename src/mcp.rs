@@ -1,0 +1,915 @@
+//! MCP over streamable HTTP, at `/mcp`.
+//!
+//! This layer holds no rules of its own. Each tool turns its arguments into the
+//! REST request that does the same thing and sends it through the REST router
+//! in-process, with the caller's `Authorization` and `Cookie` headers. So a tool
+//! gets the same permissions, the same `apply` command, the same result and the
+//! same error codes as the endpoint it stands for.
+
+use axum::body::Body;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE};
+use axum::http::{request::Parts, HeaderMap, Method, Request, StatusCode};
+use axum::response::IntoResponse;
+use axum::Router;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use rmcp::handler::server::tool::ToolCallContext;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation,
+    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+mod catalog;
+mod instructions;
+mod shape;
+
+use catalog::{Caller, Filter};
+
+pub const MCP_PATH: &str = "/mcp";
+const UNAUTHENTICATED: &str = "unauthenticated";
+const SIGN_IN_HINT: &str = "Send `Authorization: Bearer <token>` with every MCP request. \
+You get a token by calling the `connect_agent` tool with a one-time code from a human.";
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The MCP endpoint. A query string that asks for an unknown toolset is refused
+/// with `400` before MCP sees it.
+pub fn service(api: Router) -> Router {
+    let mcp = streamable_service(api);
+    Router::new()
+        .fallback_service(mcp)
+        .layer(axum::middleware::from_fn(refuse_bad_filters))
+}
+
+async fn refuse_bad_filters(
+    req: Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    match Filter::from_query(req.uri().query()) {
+        Ok(_) => next.run(req).await,
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"code": "invalid", "message": message}})),
+        )
+            .into_response(),
+    }
+}
+
+fn streamable_service(api: Router) -> StreamableHttpService<Zirkular, NeverSessionManager> {
+    let config = StreamableHttpServerConfig::default()
+        // Every request carries its own credentials, so no session is kept.
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        // The server sits behind a proxy under its own host name.
+        .disable_allowed_hosts();
+    StreamableHttpService::new(
+        move || Ok(Zirkular { api: api.clone() }),
+        std::sync::Arc::new(NeverSessionManager::default()),
+        config,
+    )
+}
+
+#[derive(Clone)]
+pub struct Zirkular {
+    api: Router,
+}
+
+// ---- arguments ----
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceArgs {
+    /// Project id or key: also return its epics.
+    project: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedArgs {
+    /// The `next` of your previous call. Leave out the first time.
+    after: Option<i64>,
+    /// Most events to return, 1 to 500 (default 100).
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListIssuesArgs {
+    /// Project id or key (`ZIR`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    /// Epic id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epic: Option<String>,
+    /// backlog, todo, in_progress, in_review, done or canceled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    /// `me`, `none` (unassigned) or a member id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignee: Option<String>,
+    /// A label name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// `true`: someone handles it now. `false`: free (no claim, or a stale one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claimed: Option<bool>,
+    /// Most issues to return, 1 to 500 (default 100). `total` says how many match.
+    #[serde(skip_serializing)]
+    limit: Option<usize>,
+    /// Issues to skip, for the next page.
+    #[serde(skip_serializing)]
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateProjectArgs {
+    /// Name of the project.
+    name: String,
+    /// 2 to 8 letters or digits, starting with a letter (`ZIR`). Fixed and never reused.
+    key: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateProjectArgs {
+    /// Project id or key.
+    project: String,
+    /// The new name.
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct KeyArgs {
+    /// The issue key, for example `ZIR-12`.
+    key: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClaimArgs {
+    /// The issue key, for example `ZIR-12`.
+    key: String,
+    /// Your session id, `<harness>:<id>` (1 to 200 characters), the same every time.
+    session: String,
+    /// What a human reads, at most 80 characters, for example `PM chat`.
+    label: Option<String>,
+    /// Seconds the claim lasts without renewing: 60 to 604800 (default 86400).
+    ttl_secs: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateIssueArgs {
+    /// Project id or key (`ZIR`).
+    project: String,
+    /// Short title.
+    title: String,
+    /// Markdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    /// Default backlog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    /// Member id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignee_id: Option<String>,
+    /// Epic id, from the same project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    epic_id: Option<String>,
+    /// Names of labels that exist already.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateIssueArgs {
+    /// The issue key, for example `ZIR-12`.
+    key: String,
+    /// New title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    /// New markdown description; replaces the old one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    /// backlog, todo, in_progress, in_review, done or canceled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    /// Member id; null unassigns.
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    assignee_id: Option<Option<String>>,
+    /// Epic id; null takes the issue out of its epic.
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    epic_id: Option<Option<String>>,
+    /// The complete new set of label names; replaces the old set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<Vec<String>>,
+}
+
+/// Absent stays `None`; a present `null` becomes `Some(None)`.
+fn nullable<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MoveIssueArgs {
+    /// The issue key, for example `ZIR-12`.
+    key: String,
+    /// The status to move to. Leave out to only reorder inside the current one.
+    status: Option<String>,
+    /// Put the issue right above this issue (key), which must be in the target status.
+    before: Option<String>,
+    /// Put the issue right below this issue (key), which must be in the target status.
+    after: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CommentArgs {
+    /// The issue key, for example `ZIR-12`.
+    key: String,
+    /// Markdown. Mention a member with `@{member_id}`; the braces are part of it.
+    body: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OptionArg {
+    /// The option's text; returned as `label` in the answer.
+    label: String,
+    /// Optional, default false: at most one option should be recommended.
+    #[serde(default)]
+    recommended: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskArgs {
+    /// The issue key the request is about, for example `ZIR-12`.
+    key: String,
+    /// Member id of the human to ask. Agents cannot be asked.
+    to: String,
+    /// `question`, `choice` or `approval`.
+    #[serde(rename = "type")]
+    kind: String,
+    /// One line that says what you need.
+    title: String,
+    /// Markdown context, so the human can decide without opening anything else.
+    #[serde(default)]
+    body: String,
+    /// For `choice` only: 2 to 9 options.
+    options: Option<Vec<OptionArg>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ConnectArgs {
+    /// The one-time code a human made for you, like `K7M-4QX`. Works once, for 10 minutes.
+    code: String,
+    /// Your display name.
+    name: String,
+    /// One of: orbit, stack, grid, star.
+    avatar: String,
+}
+
+// ---- tools ----
+
+#[tool_router]
+impl Zirkular {
+    #[tool(
+        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Use it to find ids for `assignee_id`, `ask_human.to` and `@{id}` mentions.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_workspace(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<WorkspaceArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let headers = caller_headers(&ctx);
+        let mut parts = vec![
+            ("me", "/api/me".to_string()),
+            ("projects", "/api/projects".to_string()),
+            ("members", "/api/members".to_string()),
+            ("labels", "/api/labels".to_string()),
+        ];
+        if let Some(project) = &args.project {
+            parts.push(("epics", format!("/api/projects/{}/epics", segment(project))));
+        }
+        let mut workspace = serde_json::Map::new();
+        for (name, path) in parts {
+            let (status, value) = self.send(&headers, Method::GET, &path, None).await?;
+            if !status.is_success() {
+                return Ok(into_result(status, value));
+            }
+            let value = if name == "me" {
+                value["id"].clone()
+            } else {
+                value
+            };
+            workspace.insert(name.to_string(), value);
+        }
+        Ok(into_result(StatusCode::OK, Value::Object(workspace)))
+    }
+
+    #[tool(
+        description = "Create a project. Its `key` (like `ZIR`) prefixes its issue keys; it cannot change and is never reused.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn create_project(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<CreateProjectArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let body = serde_json::to_value(&args).unwrap_or(Value::Null);
+        self.rest(&ctx, Method::POST, "/api/projects".into(), Some(body))
+            .await
+    }
+
+    #[tool(
+        description = "Rename a project (id or key). Its key stays the same.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_project(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<UpdateProjectArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/projects/{}", segment(&args.project));
+        let body = json!({"name": args.name});
+        self.rest(&ctx, Method::PATCH, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "Pull what happened on your issues since your last call: changes, comments, mentions, answers to your requests. Returns `{events, next}`; keep `next` even when `events` is empty.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_feed(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<FeedArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut q = Vec::new();
+        if let Some(after) = args.after {
+            q.push(("after", after.to_string()));
+        }
+        if let Some(limit) = args.limit {
+            q.push(("limit", limit.to_string()));
+        }
+        let path = with_query("/api/me/events", &q);
+        // The one answer that is a list of events.
+        let (status, value) = self
+            .send(&caller_headers(&ctx), Method::GET, &path, None)
+            .await?;
+        Ok(into_result(status, value))
+    }
+
+    #[tool(
+        description = "List issues in board order, with `total`. Filters combine: `{assignee: \"me\", status: \"todo\"}` is your queue. Pages by `limit`, `offset`. `paused: true` means stop.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_issues(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ListIssuesArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let limit = args.limit.unwrap_or(shape::DEFAULT_LIMIT);
+        if !(1..=shape::MAX_LIMIT).contains(&limit) {
+            return Ok(into_result(
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"code": "invalid", "message": format!("`limit` is 1 to {}", shape::MAX_LIMIT)}}),
+            ));
+        }
+        let offset = args.offset.unwrap_or(0);
+        let q = serde_urlencoded::to_string(&args).unwrap_or_default();
+        let path = if q.is_empty() {
+            "/api/issues".to_string()
+        } else {
+            format!("/api/issues?{q}")
+        };
+        let (status, value) = self
+            .send(&caller_headers(&ctx), Method::GET, &path, None)
+            .await?;
+        let value = if status.is_success() {
+            shape::page(value, limit, offset)
+        } else {
+            value
+        };
+        Ok(into_result(status, value))
+    }
+
+    #[tool(
+        description = "One issue with its `comments`, its `requests` (with their answers) and its `history`. `paused: true` means stop. Read it before you work.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<KeyArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}", segment(&args.key));
+        let (status, mut value) = self
+            .send(&caller_headers(&ctx), Method::GET, &path, None)
+            .await?;
+        shape::trim_history(&mut value);
+        Ok(into_result(status, value))
+    }
+
+    #[tool(
+        description = "Create an issue. It starts in `backlog`, first in its column, unless you set `status`. Labels must exist already. Returns the issue with its new key.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn create_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<CreateIssueArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut body = serde_json::to_value(&args).unwrap_or(Value::Null);
+        if let Some(fields) = body.as_object_mut() {
+            if let Some(project) = fields.remove("project") {
+                fields.insert("project_id".into(), project);
+            }
+        }
+        self.rest(&ctx, Method::POST, "/api/issues".into(), Some(body))
+            .await
+    }
+
+    #[tool(
+        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. To change status and position together use `move_issue`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<UpdateIssueArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}", segment(&args.key));
+        let mut body = serde_json::to_value(&args).unwrap_or(Value::Null);
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("key");
+        }
+        self.rest(&ctx, Method::PATCH, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "Move an issue to another status and/or place it right above `before` or right below `after` (issue keys). A status change alone puts it first in the new status.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn move_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<MoveIssueArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}/move", segment(&args.key));
+        let body = json!({"status": args.status, "before": args.before, "after": args.after});
+        self.rest(&ctx, Method::POST, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "Delete an issue for good, with its comments and requests. Its key is never reused. To set work aside use `update_issue` with `status: \"canceled\"` instead.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn delete_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<KeyArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}", segment(&args.key));
+        let headers = caller_headers(&ctx);
+        let (status, value) = self.send(&headers, Method::DELETE, &path, None).await?;
+        if status == StatusCode::NO_CONTENT {
+            return Ok(into_result(
+                StatusCode::OK,
+                json!({"deleted": args.key.trim()}),
+            ));
+        }
+        Ok(into_result(status, value))
+    }
+
+    #[tool(
+        description = "Comment on an issue (markdown). Write `@{member_id}` to mention a member; they see it in their feed.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn add_comment(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<CommentArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}/comments", segment(&args.key));
+        let body = json!({"body": args.body});
+        self.rest(&ctx, Method::POST, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "Claim an issue when you start on it, with your session id. Claim again with the same session to renew. If someone else holds it you get `claimed` and the holder. A claim lapses after `ttl_secs`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn claim_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ClaimArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}/claim", segment(&args.key));
+        let body = json!({
+            "session": args.session,
+            "label": args.label,
+            "ttl_secs": args.ttl_secs,
+        });
+        self.rest(&ctx, Method::POST, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "Release your claim when you hand the issue back. Only the holder or a human can release it.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn release_issue(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<KeyArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}/claim", segment(&args.key));
+        self.rest(&ctx, Method::DELETE, path, None).await
+    }
+
+    #[tool(
+        description = "Ask a human for input instead of guessing: a `question`, a `choice` (with `options`) or an `approval`. The answer arrives in your feed; carry on with other work meanwhile.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn ask_human(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<AskArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = format!("/api/issues/{}/requests", segment(&args.key));
+        let mut body = json!({
+            "to": args.to,
+            "type": args.kind,
+            "title": args.title,
+            "body": args.body,
+        });
+        if let Some(options) = args.options {
+            body["options"] = json!(options
+                .iter()
+                .map(|o| json!({"label": o.label, "recommended": o.recommended}))
+                .collect::<Vec<_>>());
+        }
+        self.rest(&ctx, Method::POST, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "One-time setup for a caller with no token: redeem the connect code a human gave you. Returns `{token, member}`. The token is shown once; send it as `Authorization: Bearer <token>`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn connect_agent(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<ConnectArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let body = json!({"code": args.code, "name": args.name, "avatar": args.avatar});
+        self.rest(&ctx, Method::POST, "/api/connect".into(), Some(body))
+            .await
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Zirkular {
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let name = request.name.to_string();
+        if Self::tool_router().has_route(&name) {
+            let (caller, filter) = self.scope(&context).await?;
+            let visible = Self::visible_tools(caller, &filter);
+            if !visible.iter().any(|t| t.name == name) {
+                return Ok(not_available(&name, caller, &filter).into());
+            }
+        }
+        let call = ToolCallContext::new(self, request, context);
+        match Self::tool_router().call(call).await? {
+            CallToolResponse::Complete(result) => Ok(invalid_arguments(result).into()),
+            other => Ok(other),
+        }
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let (caller, filter) = self.scope(&context).await?;
+        Ok(ListToolsResult::with_all_items(Self::visible_tools(
+            caller, &filter,
+        )))
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        let (caller, filter) = self.scope(&context).await?;
+        let visible = Self::visible_tools(caller, &filter);
+        info.instructions = Some(instructions::for_tools(
+            visible.iter().map(|t| t.name.as_ref()),
+        ));
+        Ok(info)
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("zirkular", env!("CARGO_PKG_VERSION")))
+    }
+}
+
+impl Zirkular {
+    /// Who is calling, and how this connection is narrowed.
+    async fn scope(&self, ctx: &RequestContext<RoleServer>) -> Result<(Caller, Filter), ErrorData> {
+        let filter = ctx
+            .extensions
+            .get::<Parts>()
+            .and_then(|p| Filter::from_query(p.uri.query()).ok())
+            .unwrap_or_default();
+        let headers = caller_headers(ctx);
+        let (status, _) = self.send(&headers, Method::GET, "/api/me", None).await?;
+        let caller = if status.is_success() {
+            Caller::Member
+        } else {
+            Caller::Visitor
+        };
+        Ok((caller, filter))
+    }
+
+    fn visible_tools(caller: Caller, filter: &Filter) -> Vec<Tool> {
+        catalog::tools(Self::tool_router().list_all())
+            .iter()
+            .filter(|tool| filter.shows(caller, tool))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The error for a tool this caller cannot use on this connection.
+fn not_available(name: &str, caller: Caller, filter: &Filter) -> CallToolResult {
+    let known = catalog::spec(name);
+    let visitor_only = known.is_some_and(|s| s.audience == catalog::Audience::Visitor);
+    match (caller, visitor_only) {
+        (Caller::Visitor, false) => into_result(
+            StatusCode::UNAUTHORIZED,
+            json!({"error": {"code": UNAUTHENTICATED, "message": "not signed in"}}),
+        ),
+        (Caller::Member, true) => into_result(
+            StatusCode::FORBIDDEN,
+            json!({"error": {"code": "forbidden", "message": format!("`{name}` is for callers without credentials; you are signed in")}}),
+        ),
+        _ => {
+            let _ = filter;
+            into_result(
+                StatusCode::FORBIDDEN,
+                json!({"error": {"code": "forbidden", "message": format!("`{name}` is not enabled on this connection (see its `read_only` and `toolsets` settings)")}}),
+            )
+        }
+    }
+}
+
+// ---- the bridge to REST ----
+
+/// The caller's HTTP headers, which carry its credentials.
+fn caller_headers(ctx: &RequestContext<RoleServer>) -> HeaderMap {
+    ctx.extensions
+        .get::<Parts>()
+        .map(|p| p.headers.clone())
+        .unwrap_or_default()
+}
+
+impl Zirkular {
+    /// Run the REST request as the caller and turn the answer into a tool result.
+    async fn rest(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let headers = caller_headers(ctx);
+        let (status, mut value) = self.send(&headers, method, &path, body).await?;
+        shape::drop_events(&mut value);
+        Ok(into_result(status, value))
+    }
+
+    async fn send(
+        &self,
+        caller: &HeaderMap,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, Value), ErrorData> {
+        let mut req = Request::builder().method(method).uri(path);
+        for name in [AUTHORIZATION, COOKIE] {
+            for value in caller.get_all(&name) {
+                req = req.header(&name, value);
+            }
+        }
+        let body = match body {
+            Some(b) => {
+                req = req.header(CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let req = req
+            .body(body)
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let res = self
+            .api
+            .clone()
+            .oneshot(req)
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok((status, value))
+    }
+}
+
+/// 2xx: the REST body as text. Anything else: a tool error holding the REST
+/// `{error: {code, message}}`.
+fn into_result(status: StatusCode, mut value: Value) -> CallToolResult {
+    if status.is_success() {
+        shape::clean(&mut value);
+        if let Some(error) = shape::too_large(&value) {
+            return CallToolResult::structured_error(error);
+        }
+        return CallToolResult::success(vec![rmcp::model::ContentBlock::text(value.to_string())]);
+    }
+    if value.get("error").is_none() {
+        value = json!({"error": {"code": "internal", "message": format!("unexpected status {status}")}});
+    }
+    if value["error"]["code"] == UNAUTHENTICATED {
+        let message = value["error"]["message"]
+            .as_str()
+            .unwrap_or("not signed in");
+        value["error"]["message"] = json!(format!("{message}. {SIGN_IN_HINT}"));
+    }
+    CallToolResult::structured_error(value)
+}
+
+/// Arguments that do not fit the tool's schema (an unknown key, a missing field, a
+/// wrong type) come out of `rmcp` as a tool error with plain text. Give them the
+/// same `{error: {code, message}}` shape as every other failure, so a model reads
+/// them the same way and can correct the call.
+fn invalid_arguments(result: CallToolResult) -> CallToolResult {
+    if result.is_error != Some(true) || result.structured_content.is_some() {
+        return result;
+    }
+    let message = result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|t| t.text.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let message = message
+        .strip_prefix("failed to deserialize parameters:")
+        .unwrap_or(&message)
+        .trim();
+    CallToolResult::structured_error(json!({"error": {"code": "invalid", "message": message}}))
+}
+
+fn with_query(path: &str, query: &[(&str, String)]) -> String {
+    if query.is_empty() {
+        return path.to_string();
+    }
+    let q = serde_urlencoded::to_string(query).unwrap_or_default();
+    format!("{path}?{q}")
+}
+
+/// One path segment, so a value from a tool call cannot reach another endpoint.
+fn segment(value: &str) -> String {
+    utf8_percent_encode(value.trim(), NON_ALPHANUMERIC).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_registered_tool_has_a_catalogue_row_and_the_other_way_round() {
+        let mut registered: Vec<String> = Zirkular::tool_router()
+            .list_all()
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let mut rows: Vec<String> = catalog::SPECS.iter().map(|s| s.name.to_string()).collect();
+        registered.sort();
+        rows.sort();
+        assert_eq!(registered, rows);
+    }
+
+    use super::*;
+
+    #[test]
+    fn nulls_and_internal_fields_never_reach_an_agent() {
+        let mut value = json!({
+            "issue": {"key": "ZIR-1", "rank": "a0", "number": 1, "claim": null, "created_at": 5},
+            "issues": [{"rank": "b"}],
+            "comments": [{"id": "c", "created_at": 7}],
+        });
+        shape::clean(&mut value);
+        assert_eq!(
+            value,
+            json!({
+                "issue": {"key": "ZIR-1"},
+                "issues": [{}],
+                "comments": [{"id": "c", "created_at": 7}],
+            })
+        );
+    }
+
+    #[test]
+    fn a_value_stays_inside_its_path_segment() {
+        assert_eq!(segment("ZIR-12"), "ZIR%2D12");
+        assert_eq!(segment("../members"), "%2E%2E%2Fmembers");
+    }
+}

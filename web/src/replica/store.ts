@@ -1,0 +1,195 @@
+import { create } from 'zustand'
+import { api, ApiError, type Written } from '../api'
+import { showToast } from '../ui/toast'
+import { clearCache, loadCache, saveCache } from './idb'
+import { applyEvent, applyEvents, fromSnapshot, LOCAL_SEQ, mergeHistory } from './reducer'
+import { followLog } from './sync'
+import { EMPTY_REPLICA, type LogEvent, type Replica } from './types'
+
+const SAVE_DEBOUNCE_MS = 400
+/** A confirmed write waits for the log to reach it; past this the local copy is dropped anyway. */
+const CONFIRM_TIMEOUT_MS = 8_000
+
+type Overlay = {
+  id: number
+  events: LogEvent[]
+  /** Set once the server accepted the write: the highest seq it appended. */
+  confirmedSeq: number | null
+}
+
+type ReplicaStore = {
+  phase: 'cold' | 'loading' | 'ready' | 'failed'
+  /** What the server has told us, in log order. */
+  base: Replica
+  /** `base` with the writes still in flight on top: what the screen shows. */
+  view: Replica
+  overlays: Overlay[]
+  /** Whether the sync stream is connected. */
+  live: boolean
+  error: string | null
+}
+
+export const useReplica = create<ReplicaStore>(() => ({
+  phase: 'cold',
+  base: EMPTY_REPLICA,
+  view: EMPTY_REPLICA,
+  overlays: [],
+  live: false,
+  error: null,
+}))
+
+const get = useReplica.getState
+const set = useReplica.setState
+
+const project = (base: Replica, overlays: Overlay[]) => overlays.reduce((r, o) => o.events.reduce(applyEvent, r), base)
+
+function setBase(base: Replica) {
+  const overlays = settle(base, get().overlays)
+  set({ base, overlays, view: project(base, overlays) })
+  scheduleSave()
+}
+
+/** Drop writes the log has caught up with. */
+function settle(base: Replica, overlays: Overlay[]) {
+  return overlays.filter((o) => o.confirmedSeq === null || o.confirmedSeq > base.seq)
+}
+
+/** Events from the log: they move the confirmed state and settle the writes they cover. */
+export function receiveEvents(events: LogEvent[]) {
+  setBase(applyEvents(get().base, events))
+}
+
+let owner = ''
+let stopSync: (() => void) | null = null
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+
+function scheduleSave() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => void saveCache({ owner, replica: get().base }), SAVE_DEBOUNCE_MS)
+}
+
+/** Render the cached replica at once, then catch up from its seq. Without a cache, load the snapshot first. */
+export async function startReplica(memberId: string, onSessionLost: () => void) {
+  stopReplica()
+  owner = memberId
+  set({ phase: 'loading', error: null })
+  const cached = await loadCache(owner)
+  if (cached) {
+    set({ base: cached, view: cached, overlays: [], phase: 'ready' })
+  } else {
+    try {
+      const base = fromSnapshot(await api.snapshot())
+      set({ base, view: base, overlays: [], phase: 'ready' })
+      scheduleSave()
+    } catch (e) {
+      set({ phase: 'failed', error: e instanceof Error ? e.message : 'Could not load' })
+      return
+    }
+  }
+  stopSync = followLog({
+    seq: () => get().base.seq,
+    onEvents: receiveEvents,
+    onLive: (live) => set({ live }),
+    onDropped: () => {
+      // The stream carries no status code: ask the API whether the session is still good.
+      api.me().catch((e) => {
+        if (e instanceof ApiError && e.status === 401) onSessionLost()
+      })
+    },
+  })
+}
+
+export function stopReplica() {
+  stopSync?.()
+  stopSync = null
+  clearTimeout(saveTimer)
+  set({ phase: 'cold', base: EMPTY_REPLICA, view: EMPTY_REPLICA, overlays: [], live: false })
+}
+
+/** Forget everything on this device (sign out). */
+export async function wipeReplica() {
+  stopReplica()
+  await clearCache()
+}
+
+/** Fetch an issue's history once it is opened and fold it into the replica. */
+export async function loadHistory(key: string) {
+  try {
+    const { history } = await api.issue(key)
+    setBase(mergeHistory(get().base, key, history))
+  } catch {
+    // The issue may be gone or the network down: the history already held stays.
+  }
+}
+
+let overlayId = 0
+
+/** Show a change now. The returned `drop` takes it away again. */
+function stage(local: LogEvent[]) {
+  const overlay: Overlay = { id: ++overlayId, events: local.map((e) => ({ ...e, seq: LOCAL_SEQ })), confirmedSeq: null }
+  set({ overlays: [...get().overlays, overlay], view: project(get().base, [...get().overlays, overlay]) })
+  const drop = () => {
+    const overlays = get().overlays.filter((o) => o.id !== overlay.id)
+    set({ overlays, view: project(get().base, overlays) })
+  }
+  return { overlay, drop }
+}
+
+/**
+ * Send a staged change. The local copy stays until the log has delivered what
+ * the server answered. On an error it is dropped and a toast says why.
+ */
+async function transmit(staged: ReturnType<typeof stage>, send: () => Promise<Written>): Promise<boolean> {
+  try {
+    const { events } = await send()
+    const confirmedSeq = events.reduce((m, e) => Math.max(m, e.seq), 0)
+    if (confirmedSeq <= get().base.seq) return staged.drop(), true
+    const overlays = get().overlays.map((o) => (o.id === staged.overlay.id ? { ...o, confirmedSeq } : o))
+    set({ overlays })
+    setTimeout(staged.drop, CONFIRM_TIMEOUT_MS)
+    return true
+  } catch (e) {
+    staged.drop()
+    showToast(e instanceof Error ? e.message : 'Something went wrong', 'x')
+    return false
+  }
+}
+
+/** Optimistic write: show `local` at once, send it, reconcile when the log catches up. */
+export function commit(local: LogEvent[], send: () => Promise<Written>): Promise<boolean> {
+  return transmit(stage(local), send)
+}
+
+/**
+ * Like `commit`, but the send waits so the person can take it back. `flush`
+ * sends now (used when the page is closing); `cancel` drops the change unsent.
+ */
+export function commitAfter(local: LogEvent[], send: () => Promise<Written>, delayMs: number) {
+  const staged = stage(local)
+  let state: 'waiting' | 'sent' | 'cancelled' = 'waiting'
+  let result: Promise<boolean> = Promise.resolve(false)
+  const timer = setTimeout(() => flush(), delayMs)
+  const flush = () => {
+    if (state !== 'waiting') return result
+    state = 'sent'
+    clearTimeout(timer)
+    result = transmit(staged, send)
+    return result
+  }
+  const cancel = () => {
+    if (state !== 'waiting') return
+    state = 'cancelled'
+    clearTimeout(timer)
+    staged.drop()
+  }
+  return { flush, cancel }
+}
+
+export const localEvent = (actor: string, kind: string, issueKey: string | null, payload: object): LogEvent => ({
+  seq: LOCAL_SEQ,
+  at: Date.now(),
+  actor,
+  kind,
+  issue_key: issueKey,
+  payload,
+})

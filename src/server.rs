@@ -1,0 +1,303 @@
+//! HTTP API and web shell.
+
+use std::sync::Arc;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequestParts, State};
+use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::auth;
+use crate::error::{Error, Result};
+use crate::hub::Hub;
+use crate::model::{Actor, Command, Event, Member};
+use crate::store::Store;
+
+pub const SESSION_COOKIE: &str = "zk_session";
+
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Arc<dyn Store>,
+    pub hub: Arc<Hub>,
+}
+
+impl AppState {
+    pub fn new(store: Arc<dyn Store>) -> AppState {
+        AppState {
+            store,
+            hub: Arc::new(Hub::default()),
+        }
+    }
+
+    /// Run a command as `actor` off the async threads, then wake the streams.
+    pub(crate) async fn apply(&self, actor: &Member, command: Command) -> Result<Vec<Event>> {
+        let store = self.store.clone();
+        let actor = Actor::Member(actor.id.clone());
+        let events = blocking(move || crate::apply::apply(&*store, &actor, command)).await?;
+        if !events.is_empty() {
+            self.hub.wrote();
+        }
+        Ok(events)
+    }
+}
+
+pub fn router(store: Arc<dyn Store>) -> Router {
+    router_with(AppState::new(store))
+}
+
+pub fn router_with(state: AppState) -> Router {
+    let api = rest_router(state);
+    // The MCP tools call the REST routes in-process, so they share every rule.
+    api.clone()
+        .nest_service(crate::mcp::MCP_PATH, crate::mcp::service(api))
+        .fallback(crate::web::serve_asset)
+}
+
+fn rest_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/me", get(me))
+        .route("/api/version", get(version))
+        .route("/api/health", get(health))
+        .route("/api/sync", get(crate::sync::sync))
+        .merge(crate::api::routes())
+        .route("/api/{*rest}", axum::routing::any(api_not_found))
+        .with_state(state)
+}
+
+pub async fn serve(
+    store: Arc<dyn Store>,
+    listener: tokio::net::TcpListener,
+) -> std::io::Result<()> {
+    let state = AppState::new(store);
+    let hub = state.hub.clone();
+    axum::serve(listener, router_with(state))
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // Open event streams never finish on their own.
+            hub.close();
+        })
+        .await
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut term) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            term.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! { () = ctrl_c => {}, () = terminate => {} }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        if let Error::Internal(detail) = &self {
+            tracing::error!("{detail}");
+        }
+        let status =
+            StatusCode::from_u16(self.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        // Internal details stay in the log.
+        let message = match &self {
+            Error::Internal(_) => "internal error".to_string(),
+            other => other.message(),
+        };
+        let mut error = json!({ "code": self.code(), "message": message });
+        if let Error::Claimed(holder) = &self {
+            error["holder"] = json!(holder);
+        }
+        (status, Json(json!({ "error": error }))).into_response()
+    }
+}
+
+/// Run blocking storage and hashing work off the async threads.
+pub(crate) async fn blocking<T, F>(f: F) -> Result<T>
+where
+    F: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Internal(format!("task failed: {e}")))?
+}
+
+/// The signed-in member: an agent by bearer token, or a human by session cookie.
+pub struct Auth(pub Member);
+
+impl FromRequestParts<AppState> for Auth {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self> {
+        let store = state.store.clone();
+        let bearer = bearer_token(&parts.headers)?;
+        let session = session_secret(&parts.headers);
+        let member = blocking(move || match (bearer, session) {
+            (Some(token), _) => auth::member_for_token(&*store, &token),
+            (None, Some(secret)) => auth::member_for_session(&*store, &secret, crate::now_ms()),
+            (None, None) => Ok(None),
+        })
+        .await?;
+        member
+            .map(Auth)
+            .ok_or_else(|| Error::Unauthenticated("not signed in".into()))
+    }
+}
+
+fn bearer_token(headers: &HeaderMap) -> Result<Option<String>> {
+    let Some(value) = headers.get(AUTHORIZATION) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|t| Some(t.trim().to_string()))
+        .ok_or_else(|| Error::Unauthenticated("malformed Authorization header".into()))
+}
+
+fn session_secret(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, value)| value.to_string())
+}
+
+/// Whether the browser reached us over HTTPS: the proxy says so, or the
+/// public URL does. Plain `http://localhost` dev stays without `Secure`.
+pub(crate) fn is_https(headers: &HeaderMap) -> bool {
+    let forwarded = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        });
+    forwarded
+        || std::env::var(crate::api::PUBLIC_URL_ENV)
+            .is_ok_and(|url| url.trim().to_ascii_lowercase().starts_with("https://"))
+}
+
+pub(crate) fn session_cookie(value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    let cookie = format!(
+        "{SESSION_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{secure}"
+    );
+    HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+pub(crate) fn json_body<T>(body: std::result::Result<Json<T>, JsonRejection>) -> Result<T> {
+    body.map(|Json(v)| v)
+        .map_err(|e| Error::Invalid(format!("bad request body: {}", e.body_text())))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    email: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: std::result::Result<Json<LoginBody>, JsonRejection>,
+) -> Result<Response> {
+    let LoginBody { email, password } = json_body(body)?;
+    let store = state.store.clone();
+    let (member, secret) =
+        blocking(move || auth::login(&*store, &email, &password, crate::now_ms())).await?;
+    let cookie = session_cookie(&secret, auth::SESSION_TTL_MS / 1000, is_https(&headers));
+    Ok(([(SET_COOKIE, cookie)], Json(member)).into_response())
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
+    if let Some(secret) = session_secret(&headers) {
+        let store = state.store.clone();
+        blocking(move || auth::end_session(&*store, &secret)).await?;
+    }
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(SET_COOKIE, session_cookie("", 0, is_https(&headers)))],
+    )
+        .into_response())
+}
+
+async fn me(Auth(member): Auth) -> Json<Member> {
+    Json(member)
+}
+
+/// Short git SHA of the build (`-dirty` when built from a modified tree).
+pub const BUILD_SHA: &str = env!("ZIRKULAR_SHA");
+const BUILT_AT: &str = env!("ZIRKULAR_BUILT_AT");
+
+async fn version() -> Json<serde_json::Value> {
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "sha": BUILD_SHA,
+        "built_at": BUILT_AT,
+    }))
+}
+
+/// 200 only when the database answers a real read; 503 otherwise.
+async fn health(State(state): State<AppState>) -> Response {
+    let store = state.store.clone();
+    match blocking(move || store.health()).await {
+        Ok(h) if h.integrity == "ok" => Json(json!({
+            "ok": true,
+            "sha": BUILD_SHA,
+            "schema": h.schema_version,
+            "events": h.events,
+        }))
+        .into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "sha": BUILD_SHA })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_not_found() -> Error {
+    Error::NotFound("no such endpoint".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_cookie_is_secure_behind_an_https_proxy_only() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_https(&headers));
+        assert!(!session_cookie("v", 60, false)
+            .to_str()
+            .unwrap()
+            .contains("Secure"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(is_https(&headers));
+        assert!(session_cookie("v", 60, true)
+            .to_str()
+            .unwrap()
+            .ends_with("; Secure"));
+    }
+}

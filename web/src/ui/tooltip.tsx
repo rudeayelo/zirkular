@@ -1,0 +1,73 @@
+import { useEffect } from 'react'
+
+const TIP_ATTR = 'data-tip'
+/** Set on the body while a card or row is being dragged. */
+const DRAGGING_CLASS = 'dragging'
+const FIRST_DELAY_MS = 350
+/** Moving from one tip to the next within this window shows the next at once. */
+const WARM_MS = 600
+
+/** Hover and focus tooltips for every `[data-tip]`, drawn by hand so they look like the prototype's. */
+export function Tooltips() {
+  useEffect(() => {
+    let el: HTMLDivElement | null = null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let last = 0
+    let target: Element | null = null
+
+    const hide = () => {
+      clearTimeout(timer)
+      if (el) {
+        el.remove()
+        el = null
+        last = Date.now()
+      }
+      target = null
+    }
+    const show = (t: Element) => {
+      if (!t.isConnected || document.body.classList.contains(DRAGGING_CLASS)) return
+      el = document.createElement('div')
+      el.className = 'tip'
+      el.setAttribute('role', 'tooltip')
+      el.textContent = t.getAttribute(TIP_ATTR)
+      document.body.appendChild(el)
+      const r = t.getBoundingClientRect()
+      const left = Math.max(8, Math.min(r.left + r.width / 2 - el.offsetWidth / 2, innerWidth - el.offsetWidth - 8))
+      let top = r.top - el.offsetHeight - 6
+      if (top < 8) top = r.bottom + 6
+      el.style.left = left + 'px'
+      el.style.top = top + 'px'
+    }
+    const over = (e: MouseEvent) => {
+      const t = (e.target as Element).closest?.(`[${TIP_ATTR}]`) ?? null
+      if (!t) {
+        if (target) hide()
+        return
+      }
+      if (t === target) return
+      hide()
+      target = t
+      timer = setTimeout(() => show(t), Date.now() - last < WARM_MS ? 0 : FIRST_DELAY_MS)
+    }
+    const focus = (e: FocusEvent) => {
+      const t = (e.target as Element).closest?.(`[${TIP_ATTR}]`)
+      if (t) {
+        hide()
+        target = t
+        show(t)
+      }
+    }
+    document.addEventListener('mouseover', over)
+    document.addEventListener('focusin', focus)
+    document.addEventListener('scroll', hide, true)
+    document.addEventListener('pointerdown', hide, true)
+    return () => {
+      hide()
+      document.removeEventListener('mouseover', over)
+      document.removeEventListener('focusin', focus)
+      document.removeEventListener('scroll', hide, true)
+      document.removeEventListener('pointerdown', hide, true)
+    }
+  }, [])
+  return null
+}

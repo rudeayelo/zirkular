@@ -1,0 +1,147 @@
+export type MemberKind = 'human' | 'agent'
+
+export type Status = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
+
+export type Member = {
+  id: string
+  kind: MemberKind
+  name: string
+  short: string
+  /** Humans: initials. Agents: a glyph name. */
+  avatar: string
+  email: string | null
+  role: string | null
+  created_at: number
+  revoked_at: number | null
+}
+
+export type Project = { id: string; key: string; name: string; next_number: number; created_at: number }
+
+export type Epic = { id: string; project_id: string; name: string; created_at: number }
+
+/** Who handles an issue now. `session` is opaque: the server never reads it. `stale` is worked out on the client from `expires_at`. */
+export type Claim = {
+  member: string
+  session: string
+  label: string | null
+  expires_at: number
+  /** When it was claimed or last renewed. */
+  renewed_at: number
+}
+
+export type Issue = {
+  key: string
+  project_id: string
+  number: number
+  epic_id: string | null
+  title: string
+  /** Markdown. */
+  description: string
+  status: Status
+  assignee_id: string | null
+  labels: string[]
+  /** Fractional index string: plain string comparison orders issues inside one status. */
+  rank: string
+  creator_id: string
+  created_at: number
+  updated_at: number
+  paused_by: string | null
+  paused_at: number | null
+  claim: Claim | null
+}
+
+export type RequestType = 'approval' | 'choice' | 'question'
+
+export type RequestOption = { label: string; recommended?: boolean }
+
+export type AnswerKind = 'approve' | 'reject' | 'choose' | 'other' | 'answer'
+
+export type Answer = {
+  kind: AnswerKind
+  /** What was asked (absent on answers recorded before it existed). */
+  request_type?: 'approval' | 'choice' | 'question'
+  /** 0-based index into the request's options, for `choose`. */
+  index?: number
+  /** The chosen option's text, for `choose`. */
+  label?: string
+  text?: string
+  note?: string
+  at: number
+  by: string
+}
+
+export type AgentRequest = {
+  id: string
+  issue_key: string
+  from: string
+  to: string
+  type: RequestType
+  title: string
+  body: string
+  options: RequestOption[]
+  state: 'pending' | 'answered'
+  answer: Answer | null
+  created_at: number
+}
+
+/** One row of the append-only log. */
+export type LogEvent = {
+  seq: number
+  at: number
+  actor: string
+  kind: string
+  issue_key: string | null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: any
+}
+
+/** The whole read model at one point of the log. */
+export type Replica = {
+  /** The seq of the last event applied. */
+  seq: number
+  members: Record<string, Member>
+  projects: Record<string, Project>
+  epics: Record<string, Epic>
+  labels: string[]
+  issues: Record<string, Issue>
+  requests: Record<string, AgentRequest>
+  /** What happened to each issue, oldest first, reorders left out. Filled as issues are opened and as events arrive. */
+  history: Record<string, LogEvent[]>
+}
+
+/** What `GET /api/snapshot` answers. */
+export type Snapshot = {
+  seq: number
+  members: Member[]
+  projects: Project[]
+  epics: Epic[]
+  labels: string[]
+  issues: Issue[]
+  requests?: ServerRequest[]
+}
+
+/** A request as the server reads it. */
+export type ServerRequest = {
+  id: string
+  issue_key: string
+  from: string
+  to: string
+  type: RequestType
+  title: string
+  body: string
+  options?: RequestOption[]
+  state: 'pending' | 'answered'
+  answer?: Answer | null
+  created_at: number
+}
+
+export const EMPTY_REPLICA: Replica = {
+  seq: 0,
+  members: {},
+  projects: {},
+  epics: {},
+  labels: [],
+  issues: {},
+  requests: {},
+  history: {},
+}

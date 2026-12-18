@@ -1,0 +1,14 @@
+[Unit]
+Description=Zirkular (tracker for humans and agents)
+After=network-online.target
+
+[Service]
+Environment=ZIRKULAR_HOME=%h/.local/share/zirkular
+# ZIRKULAR_PUBLIC_URL and other local settings
+EnvironmentFile=-%h/.config/zirkular/zirkular.env
+ExecStart=%h/.local/share/zirkular/bin/zirkular serve --port 7790 --bind 127.0.0.1
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,488 @@
+mod feed;
+mod project;
+mod read;
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+
+use super::{Feed, IssueFilter, RequestFilter, Snapshot};
+use super::{Health, Store, Tx};
+use crate::error::Result;
+use crate::events;
+use crate::model::{
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, Kind, LaneEntry, Member, NewEvent,
+    Project, Request, Status,
+};
+
+/// Versioned, embedded migrations. Append new files; never edit applied ones.
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("migrations/0001_init.sql")),
+    (2, include_str!("migrations/0002_tracker.sql")),
+    (3, include_str!("migrations/0003_issues.sql")),
+    (4, include_str!("migrations/0004_agents.sql")),
+    (5, include_str!("migrations/0005_claims.sql")),
+];
+
+const MEMBER_COLUMNS: &str = "id, kind, name, short, avatar, email, role, created_at, revoked_at";
+const EVENT_COLUMNS: &str = "seq, at, actor, kind, issue_key, payload";
+
+pub struct SqliteStore {
+    conn: Mutex<Connection>,
+}
+
+impl SqliteStore {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut conn)?;
+        Ok(SqliteStore {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves the connection usable: SQLite
+        // rolls back the open transaction when it is dropped.
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+           version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+    )?;
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |r| r.get(0),
+    )?;
+    for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            params![version, crate::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn member_from_row(r: &Row) -> rusqlite::Result<Member> {
+    let kind: String = r.get(1)?;
+    Ok(Member {
+        id: r.get(0)?,
+        kind: Kind::parse(&kind).unwrap_or(Kind::Human),
+        name: r.get(2)?,
+        short: r.get(3)?,
+        avatar: r.get(4)?,
+        email: r.get(5)?,
+        role: r.get(6)?,
+        created_at: r.get(7)?,
+        revoked_at: r.get(8)?,
+    })
+}
+
+fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
+    let payload: String = r.get(5)?;
+    Ok(Event {
+        seq: r.get(0)?,
+        at: r.get(1)?,
+        actor: r.get(2)?,
+        kind: r.get(3)?,
+        issue_key: r.get(4)?,
+        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+fn find_member(conn: &Connection, where_clause: &str, arg: &str) -> Result<Option<Member>> {
+    let sql = format!("SELECT {MEMBER_COLUMNS} FROM members WHERE {where_clause}");
+    Ok(conn.query_row(&sql, [arg], member_from_row).optional()?)
+}
+
+struct SqliteTx<'a>(rusqlite::Transaction<'a>);
+
+impl Tx for SqliteTx<'_> {
+    fn member(&mut self, id: &str) -> Result<Option<Member>> {
+        find_member(&self.0, "id = ?1", id)
+    }
+
+    fn member_by_email(&mut self, email: &str) -> Result<Option<Member>> {
+        find_member(&self.0, "email = ?1", email)
+    }
+
+    fn project_by_id(&mut self, id: &str) -> Result<Option<Project>> {
+        read::project_by_id(&self.0, id)
+    }
+
+    fn project_by_key(&mut self, key: &str) -> Result<Option<Project>> {
+        read::project_by_key(&self.0, key)
+    }
+
+    fn project_key_used(&mut self, key: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE kind = ?1 AND json_extract(payload, '$.key') = ?2)",
+            params![events::PROJECT_CREATED, key],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn project_issue_count(&mut self, project_id: &str) -> Result<i64> {
+        Ok(self.0.query_row(
+            "SELECT COUNT(*) FROM issues WHERE project_id = ?1",
+            [project_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn epic(&mut self, id: &str) -> Result<Option<Epic>> {
+        read::epic(&self.0, id)
+    }
+
+    fn label(&mut self, name: &str) -> Result<Option<String>> {
+        read::label(&self.0, name)
+    }
+
+    fn issue(&mut self, key: &str) -> Result<Option<Issue>> {
+        read::issue(&self.0, key)
+    }
+
+    fn request(&mut self, id: &str) -> Result<Option<Request>> {
+        read::request(&self.0, id)
+    }
+
+    fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>> {
+        read::code(&self.0, kind, code_hash)
+    }
+
+    fn lane(&mut self, project_id: &str, status: Status) -> Result<Vec<LaneEntry>> {
+        read::lane(&self.0, project_id, status)
+    }
+
+    fn append(&mut self, e: NewEvent) -> Result<Event> {
+        self.0.execute(
+            "INSERT INTO events (at, actor, kind, issue_key, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                e.at,
+                e.actor,
+                e.kind,
+                e.issue_key,
+                serde_json::to_string(&e.payload)?
+            ],
+        )?;
+        Ok(Event {
+            seq: self.0.last_insert_rowid(),
+            at: e.at,
+            actor: e.actor,
+            kind: e.kind,
+            issue_key: e.issue_key,
+            payload: e.payload,
+        })
+    }
+
+    fn project(&mut self, event: &Event) -> Result<()> {
+        project::project(&self.0, event)
+    }
+
+    fn effect(&mut self, effect: &Effect) -> Result<()> {
+        let conn = &self.0;
+        match effect {
+            Effect::Credential {
+                member_id,
+                password_hash,
+            } => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO credentials (member_id, password_hash) VALUES (?1, ?2)",
+                    params![member_id, password_hash],
+                )?;
+            }
+            Effect::Token {
+                member_id,
+                secret_hash,
+                at,
+            } => {
+                conn.execute(
+                    "INSERT INTO tokens (secret_hash, member_id, created_at) VALUES (?1, ?2, ?3)",
+                    params![secret_hash, member_id, at],
+                )?;
+            }
+            Effect::IssueCode { code_hash, code } => {
+                conn.execute(
+                    "INSERT INTO codes (code_hash, kind, created_by, created_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        code_hash,
+                        code.kind.as_str(),
+                        code.created_by,
+                        code.created_at,
+                        code.expires_at
+                    ],
+                )?;
+            }
+            Effect::UseCode { code_hash, at } => {
+                conn.execute(
+                    "UPDATE codes SET used_at = ?2 WHERE code_hash = ?1",
+                    params![code_hash, at],
+                )?;
+            }
+            Effect::EndAccess { member_id } => {
+                conn.execute("DELETE FROM sessions WHERE member_id = ?1", [member_id])?;
+                conn.execute("DELETE FROM tokens WHERE member_id = ?1", [member_id])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Store for SqliteStore {
+    fn transact(&self, f: &mut dyn FnMut(&mut dyn Tx) -> Result<Vec<Event>>) -> Result<Vec<Event>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut tx = SqliteTx(tx);
+        let events = f(&mut tx)?; // on Err, `tx` drops and rolls back
+        tx.0.commit()?;
+        Ok(events)
+    }
+
+    fn rebuild_projections(&self) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Sessions and tokens keep pointing at members while those are rebuilt.
+        tx.pragma_update(None, "defer_foreign_keys", "ON")?;
+        for table in project::PROJECTION_TABLES {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        let events = {
+            let mut stmt =
+                tx.prepare(&format!("SELECT {EVENT_COLUMNS} FROM events ORDER BY seq"))?;
+            let rows = stmt.query_map([], event_from_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for event in &events {
+            project::project(&tx, event)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn events_after(&self, after: i64, limit: usize) -> Result<Vec<Event>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2"
+        ))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![after, limit], event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn member(&self, id: &str) -> Result<Option<Member>> {
+        find_member(&self.conn(), "id = ?1", id)
+    }
+
+    fn members(&self) -> Result<Vec<Member>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {MEMBER_COLUMNS} FROM members ORDER BY created_at, id"
+        ))?;
+        let rows = stmt.query_map([], member_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn projects(&self) -> Result<Vec<Project>> {
+        read::projects(&self.conn())
+    }
+
+    fn project_by_id(&self, id: &str) -> Result<Option<Project>> {
+        read::project_by_id(&self.conn(), id)
+    }
+
+    fn project_by_key(&self, key: &str) -> Result<Option<Project>> {
+        read::project_by_key(&self.conn(), key)
+    }
+
+    fn epics(&self, project_id: Option<&str>) -> Result<Vec<Epic>> {
+        read::epics(&self.conn(), project_id)
+    }
+
+    fn epic(&self, id: &str) -> Result<Option<Epic>> {
+        read::epic(&self.conn(), id)
+    }
+
+    fn labels(&self) -> Result<Vec<String>> {
+        read::labels(&self.conn())
+    }
+
+    fn issue(&self, key: &str) -> Result<Option<Issue>> {
+        read::issue(&self.conn(), key)
+    }
+
+    fn issues(&self, filter: &IssueFilter) -> Result<Vec<Issue>> {
+        read::issues(&self.conn(), filter)
+    }
+
+    fn request(&self, id: &str) -> Result<Option<Request>> {
+        read::request(&self.conn(), id)
+    }
+
+    fn requests(&self, filter: &RequestFilter) -> Result<Vec<Request>> {
+        read::requests(&self.conn(), filter)
+    }
+
+    fn issue_requests(&self, issue_key: &str) -> Result<Vec<Request>> {
+        read::issue_requests(&self.conn(), issue_key)
+    }
+
+    fn code(&self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>> {
+        read::code(&self.conn(), kind, code_hash)
+    }
+
+    fn codes(&self) -> Result<Vec<(String, Code)>> {
+        read::codes(&self.conn())
+    }
+
+    fn comments(&self, issue_key: &str) -> Result<Vec<Comment>> {
+        read::comments(&self.conn(), Some(issue_key))
+    }
+
+    fn issue_history(&self, issue_key: &str) -> Result<Vec<Event>> {
+        feed::history(&self.conn(), issue_key)
+    }
+
+    fn head_seq(&self) -> Result<i64> {
+        feed::head_seq(&self.conn())
+    }
+
+    fn feed(&self, member: &str, after: i64, limit: usize) -> Result<Feed> {
+        feed::feed(&self.conn(), member, after, limit)
+    }
+
+    fn snapshot(&self) -> Result<Snapshot> {
+        feed::snapshot(&self.conn())
+    }
+
+    fn login_candidate(&self, email: &str) -> Result<Option<(Member, String)>> {
+        let conn = self.conn();
+        let columns = prefixed_member_columns();
+        let sql = format!(
+            "SELECT {columns}, c.password_hash FROM members m
+             JOIN credentials c ON c.member_id = m.id
+             WHERE m.email = ?1 AND m.kind = 'human' AND m.revoked_at IS NULL"
+        );
+        Ok(conn
+            .query_row(&sql, [email], |r| Ok((member_from_row(r)?, r.get(9)?)))
+            .optional()?)
+    }
+
+    fn create_session(
+        &self,
+        member_id: &str,
+        secret_hash: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO sessions (secret_hash, member_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![secret_hash, member_id, now, expires_at],
+        )?;
+        Ok(())
+    }
+
+    fn session_member(&self, secret_hash: &str, now: i64) -> Result<Option<Member>> {
+        let conn = self.conn();
+        let columns = prefixed_member_columns();
+        let sql = format!(
+            "SELECT {columns} FROM sessions s JOIN members m ON m.id = s.member_id
+             WHERE s.secret_hash = ?1 AND s.expires_at > ?2 AND m.revoked_at IS NULL"
+        );
+        Ok(conn
+            .query_row(&sql, params![secret_hash, now], member_from_row)
+            .optional()?)
+    }
+
+    fn delete_session(&self, secret_hash: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM sessions WHERE secret_hash = ?1", [secret_hash])?;
+        Ok(())
+    }
+
+    fn create_token(&self, member_id: &str, secret_hash: &str, now: i64) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO tokens (secret_hash, member_id, created_at) VALUES (?1, ?2, ?3)",
+            params![secret_hash, member_id, now],
+        )?;
+        Ok(())
+    }
+
+    fn has_access(&self, member_id: &str) -> Result<bool> {
+        let conn = self.conn();
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE member_id = ?1)
+                 OR EXISTS (SELECT 1 FROM tokens WHERE member_id = ?1)",
+            [member_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    fn token_member(&self, secret_hash: &str) -> Result<Option<Member>> {
+        let conn = self.conn();
+        let columns = prefixed_member_columns();
+        let sql = format!(
+            "SELECT {columns} FROM tokens t JOIN members m ON m.id = t.member_id
+             WHERE t.secret_hash = ?1 AND m.kind = 'agent' AND m.revoked_at IS NULL"
+        );
+        Ok(conn
+            .query_row(&sql, [secret_hash], member_from_row)
+            .optional()?)
+    }
+
+    fn health(&self) -> Result<Health> {
+        let conn = self.conn();
+        let count = |table: &str| -> Result<i64> {
+            Ok(conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
+        };
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let schema_version = conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Health {
+            schema_version,
+            latest_schema_version: MIGRATIONS.last().map_or(0, |(v, _)| *v),
+            integrity,
+            events: count("events")?,
+            members: count("members")?,
+        })
+    }
+}
+
+fn prefixed_member_columns() -> String {
+    MEMBER_COLUMNS
+        .split(", ")
+        .map(|c| format!("m.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+impl SqliteStore {
+    /// Lets tests try writes that the application never makes.
+    pub fn raw_exec_for_tests(&self, sql: &str) -> Result<()> {
+        self.conn().execute_batch(sql)?;
+        Ok(())
+    }
+}

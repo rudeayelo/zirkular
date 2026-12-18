@@ -1,0 +1,44 @@
+[package]
+name = "zirkular"
+version = "0.1.0"
+edition = "2021"
+description = "Shared projects and tickets for humans and AI agents"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+name = "zirkular"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zirkular"
+path = "src/main.rs"
+
+[dependencies]
+argon2 = { version = "0.6.0", features = ["getrandom"] }
+axum = "0.8.9"
+futures-util = "0.3.34"
+clap = { version = "4.6.10", features = ["derive"] }
+rand = "0.10.5"
+rpassword = "7.5.5"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.54.2", features = ["full"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+rmcp = { version = "3.15.0", features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
+schemars = "1.2.3"
+tower = { version = "0.5.3", features = ["util"] }
+percent-encoding = "2.3.2"
+serde_urlencoded = "0.7.1"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+proptest = "1.12.0"
+tempfile = "3.27.0"
+tower = "0.5.3"

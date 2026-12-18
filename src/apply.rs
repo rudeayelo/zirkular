@@ -1,0 +1,659 @@
+//! The one write path: `apply(actor, command)` checks the command, then in one
+//! transaction appends events and updates the projections.
+//!
+//! To add a command: add a `Command` variant, a `decide_*` function that checks
+//! it and returns the events, an event kind with its projection, and a case in
+//! `decide`.
+
+mod access;
+mod claims;
+#[cfg(test)]
+pub(crate) mod fixtures;
+mod requests;
+mod tracker;
+
+use serde::Serialize;
+
+use crate::error::{Error, Result};
+use crate::events::{self, Change, MemberJoined, MemberUpdated};
+use crate::model::{
+    Actor, CodeKind, Command, Effect, Event, Kind, Member, MemberId, NewEvent, GLYPHS,
+};
+use crate::store::{Store, Tx};
+
+/// Check `command` and commit its events with their projections, or nothing.
+pub fn apply(store: &dyn Store, actor: &Actor, command: Command) -> Result<Vec<Event>> {
+    let now = crate::now_ms();
+    store.transact(&mut |tx| apply_in(tx, actor, &command, now))
+}
+
+/// The body of `apply`, for callers that own the transaction (and for tests
+/// that need to fail after the events are written).
+pub fn apply_in(tx: &mut dyn Tx, actor: &Actor, command: &Command, now: i64) -> Result<Vec<Event>> {
+    let who = Who::resolve(tx, actor)?;
+    let decision = decide(tx, &who, command, now)?;
+
+    let mut written = Vec::with_capacity(decision.events.len());
+    for new_event in decision.events {
+        let event = tx.append(new_event)?;
+        tx.project(&event)?;
+        written.push(event);
+    }
+    for effect in &decision.effects {
+        tx.effect(effect)?;
+    }
+    Ok(written)
+}
+
+/// What a command resolved to, before anything is written.
+#[derive(Default)]
+struct Decision {
+    events: Vec<NewEvent>,
+    /// Stored next to the log, never in it, after the events.
+    effects: Vec<Effect>,
+}
+
+/// The actor, checked against the current members.
+struct Who {
+    id: String,
+    /// `None` for the system actor.
+    kind: Option<Kind>,
+}
+
+impl Who {
+    fn resolve(tx: &mut dyn Tx, actor: &Actor) -> Result<Who> {
+        match actor {
+            Actor::System => Ok(Who {
+                id: actor.id().to_string(),
+                kind: None,
+            }),
+            Actor::Member(id) => match tx.member(id)? {
+                Some(m) if m.revoked_at.is_none() => Ok(Who {
+                    id: m.id,
+                    kind: Some(m.kind),
+                }),
+                _ => Err(Error::Unauthenticated("unknown or revoked member".into())),
+            },
+        }
+    }
+
+    fn is_agent(&self) -> bool {
+        self.kind == Some(Kind::Agent)
+    }
+
+    /// Agents may not do this. The system actor (the operator CLI) may.
+    fn require_human(&self) -> Result<()> {
+        if self.is_agent() {
+            Err(Error::HumanOnly)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn event<P: Serialize>(&self, now: i64, kind: &str, payload: &P) -> Result<NewEvent> {
+        self.event_on(now, kind, None, payload)
+    }
+
+    /// An event about one issue: the log keeps its key beside the payload.
+    fn event_on<P: Serialize>(
+        &self,
+        now: i64,
+        kind: &str,
+        issue_key: Option<&str>,
+        payload: &P,
+    ) -> Result<NewEvent> {
+        Ok(NewEvent {
+            at: now,
+            actor: self.id.clone(),
+            kind: kind.to_string(),
+            issue_key: issue_key.map(str::to_string),
+            payload: serde_json::to_value(payload)?,
+        })
+    }
+}
+
+fn decide(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Result<Decision> {
+    match command {
+        Command::JoinHuman {
+            name,
+            email,
+            role,
+            password_hash,
+        } => decide_join_human(tx, who, now, name, email, role.as_deref(), password_hash),
+        Command::JoinAgent { name, avatar } => decide_join_agent(who, now, name, avatar),
+        Command::UpdateMember {
+            id,
+            name,
+            short,
+            avatar,
+        } => decide_update_member(
+            tx,
+            who,
+            now,
+            id,
+            name.as_deref(),
+            short.as_deref(),
+            avatar.as_deref(),
+        ),
+        Command::CreateInvite { code_hash } => {
+            access::create_code(who, now, CodeKind::Invite, code_hash)
+        }
+        Command::CreateConnectCode { code_hash } => {
+            access::create_code(who, now, CodeKind::Connect, code_hash)
+        }
+        Command::AcceptInvite {
+            code_hash,
+            name,
+            email,
+            password_hash,
+        } => access::accept_invite(tx, who, now, code_hash, name, email, password_hash),
+        Command::Connect {
+            code_hash,
+            name,
+            avatar,
+            token_hash,
+        } => access::connect(tx, who, now, code_hash, name, avatar, token_hash),
+        Command::RevokeMember { id } => access::revoke_member(tx, who, now, id),
+        Command::CreateRequest {
+            issue_key,
+            to,
+            kind,
+            title,
+            body,
+            options,
+        } => requests::create_request(tx, who, now, issue_key, to, *kind, title, body, options),
+        Command::AnswerRequest { id, answer } => requests::answer_request(tx, who, now, id, answer),
+        Command::PauseIssue { key } => requests::set_paused(tx, who, now, key, true),
+        Command::ResumeIssue { key } => requests::set_paused(tx, who, now, key, false),
+        Command::CreateProject { key, name } => tracker::create_project(tx, who, now, key, name),
+        Command::UpdateProject { id, name } => {
+            tracker::update_project(tx, who, now, id, name.as_deref())
+        }
+        Command::DeleteProject { id } => tracker::delete_project(tx, who, now, id),
+        Command::CreateEpic { project_id, name } => {
+            tracker::create_epic(tx, who, now, project_id, name)
+        }
+        Command::UpdateEpic { id, name } => tracker::update_epic(tx, who, now, id, name.as_deref()),
+        Command::CreateLabel { name } => tracker::create_label(tx, who, now, name),
+        Command::CreateIssue(draft) => tracker::create_issue(tx, who, now, draft),
+        Command::UpdateIssue { key, patch } => tracker::update_issue(tx, who, now, key, patch),
+        Command::MoveIssue {
+            key,
+            status,
+            before,
+            after,
+        } => tracker::move_issue(
+            tx,
+            who,
+            now,
+            key,
+            *status,
+            before.as_deref(),
+            after.as_deref(),
+        ),
+        Command::DeleteIssue { key } => tracker::delete_issue(tx, who, now, key),
+        Command::ClaimIssue {
+            key,
+            session,
+            label,
+            ttl_secs,
+        } => claims::claim_issue(tx, who, now, key, session, label.as_deref(), *ttl_secs),
+        Command::ReleaseIssue { key } => claims::release_issue(tx, who, now, key),
+        Command::CreateComment { issue_key, body } => {
+            tracker::create_comment(tx, who, now, issue_key, body)
+        }
+    }
+}
+
+fn decide_join_human(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    name: &str,
+    email: &str,
+    role: Option<&str>,
+    password_hash: &str,
+) -> Result<Decision> {
+    who.require_human()?;
+    join_human(tx, who, now, name, email, role, password_hash)
+}
+
+/// A new human joins. The caller has decided that `who` may do this.
+fn join_human(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    name: &str,
+    email: &str,
+    role: Option<&str>,
+    password_hash: &str,
+) -> Result<Decision> {
+    let name = required(name, "name")?;
+    let email = valid_email(email)?;
+    if password_hash.is_empty() {
+        return Err(Error::Invalid("password hash is required".into()));
+    }
+    if tx.member_by_email(&email)?.is_some() {
+        return Err(Error::Conflict(
+            "a member with this email already exists".into(),
+        ));
+    }
+    let id = new_member_id();
+    let payload = MemberJoined {
+        id: id.clone(),
+        kind: Kind::Human,
+        short: short_name(&name),
+        avatar: initials(&name),
+        name,
+        email: Some(email),
+        role: role
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+    };
+    Ok(Decision {
+        events: vec![who.event(now, events::MEMBER_JOINED, &payload)?],
+        effects: vec![Effect::Credential {
+            member_id: id,
+            password_hash: password_hash.to_string(),
+        }],
+    })
+}
+
+fn decide_join_agent(who: &Who, now: i64, name: &str, avatar: &str) -> Result<Decision> {
+    who.require_human()?;
+    join_agent(who, now, name, avatar).map(|(decision, _)| decision)
+}
+
+/// A new agent joins; also returns its id. The caller has decided that `who`
+/// may do this.
+fn join_agent(who: &Who, now: i64, name: &str, avatar: &str) -> Result<(Decision, MemberId)> {
+    let name = required(name, "name")?;
+    let id = new_member_id();
+    let payload = MemberJoined {
+        id: id.clone(),
+        kind: Kind::Agent,
+        short: short_name(&name),
+        avatar: glyph(avatar)?,
+        name,
+        email: None,
+        role: None,
+    };
+    let decision = Decision {
+        events: vec![who.event(now, events::MEMBER_JOINED, &payload)?],
+        ..Decision::default()
+    };
+    Ok((decision, id))
+}
+
+/// An avatar glyph the prototype knows.
+fn glyph(avatar: &str) -> Result<String> {
+    let avatar = avatar.trim();
+    if GLYPHS.contains(&avatar) {
+        Ok(avatar.to_string())
+    } else {
+        Err(Error::Unprocessable(format!(
+            "avatar must be one of: {}",
+            GLYPHS.join(", ")
+        )))
+    }
+}
+
+fn decide_update_member(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    id: &str,
+    name: Option<&str>,
+    short: Option<&str>,
+    avatar: Option<&str>,
+) -> Result<Decision> {
+    let target: Member = tx
+        .member(id)?
+        .ok_or_else(|| Error::NotFound(format!("member {id} not found")))?;
+    if who.kind.is_some() && who.id != target.id {
+        return Err(Error::Forbidden(
+            "members edit only their own profile".into(),
+        ));
+    }
+    let mut payload = MemberUpdated {
+        id: target.id.clone(),
+        name: None,
+        short: None,
+        avatar: None,
+    };
+    let mut new_short = short.map(|s| required(s, "short")).transpose()?;
+    if let Some(name) = name {
+        let name = required(name, "name")?;
+        // A short name the member never customised follows the name.
+        if new_short.is_none() && target.short == short_name(&target.name) {
+            new_short = Some(short_name(&name));
+        }
+        payload.name = changed(&target.name, name);
+    }
+    if let Some(short) = new_short {
+        payload.short = changed(&target.short, short);
+    }
+    if let Some(avatar) = avatar {
+        let avatar = match target.kind {
+            Kind::Agent => glyph(avatar)?,
+            Kind::Human => required(avatar, "avatar")?,
+        };
+        payload.avatar = changed(&target.avatar, avatar);
+    }
+    if payload.name.is_none() && payload.short.is_none() && payload.avatar.is_none() {
+        return Ok(Decision::default());
+    }
+    Ok(Decision {
+        events: vec![who.event(now, events::MEMBER_UPDATED, &payload)?],
+        ..Decision::default()
+    })
+}
+
+fn changed(from: &str, to: String) -> Option<Change> {
+    (from != to).then(|| Change {
+        from: from.to_string(),
+        to,
+    })
+}
+
+fn required(value: &str, field: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(Error::Invalid(format!("{field} is required")));
+    }
+    Ok(value.to_string())
+}
+
+fn valid_email(email: &str) -> Result<String> {
+    let email = email.trim().to_lowercase();
+    let well_formed = match email.split_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && !domain.contains('@')
+                && !email.chars().any(char::is_whitespace)
+        }
+        None => false,
+    };
+    if well_formed {
+        Ok(email)
+    } else {
+        Err(Error::Invalid("email is not valid".into()))
+    }
+}
+
+fn short_name(name: &str) -> String {
+    name.split_whitespace().next().unwrap_or(name).to_string()
+}
+
+fn initials(name: &str) -> String {
+    let words: Vec<Vec<char>> = name
+        .split_whitespace()
+        .filter(|w| w.starts_with(char::is_alphabetic))
+        .map(|w| w.chars().filter(|c| c.is_alphabetic()).collect::<Vec<_>>())
+        .collect();
+    let letters: Vec<char> = match words.as_slice() {
+        [] => vec![],
+        [only] => only.iter().take(2).copied().collect(),
+        [first, .., last] => vec![first[0], last[0]],
+    };
+    letters.into_iter().flat_map(char::to_uppercase).collect()
+}
+
+fn new_member_id() -> MemberId {
+    format!("m_{}", crate::auth::random_hex(6))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_are_letters_only() {
+        assert_eq!(initials("Tenex PM (test)"), "TP");
+        assert_eq!(initials("(test)"), "");
+        assert_eq!(initials("ana maria de la Cruz"), "AC");
+        assert_eq!(initials("Ana"), "AN");
+        assert_eq!(initials("(1) 42"), "");
+    }
+    use crate::events::{MEMBER_JOINED, MEMBER_UPDATED};
+    use crate::model::Kind;
+    use crate::store::SqliteStore;
+
+    fn store() -> SqliteStore {
+        SqliteStore::open_in_memory().unwrap()
+    }
+
+    fn join_human(store: &SqliteStore, name: &str, email: &str) -> String {
+        let events = apply(
+            store,
+            &Actor::System,
+            Command::JoinHuman {
+                name: name.into(),
+                email: email.into(),
+                role: Some("Admin".into()),
+                password_hash: "hash".into(),
+            },
+        )
+        .unwrap();
+        events[0].payload["id"].as_str().unwrap().to_string()
+    }
+
+    fn join_agent(store: &SqliteStore, name: &str) -> String {
+        let events = apply(
+            store,
+            &Actor::System,
+            Command::JoinAgent {
+                name: name.into(),
+                avatar: "orbit".into(),
+            },
+        )
+        .unwrap();
+        events[0].payload["id"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn joining_a_human_appends_one_event_and_projects_the_member() {
+        let store = store();
+        let id = join_human(&store, "Unai Esteibar", "Unai@Example.com");
+
+        let log = store.events_after(0, 100).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (log[0].seq, log[0].kind.as_str(), log[0].actor.as_str()),
+            (1, MEMBER_JOINED, "system")
+        );
+
+        let member = store.member(&id).unwrap().unwrap();
+        assert_eq!(member.kind, Kind::Human);
+        assert_eq!(member.short, "Unai");
+        assert_eq!(member.avatar, "UE");
+        assert_eq!(member.email.as_deref(), Some("unai@example.com"));
+        assert_eq!(member.created_at, log[0].at);
+        assert!(store.login_candidate("unai@example.com").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_password_hash_never_enters_the_log() {
+        let store = store();
+        join_human(&store, "Unai", "u@example.com");
+        let log = serde_json::to_string(&store.events_after(0, 10).unwrap()).unwrap();
+        assert!(!log.contains("hash"));
+    }
+
+    #[test]
+    fn rejected_commands_report_a_code_and_write_nothing() {
+        let store = store();
+        let human = join_human(&store, "Unai", "u@example.com");
+        let agent = join_agent(&store, "Tenex");
+        let join = |name: &str, email: &str| Command::JoinHuman {
+            name: name.into(),
+            email: email.into(),
+            role: None,
+            password_hash: "h".into(),
+        };
+        let cases = [
+            (Actor::System, join("  ", "a@b.co"), "invalid"),
+            (Actor::System, join("A", "not-an-email"), "invalid"),
+            (Actor::System, join("A", "U@example.com"), "conflict"),
+            (
+                Actor::Member(agent.clone()),
+                join("A", "a@b.co"),
+                "human_only",
+            ),
+            (
+                Actor::Member("ghost".into()),
+                join("A", "a@b.co"),
+                "unauthenticated",
+            ),
+            (
+                Actor::Member(human.clone()),
+                Command::UpdateMember {
+                    id: agent.clone(),
+                    name: Some("X".into()),
+                    short: None,
+                    avatar: None,
+                },
+                "forbidden",
+            ),
+            (
+                Actor::Member(human.clone()),
+                Command::UpdateMember {
+                    id: human.clone(),
+                    name: Some(" ".into()),
+                    short: None,
+                    avatar: None,
+                },
+                "invalid",
+            ),
+            (
+                Actor::System,
+                Command::UpdateMember {
+                    id: "ghost".into(),
+                    name: Some("X".into()),
+                    short: None,
+                    avatar: None,
+                },
+                "not_found",
+            ),
+        ];
+        for (actor, command, code) in cases {
+            let before = (
+                store.events_after(0, 100).unwrap(),
+                store.members().unwrap(),
+            );
+            let err = apply(&store, &actor, command.clone()).unwrap_err();
+            assert_eq!(err.code(), code, "{command:?}");
+            assert_eq!(
+                before,
+                (
+                    store.events_after(0, 100).unwrap(),
+                    store.members().unwrap()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_updates_its_own_profile_and_the_event_records_from_and_to() {
+        let store = store();
+        let agent = join_agent(&store, "Tenex");
+        let events = apply(
+            &store,
+            &Actor::Member(agent.clone()),
+            Command::UpdateMember {
+                id: agent.clone(),
+                name: Some("Forge".into()),
+                short: None,
+                avatar: Some("stack".into()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, MEMBER_UPDATED);
+        assert_eq!(events[0].actor, agent);
+        assert_eq!(events[0].payload["name"]["from"], "Tenex");
+        let member = store.member(&agent).unwrap().unwrap();
+        assert_eq!(
+            (member.name.as_str(), member.avatar.as_str()),
+            ("Forge", "stack")
+        );
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_writes_no_event() {
+        let store = store();
+        let human = join_human(&store, "Unai", "u@example.com");
+        let events = apply(
+            &store,
+            &Actor::Member(human.clone()),
+            Command::UpdateMember {
+                id: human,
+                name: Some("Unai".into()),
+                short: None,
+                avatar: None,
+            },
+        )
+        .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(store.events_after(0, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failure_after_events_are_written_rolls_back_the_whole_command() {
+        let store = store();
+        let result = store.transact(&mut |tx| {
+            apply_in(
+                tx,
+                &Actor::System,
+                &Command::JoinAgent {
+                    name: "Tenex".into(),
+                    avatar: "orbit".into(),
+                },
+                1,
+            )?;
+            Err(Error::Internal("boom".into()))
+        });
+        assert!(result.is_err());
+        assert!(store.events_after(0, 10).unwrap().is_empty());
+        assert!(store.members().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rebuilding_projections_restores_the_live_state() {
+        let store = store();
+        let human = join_human(&store, "Unai Esteibar", "u@example.com");
+        join_agent(&store, "Tenex");
+        apply(
+            &store,
+            &Actor::Member(human.clone()),
+            Command::UpdateMember {
+                id: human,
+                name: Some("Unai E".into()),
+                short: None,
+                avatar: None,
+            },
+        )
+        .unwrap();
+        let live = store.members().unwrap();
+
+        store.rebuild_projections().unwrap();
+
+        assert_eq!(store.members().unwrap(), live);
+        assert!(store.login_candidate("u@example.com").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_database_refuses_to_change_or_delete_events() {
+        let store = store();
+        join_agent(&store, "Tenex");
+        for sql in ["UPDATE events SET kind = 'x'", "DELETE FROM events"] {
+            assert!(store.raw_exec_for_tests(sql).is_err(), "{sql}");
+        }
+        assert_eq!(store.events_after(0, 10).unwrap().len(), 1);
+    }
+}

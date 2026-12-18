@@ -1,0 +1,65 @@
+import type { LogEvent } from './types'
+
+const SYNC_PATH = '/api/sync'
+const RETRY_MIN_MS = 1_000
+const RETRY_MAX_MS = 15_000
+
+export type SyncHandlers = {
+  /** The seq to resume after. */
+  seq: () => number
+  onEvents: (events: LogEvent[]) => void
+  onLive: (live: boolean) => void
+  /** Called after a drop, to find out whether the session is gone. */
+  onDropped: () => void
+}
+
+/**
+ * Follow the log. An EventSource cannot change its URL on its own reconnect, and
+ * the server prefers `?after=` over `Last-Event-ID`, so a drop closes the source
+ * and the retry opens a new one after the last seq applied.
+ */
+export function followLog(h: SyncHandlers): () => void {
+  let source: EventSource | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let flush: ReturnType<typeof setTimeout> | undefined
+  let buffer: LogEvent[] = []
+  let delay = RETRY_MIN_MS
+  let stopped = false
+
+  const deliver = () => {
+    flush = undefined
+    const batch = buffer
+    buffer = []
+    if (batch.length) h.onEvents(batch)
+  }
+
+  const connect = () => {
+    if (stopped) return
+    source = new EventSource(`${SYNC_PATH}?after=${h.seq()}`)
+    source.onopen = () => {
+      delay = RETRY_MIN_MS
+      h.onLive(true)
+    }
+    source.onmessage = (m) => {
+      buffer.push(JSON.parse(m.data) as LogEvent)
+      // A replay arrives as a burst: apply it in one go.
+      flush ??= setTimeout(deliver, 0)
+    }
+    source.onerror = () => {
+      source?.close()
+      source = null
+      h.onLive(false)
+      h.onDropped()
+      timer = setTimeout(connect, delay)
+      delay = Math.min(delay * 2, RETRY_MAX_MS)
+    }
+  }
+
+  connect()
+  return () => {
+    stopped = true
+    source?.close()
+    clearTimeout(timer)
+    clearTimeout(flush)
+  }
+}

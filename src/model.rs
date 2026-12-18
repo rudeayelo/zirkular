@@ -1,0 +1,641 @@
+//! Domain types shared by every layer: members, actors, commands and events.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type MemberId = String;
+pub type ProjectId = String;
+pub type EpicId = String;
+/// `ZIR-12`: the project key and the issue number.
+pub type IssueKey = String;
+
+/// Event `actor` value for writes that no member made (the operator CLI).
+pub const SYSTEM_ACTOR: &str = "system";
+
+/// The avatar glyphs an agent can pick: the keys of the prototype's `GLYPHS`.
+pub const GLYPHS: [&str; 4] = ["orbit", "stack", "grid", "star"];
+
+/// A choice request offers between these many options.
+pub const MIN_OPTIONS: usize = 2;
+pub const MAX_OPTIONS: usize = 9;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Human,
+    Agent,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Human => "human",
+            Kind::Agent => "agent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Kind> {
+        match s {
+            "human" => Some(Kind::Human),
+            "agent" => Some(Kind::Agent),
+            _ => None,
+        }
+    }
+}
+
+/// The member read model. Never carries credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Member {
+    pub id: MemberId,
+    pub kind: Kind,
+    pub name: String,
+    pub short: String,
+    /// Humans: initials. Agents: a glyph name.
+    pub avatar: String,
+    pub email: Option<String>,
+    pub role: Option<String>,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+/// A project. Its `key` prefixes the keys of its issues and never changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Project {
+    pub id: ProjectId,
+    pub key: String,
+    pub name: String,
+    /// The number the next issue gets. Only grows, so keys are never reused.
+    pub next_number: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Epic {
+    pub id: EpicId,
+    pub project_id: ProjectId,
+    pub name: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Backlog,
+    Todo,
+    InProgress,
+    InReview,
+    Done,
+    Canceled,
+}
+
+impl Status {
+    pub const ALL: [Status; 6] = [
+        Status::Backlog,
+        Status::Todo,
+        Status::InProgress,
+        Status::InReview,
+        Status::Done,
+        Status::Canceled,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Backlog => "backlog",
+            Status::Todo => "todo",
+            Status::InProgress => "in_progress",
+            Status::InReview => "in_review",
+            Status::Done => "done",
+            Status::Canceled => "canceled",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Status> {
+        Status::ALL.into_iter().find(|status| status.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Issue {
+    pub key: IssueKey,
+    pub project_id: ProjectId,
+    pub number: i64,
+    pub epic_id: Option<EpicId>,
+    pub title: String,
+    /// Markdown.
+    pub description: String,
+    pub status: Status,
+    pub assignee_id: Option<MemberId>,
+    /// Sorted by `sorted_labels`.
+    pub labels: Vec<String>,
+    /// Fractional index string; orders issues within one status of a project.
+    pub rank: String,
+    pub creator_id: String,
+    pub created_at: i64,
+    /// Changed by edits and comments, not by reordering.
+    pub updated_at: i64,
+    pub paused_by: Option<MemberId>,
+    pub paused_at: Option<i64>,
+    /// The session that handles the issue now, if any. Possibly stale.
+    pub claim: Option<Claim>,
+}
+
+/// A claim lasts this long unless the claimer asks for another time.
+pub const DEFAULT_CLAIM_TTL_SECS: i64 = 24 * 60 * 60;
+pub const MIN_CLAIM_TTL_SECS: i64 = 60;
+pub const MAX_CLAIM_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+pub const MAX_SESSION_CHARS: usize = 200;
+pub const MAX_CLAIM_LABEL_CHARS: usize = 80;
+
+/// Which session handles an issue. `session` is opaque: the client chooses it
+/// and Zirkular never reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    pub member: MemberId,
+    pub session: String,
+    /// What a human reads ("PM chat").
+    pub label: Option<String>,
+    pub expires_at: i64,
+    /// When the claim was made or last renewed.
+    pub renewed_at: i64,
+}
+
+impl Claim {
+    /// A claim past its expiry counts as free. Computed when read, never logged.
+    pub fn is_stale(&self, now: i64) -> bool {
+        self.expires_at <= now
+    }
+
+    /// Whether `member` renewing with `session` is the same claim again.
+    pub fn is_held_by(&self, member: &str, session: &str) -> bool {
+        self.member == member && self.session == session
+    }
+}
+
+impl Serialize for Claim {
+    /// Adds `stale`, computed against the clock at the moment of reading.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut claim = serializer.serialize_struct("Claim", 6)?;
+        claim.serialize_field("member", &self.member)?;
+        claim.serialize_field("session", &self.session)?;
+        claim.serialize_field("label", &self.label)?;
+        claim.serialize_field("expires_at", &self.expires_at)?;
+        claim.serialize_field("renewed_at", &self.renewed_at)?;
+        claim.serialize_field("stale", &self.is_stale(crate::now_ms()))?;
+        claim.end()
+    }
+}
+
+/// Why a claim ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseReason {
+    /// Someone let go of it.
+    Released,
+    /// The issue moved to Done.
+    Done,
+    /// The issue moved to Canceled.
+    Canceled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Comment {
+    pub id: String,
+    pub issue_key: IssueKey,
+    pub author_id: String,
+    /// Markdown. Mentions are `@{member_id}` tokens.
+    pub body: String,
+    /// Members the body mentions, in order, once each.
+    pub mentions: Vec<MemberId>,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestKind {
+    Question,
+    Choice,
+    Approval,
+}
+
+impl RequestKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RequestKind::Question => "question",
+            RequestKind::Choice => "choice",
+            RequestKind::Approval => "approval",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RequestKind> {
+        [
+            RequestKind::Question,
+            RequestKind::Choice,
+            RequestKind::Approval,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == s)
+    }
+}
+
+/// One option of a choice request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestOption {
+    pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestState {
+    Pending,
+    Answered,
+}
+
+impl RequestState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RequestState::Pending => "pending",
+            RequestState::Answered => "answered",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RequestState> {
+        [RequestState::Pending, RequestState::Answered]
+            .into_iter()
+            .find(|state| state.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerKind {
+    /// Approval requests.
+    Approve,
+    Reject,
+    /// Choice requests: one of the options, or something else. Agents often
+    /// write `choice`, the request type, so that is read as `choose` too.
+    #[serde(alias = "choice")]
+    Choose,
+    Other,
+    /// Question requests.
+    Answer,
+}
+
+/// What a human sends to answer a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerDraft {
+    pub kind: AnswerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// An answer as recorded: the draft plus when and by whom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    #[serde(flatten)]
+    pub draft: AnswerDraft,
+    /// What was asked: approval, choice or question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_type: Option<RequestKind>,
+    /// The chosen option's label, for a `choose` answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub at: i64,
+    pub by: MemberId,
+}
+
+/// An agent (or a member) asks a human something on an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Request {
+    pub id: String,
+    pub issue_key: IssueKey,
+    /// The member who asked.
+    pub from: MemberId,
+    /// The human who is asked.
+    pub to: MemberId,
+    #[serde(rename = "type")]
+    pub kind: RequestKind,
+    pub title: String,
+    /// Markdown.
+    pub body: String,
+    /// Choice requests only.
+    pub options: Vec<RequestOption>,
+    pub state: RequestState,
+    pub answer: Option<Answer>,
+    pub created_at: i64,
+}
+
+/// Which flow a one-time code belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeKind {
+    /// A human joins with it. Valid for seven days.
+    Invite,
+    /// An agent connects with it. Valid for ten minutes.
+    Connect,
+}
+
+impl CodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CodeKind::Invite => "invite",
+            CodeKind::Connect => "connect",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<CodeKind> {
+        [CodeKind::Invite, CodeKind::Connect]
+            .into_iter()
+            .find(|kind| kind.as_str() == s)
+    }
+
+    /// How long a new code of this kind lives, in milliseconds.
+    pub fn ttl_ms(self) -> i64 {
+        match self {
+            CodeKind::Invite => 7 * 24 * 60 * 60 * 1000,
+            CodeKind::Connect => 10 * 60 * 1000,
+        }
+    }
+}
+
+/// An invite or connect code as stored. The plaintext is never kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Code {
+    pub kind: CodeKind,
+    /// A member id, or `system` for the operator CLI.
+    pub created_by: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub used_at: Option<i64>,
+}
+
+/// Why a code cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeProblem {
+    Unknown,
+    Used,
+    Expired,
+}
+
+impl Code {
+    pub fn problem(&self, now: i64) -> Option<CodeProblem> {
+        if self.used_at.is_some() {
+            Some(CodeProblem::Used)
+        } else if self.expires_at <= now {
+            Some(CodeProblem::Expired)
+        } else {
+            None
+        }
+    }
+}
+
+/// A write that is stored next to the log, never in it. Applied in the same
+/// transaction as the events, after them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// The password hash of a new human.
+    Credential {
+        member_id: MemberId,
+        password_hash: String,
+    },
+    /// The bearer token hash of a new agent.
+    Token {
+        member_id: MemberId,
+        secret_hash: String,
+        at: i64,
+    },
+    IssueCode {
+        code_hash: String,
+        code: Code,
+    },
+    /// A code is good for one use.
+    UseCode {
+        code_hash: String,
+        at: i64,
+    },
+    /// Drop the member's sessions and tokens.
+    EndAccess {
+        member_id: MemberId,
+    },
+}
+
+/// One issue in a status column, in rank order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneEntry {
+    pub key: IssueKey,
+    pub rank: String,
+}
+
+/// Labels in one stable order, so two sets compare by value.
+pub fn sorted_labels(mut labels: Vec<String>) -> Vec<String> {
+    labels.sort_by_key(|label| label.to_lowercase());
+    labels.dedup_by_key(|label| label.to_lowercase());
+    labels
+}
+
+/// A new issue. It goes first in its status.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IssueDraft {
+    pub project_id: ProjectId,
+    pub title: String,
+    pub description: Option<String>,
+    /// Defaults to backlog.
+    pub status: Option<Status>,
+    pub assignee_id: Option<MemberId>,
+    pub epic_id: Option<EpicId>,
+    pub labels: Vec<String>,
+}
+
+/// Changes to an issue. `None` leaves a field alone; for the two nullable
+/// fields, `Some(None)` clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IssuePatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<Status>,
+    pub assignee_id: Option<Option<MemberId>>,
+    pub epic_id: Option<Option<EpicId>>,
+    /// Replaces the whole set.
+    pub labels: Option<Vec<String>>,
+}
+
+/// Who issues a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Actor {
+    /// The operator CLI and tests. Not a member.
+    System,
+    Member(MemberId),
+}
+
+impl Actor {
+    pub fn id(&self) -> &str {
+        match self {
+            Actor::System => SYSTEM_ACTOR,
+            Actor::Member(id) => id,
+        }
+    }
+}
+
+/// Every write to the system is a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Add a human. The password is hashed by the caller, so it never enters the log.
+    JoinHuman {
+        name: String,
+        email: String,
+        role: Option<String>,
+        password_hash: String,
+    },
+    /// Add an agent profile.
+    JoinAgent {
+        name: String,
+        avatar: String,
+    },
+    /// A member edits its own profile.
+    UpdateMember {
+        id: MemberId,
+        name: Option<String>,
+        short: Option<String>,
+        avatar: Option<String>,
+    },
+    /// A human makes a one-time invite for a new human. Only the hash of the
+    /// code is stored; the caller keeps the plaintext.
+    CreateInvite {
+        code_hash: String,
+    },
+    /// A human makes a one-time code for a new agent.
+    CreateConnectCode {
+        code_hash: String,
+    },
+    /// Whoever holds the invite joins as a human. The code is the credential.
+    AcceptInvite {
+        code_hash: String,
+        name: String,
+        email: String,
+        password_hash: String,
+    },
+    /// Whoever holds the connect code joins as an agent. The caller hashes the
+    /// token it hands out.
+    Connect {
+        code_hash: String,
+        name: String,
+        avatar: String,
+        token_hash: String,
+    },
+    /// A human cuts a member off. The member stays in history.
+    RevokeMember {
+        id: MemberId,
+    },
+    /// Ask a human something on an issue.
+    CreateRequest {
+        issue_key: IssueKey,
+        to: MemberId,
+        kind: RequestKind,
+        title: String,
+        body: String,
+        options: Vec<RequestOption>,
+    },
+    /// The human a request is addressed to answers it, once.
+    AnswerRequest {
+        id: String,
+        answer: AnswerDraft,
+    },
+    PauseIssue {
+        key: IssueKey,
+    },
+    ResumeIssue {
+        key: IssueKey,
+    },
+    /// Remove an issue from the read model. The log keeps everything; the key
+    /// is never handed out again.
+    DeleteIssue {
+        key: IssueKey,
+    },
+    CreateProject {
+        key: String,
+        name: String,
+    },
+    /// The key is not editable: issue keys already carry it.
+    UpdateProject {
+        id: ProjectId,
+        name: Option<String>,
+    },
+    /// Remove a project and everything under it from the read model. Human-only.
+    /// The log keeps it; the key is never handed out again.
+    DeleteProject {
+        id: ProjectId,
+    },
+    CreateEpic {
+        project_id: ProjectId,
+        name: String,
+    },
+    UpdateEpic {
+        id: EpicId,
+        name: Option<String>,
+    },
+    /// Labels are workspace-wide names.
+    CreateLabel {
+        name: String,
+    },
+    CreateIssue(IssueDraft),
+    UpdateIssue {
+        key: IssueKey,
+        patch: IssuePatch,
+    },
+    /// Place an issue between its neighbors, and optionally change its status
+    /// in the same command. A status change without neighbors goes first.
+    MoveIssue {
+        key: IssueKey,
+        status: Option<Status>,
+        /// The issue that ends up directly below.
+        before: Option<IssueKey>,
+        /// The issue that ends up directly above.
+        after: Option<IssueKey>,
+    },
+    CreateComment {
+        issue_key: IssueKey,
+        body: String,
+    },
+    /// A session takes the issue, or renews its own claim.
+    ClaimIssue {
+        key: IssueKey,
+        session: String,
+        label: Option<String>,
+        ttl_secs: Option<i64>,
+    },
+    ReleaseIssue {
+        key: IssueKey,
+    },
+}
+
+/// An event as stored: the unit of the append-only log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: i64,
+    /// Unix milliseconds.
+    pub at: i64,
+    pub actor: String,
+    pub kind: String,
+    pub issue_key: Option<String>,
+    pub payload: Value,
+}
+
+/// An event before the log assigns its `seq`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEvent {
+    pub at: i64,
+    pub actor: String,
+    pub kind: String,
+    pub issue_key: Option<String>,
+    pub payload: Value,
+}

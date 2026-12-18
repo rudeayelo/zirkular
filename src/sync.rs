@@ -1,0 +1,113 @@
+//! `GET /api/sync`: the event log as server-sent events.
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::response::sse::{Event as Message, KeepAlive, Sse};
+use futures_util::stream::{self, Stream};
+use serde::Deserialize;
+use tokio::sync::watch;
+
+use crate::error::{Error, Result};
+use crate::model::Event;
+use crate::server::{blocking, AppState, Auth};
+use crate::store::Store;
+
+/// Events read from the log per query while replaying.
+const REPLAY_CHUNK: usize = 500;
+/// How often to look at the log when nothing in this process wrote to it, for
+/// writers in other processes (the seed command).
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const KEEP_ALIVE_TEXT: &str = "keep-alive";
+const LAST_EVENT_ID: &str = "last-event-id";
+
+#[derive(Deserialize)]
+pub struct SyncQuery {
+    after: Option<i64>,
+}
+
+pub async fn sync(
+    _auth: Auth,
+    State(state): State<AppState>,
+    query: std::result::Result<Query<SyncQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = std::result::Result<Message, Infallible>>>> {
+    let Query(SyncQuery { after }) =
+        query.map_err(|e| Error::Invalid(format!("bad query: {}", e.body_text())))?;
+    // A reconnecting EventSource resumes from the id of the last message.
+    let after = after
+        .or_else(|| {
+            headers
+                .get(LAST_EVENT_ID)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse().ok())
+        })
+        .unwrap_or(0)
+        .max(0);
+    let follower = Follower {
+        store: state.store.clone(),
+        hub: state.hub.clone(),
+        closing: state.hub.closing(),
+        after,
+        pending: VecDeque::new(),
+    };
+    let messages = stream::unfold(follower, Follower::next_message);
+    Ok(Sse::new(messages).keep_alive(
+        KeepAlive::new()
+            .interval(KEEP_ALIVE_INTERVAL)
+            .text(KEEP_ALIVE_TEXT),
+    ))
+}
+
+struct Follower {
+    store: Arc<dyn Store>,
+    hub: Arc<crate::hub::Hub>,
+    closing: watch::Receiver<bool>,
+    /// The seq of the last event handed out.
+    after: i64,
+    pending: VecDeque<Event>,
+}
+
+impl Follower {
+    async fn next_message(mut self) -> Option<(std::result::Result<Message, Infallible>, Self)> {
+        loop {
+            if let Some(event) = self.pending.pop_front() {
+                self.after = event.seq;
+                let message = Message::default()
+                    .id(event.seq.to_string())
+                    .json_data(&event)
+                    .unwrap_or_else(|_| Message::default().comment("unserializable event"));
+                return Some((Ok(message), self));
+            }
+            if *self.closing.borrow() {
+                return None;
+            }
+            // Register for wake-ups before reading, so a write between the
+            // read and the wait is not missed.
+            let hub = self.hub.clone();
+            let mut written = std::pin::pin!(hub.next_write());
+            written.as_mut().enable();
+
+            let (store, after) = (self.store.clone(), self.after);
+            match blocking(move || store.events_after(after, REPLAY_CHUNK)).await {
+                Ok(batch) if !batch.is_empty() => self.pending = batch.into(),
+                Ok(_) => {
+                    tokio::select! {
+                        () = &mut written => {}
+                        () = tokio::time::sleep(POLL_INTERVAL) => {}
+                        _ = self.closing.changed() => {}
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("sync stream ended: {}", e.message());
+                    return None;
+                }
+            }
+        }
+    }
+}

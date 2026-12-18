@@ -1,0 +1,472 @@
+//! HTTP behaviour of invites, connect codes, requests and pausing.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use zirkular::apply::apply;
+use zirkular::auth;
+use zirkular::model::{Actor, Command};
+use zirkular::server::{router, SESSION_COOKIE};
+use zirkular::store::SqliteStore;
+
+const PASSWORD: &str = "correct horse";
+
+#[derive(Clone)]
+enum Credential {
+    None,
+    Bearer(String),
+    Cookie(String),
+}
+
+#[derive(Clone)]
+struct Client {
+    store: Arc<SqliteStore>,
+    credential: Credential,
+}
+
+fn session_secret(res: &axum::response::Response) -> Option<String> {
+    let cookie = res.headers().get(header::SET_COOKIE)?.to_str().ok()?;
+    let pair = cookie.split(';').next()?;
+    let (name, value) = pair.split_once('=')?;
+    (name == SESSION_COOKIE && !value.is_empty()).then(|| value.to_string())
+}
+
+impl Client {
+    fn new() -> Client {
+        Client {
+            store: Arc::new(SqliteStore::open_in_memory().unwrap()),
+            credential: Credential::None,
+        }
+    }
+
+    fn with(&self, credential: Credential) -> Client {
+        Client {
+            store: self.store.clone(),
+            credential,
+        }
+    }
+
+    /// A human made by the operator, logged in with a cookie.
+    async fn human(&self, name: &str, email: &str) -> Client {
+        apply(
+            &*self.store,
+            &Actor::System,
+            Command::JoinHuman {
+                name: name.into(),
+                email: email.into(),
+                role: None,
+                password_hash: auth::hash_password(PASSWORD).unwrap(),
+            },
+        )
+        .unwrap();
+        self.login(email, PASSWORD).await.unwrap()
+    }
+
+    async fn login(&self, email: &str, password: &str) -> Option<Client> {
+        let (res, _) = self
+            .send(
+                "POST",
+                "/api/login",
+                Some(json!({"email": email, "password": password})),
+            )
+            .await;
+        session_secret(&res).map(|s| self.with(Credential::Cookie(s)))
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (axum::response::Response, Value) {
+        let mut req = Request::builder().method(method).uri(path);
+        req = match &self.credential {
+            Credential::None => req,
+            Credential::Bearer(t) => req.header(header::AUTHORIZATION, format!("Bearer {t}")),
+            Credential::Cookie(s) => req.header(header::COOKIE, format!("{SESSION_COOKIE}={s}")),
+        };
+        let body = match body {
+            Some(b) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = router(self.store.clone())
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = res.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (
+            axum::response::Response::from_parts(parts, Body::empty()),
+            json,
+        )
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let (res, json) = self.send(method, path, body).await;
+        (res.status(), json)
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.call("GET", path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call("POST", path, Some(body)).await
+    }
+
+    async fn id(&self) -> String {
+        self.get("/api/me").await.1["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// A new agent through the connect flow, led by this human.
+    async fn connect_agent(&self, name: &str) -> Client {
+        let (status, made) = self.post("/api/connect-codes", json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        let (status, body) = self
+            .with(Credential::None)
+            .post(
+                "/api/connect",
+                json!({"code": made["code"], "name": name, "avatar": "orbit"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        self.with(Credential::Bearer(body["token"].as_str().unwrap().into()))
+    }
+
+    /// `ZIR-1`, made by this member.
+    async fn issue(&self) -> String {
+        let (_, project) = self
+            .post("/api/projects", json!({"key": "ZIR", "name": "Zirkular"}))
+            .await;
+        let (status, issue) = self
+            .post(
+                "/api/issues",
+                json!({"project_id": project["project"]["id"], "title": "T"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{issue}");
+        issue["issue"]["key"].as_str().unwrap().to_string()
+    }
+}
+
+fn error_code(body: &Value) -> &str {
+    body["error"]["code"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_agent_connects_asks_a_choice_and_reads_the_answer_in_its_feed() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let forge = ana.connect_agent("Forge").await;
+    let key = ana.issue().await;
+
+    let (status, made) = forge
+        .post(
+            &format!("/api/issues/{key}/requests"),
+            json!({
+                "to": ana.id().await,
+                "type": "choice",
+                "title": "Which order?",
+                "options": [{"label": "Oldest", "recommended": true}, {"label": "Newest"}],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["request"]["id"].as_str().unwrap();
+
+    let (_, pending) = ana.get("/api/requests?to=me&state=pending").await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+
+    let (status, answered) = ana
+        .post(
+            &format!("/api/requests/{id}/answer"),
+            json!({"kind": "other", "text": "Group by project"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["request"]["state"], "answered");
+
+    let (_, feed) = forge.get("/api/me/events").await;
+    let reply = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "request.answered")
+        .expect("the agent sees the answer");
+    assert_eq!(reply["payload"]["text"], "Group by project");
+
+    let (_, detail) = ana.get(&format!("/api/issues/{key}")).await;
+    assert_eq!(detail["requests"][0]["answer"]["kind"], "other");
+    let (_, snapshot) = ana.get("/api/snapshot").await;
+    assert_eq!(snapshot["requests"].as_array().unwrap().len(), 1);
+    let (_, none_pending) = ana.get("/api/requests?to=me&state=pending").await;
+    assert!(none_pending.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn agents_cannot_answer_pause_resume_invite_connect_or_revoke() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let forge = ana.connect_agent("Forge").await;
+    let key = ana.issue().await;
+    let (_, made) = forge
+        .post(
+            &format!("/api/issues/{key}/requests"),
+            json!({"to": ana.id().await, "type": "question", "title": "Why?"}),
+        )
+        .await;
+    let id = made["request"]["id"].as_str().unwrap();
+    let forge_id = forge.id().await;
+
+    let attempts = [
+        (
+            "POST",
+            format!("/api/requests/{id}/answer"),
+            json!({"kind": "answer", "text": "x"}),
+        ),
+        ("POST", format!("/api/issues/{key}/pause"), json!({})),
+        ("POST", format!("/api/issues/{key}/resume"), json!({})),
+        ("POST", "/api/invites".to_string(), json!({})),
+        ("POST", "/api/connect-codes".to_string(), json!({})),
+        ("POST", format!("/api/members/{forge_id}/revoke"), json!({})),
+    ];
+    for (method, path, body) in attempts {
+        let (status, body) = forge.call(method, &path, Some(body)).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::FORBIDDEN, "human_only"),
+            "{method} {path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pausing_shows_who_and_when_and_writes_stay_open() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let forge = ana.connect_agent("Forge").await;
+    let key = ana.issue().await;
+
+    let (status, paused) = ana
+        .post(&format!("/api/issues/{key}/pause"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["issue"]["paused_by"], ana.id().await);
+    assert!(paused["issue"]["paused_at"].is_i64());
+
+    let (status, _) = forge
+        .post(
+            &format!("/api/issues/{key}/comments"),
+            json!({"body": "still here"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, resumed) = ana
+        .post(&format!("/api/issues/{key}/resume"), json!({}))
+        .await;
+    assert!(resumed["issue"]["paused_by"].is_null());
+}
+
+#[tokio::test]
+async fn an_invite_makes_a_second_human_who_can_log_in() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let (status, invite) = ana.post("/api/invites", json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{invite}");
+    let code = invite["code"].as_str().unwrap();
+    assert!(invite["url"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("/invite/{code}")));
+
+    let nobody = app.with(Credential::None);
+    let (status, seen) = nobody.get(&format!("/api/invites/{code}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen["valid"], true);
+    assert_eq!(seen["invited_by"]["name"], "Ana Ruiz");
+
+    let join = json!({"name": "Bo Lee", "email": "bo@example.com", "password": "another horse"});
+    let (res, body) = nobody
+        .send(
+            "POST",
+            &format!("/api/invites/{code}/accept"),
+            Some(join.clone()),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CREATED, "{body}");
+    let bo = app.with(Credential::Cookie(session_secret(&res).expect("logged in")));
+    assert_eq!(bo.get("/api/me").await.1["name"], "Bo Lee");
+    assert!(app.login("bo@example.com", "another horse").await.is_some());
+
+    let (status, again) = nobody
+        .post(&format!("/api/invites/{code}/accept"), join)
+        .await;
+    assert_eq!(
+        (status, error_code(&again)),
+        (StatusCode::CONFLICT, "conflict")
+    );
+    let (_, used) = nobody.get(&format!("/api/invites/{code}")).await;
+    assert_eq!(
+        (used["valid"].clone(), used["reason"].clone()),
+        (json!(false), json!("used"))
+    );
+}
+
+#[tokio::test]
+async fn connect_checks_the_code_and_the_glyph() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let (_, made) = ana.post("/api/connect-codes", json!({})).await;
+    let code = made["code"].as_str().unwrap();
+    let nobody = app.with(Credential::None);
+
+    let (status, body) = nobody
+        .post(
+            "/api/connect",
+            json!({"code": code, "name": "Forge", "avatar": "banana"}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable")
+    );
+    let (status, body) = nobody
+        .post(
+            "/api/connect",
+            json!({"code": "ZZZ-ZZZ", "name": "Forge", "avatar": "orbit"}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "not_found")
+    );
+    // The refused attempts did not spend the code.
+    let (status, ok) = nobody
+        .post(
+            "/api/connect",
+            json!({"code": code, "name": "Forge", "avatar": "star"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ok}");
+    assert_eq!(ok["member"]["kind"], "agent");
+}
+
+#[tokio::test]
+async fn revoking_an_agent_makes_its_token_fail_but_keeps_its_history() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let forge = ana.connect_agent("Forge").await;
+    let key = ana.issue().await;
+    forge
+        .post(
+            &format!("/api/issues/{key}/comments"),
+            json!({"body": "hello"}),
+        )
+        .await;
+    let forge_id = forge.id().await;
+
+    let (status, body) = ana
+        .post(&format!("/api/members/{forge_id}/revoke"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["member"]["revoked_at"].is_i64());
+
+    let (status, _) = forge.get("/api/me").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, detail) = ana.get(&format!("/api/issues/{key}")).await;
+    assert_eq!(detail["comments"][0]["author_id"], forge_id);
+    let (status, body) = ana
+        .call(
+            "PATCH",
+            &format!("/api/issues/{key}"),
+            Some(json!({"assignee_id": forge_id})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable")
+    );
+}
+
+#[tokio::test]
+async fn members_edit_only_their_own_profile() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let forge = ana.connect_agent("Forge").await;
+    let forge_id = forge.id().await;
+
+    let (status, body) = forge
+        .call(
+            "PATCH",
+            &format!("/api/members/{forge_id}"),
+            Some(json!({"name": "Forge 2", "avatar": "grid"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["member"]["avatar"], "grid");
+
+    let (status, body) = ana
+        .call(
+            "PATCH",
+            &format!("/api/members/{forge_id}"),
+            Some(json!({"name": "Mine now"})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    let (status, body) = forge
+        .call(
+            "PATCH",
+            &format!("/api/members/{forge_id}"),
+            Some(json!({"avatar": "banana"})),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable")
+    );
+}
+
+#[tokio::test]
+async fn a_choice_answer_may_say_choice_for_choose() {
+    let app = Client::new();
+    let ana = app.human("Ana Ruiz", "ana@example.com").await;
+    let forge = ana.connect_agent("Forge").await;
+    let key = ana.issue().await;
+    let (_, made) = forge
+        .post(
+            &format!("/api/issues/{key}/requests"),
+            json!({
+                "to": ana.id().await,
+                "type": "choice",
+                "title": "Which order?",
+                "options": [{"label": "Oldest"}, {"label": "Newest"}],
+            }),
+        )
+        .await;
+    let id = made["request"]["id"].as_str().unwrap();
+
+    let (status, answered) = ana
+        .post(
+            &format!("/api/requests/{id}/answer"),
+            json!({"kind": "choice", "index": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["request"]["answer"]["kind"], "choose");
+    assert_eq!(answered["request"]["answer"]["label"], "Newest");
+}

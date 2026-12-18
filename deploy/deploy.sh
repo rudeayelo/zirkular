@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Deploy the release binary to one environment on this host (systemd user units), with a health check and rollback.
+#   deploy/deploy.sh prod|pre|test      (environments: deploy/lib.sh)
+# Order: back up the database (prod, test) -> keep the current binary as bin/zirkular.prev ->
+# install the new one -> restart -> poll /api/health for the new build's SHA (~20 s).
+# On failure the previous binary is restored, restarted and checked, and the script exits 1.
+# Migrations are additive and an older binary ignores newer schema versions, so a binary
+# rollback is enough; the backup is there if data must be restored by hand.
+# ZK_EXPECT_SHA overrides the expected SHA (to rehearse a failed deploy).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. deploy/lib.sh
+load_env "${1:?usage: deploy.sh prod|pre|test}"
+
+new=target/release/zirkular
+[ -x "$new" ] || { echo "no $new: run just build" >&2; exit 2; }
+expected="${ZK_EXPECT_SHA:-$("$new" version)}"
+
+mkdir -p "$home/bin"
+backup_file="none"
+if [ "$backup" = yes ] && [ -f "$home/zirkular.db" ]; then
+  mkdir -p "$backups" && chmod 700 "$backups"
+  backup_file="$backups/$(date +%Y%m%d-%H%M%S).db"
+  sqlite3 "$home/zirkular.db" ".backup '$backup_file'"
+  ls -1t "$backups"/*.db | tail -n +31 | xargs -r rm --   # keep the last 30
+  echo "backup: $backup_file"
+fi
+
+had_current=no
+if [ -f "$bin" ]; then
+  had_current=yes
+  cp -p "$bin" "$bin.prev.new" && mv "$bin.prev.new" "$prev"
+fi
+install -m 755 "$new" "$bin.new"
+mv "$bin.new" "$bin"
+ZIRKULAR_HOME="$home" "$bin" init >/dev/null
+install_unit
+systemctl --user enable "$name.service" >/dev/null 2>&1
+restart_service
+if [ "$route" = yes ] && [ -n "${ZK_ROUTE_CMD:-}" ]; then eval "$ZK_ROUTE_CMD" >/dev/null; fi
+
+if wait_healthy "$expected"; then
+  echo "deployed $env: sha $expected healthy on 127.0.0.1:$port ($health_body)"
+  echo "DEPLOY_RESULT env=$env sha=$expected backup=$backup_file"
+  exit 0
+fi
+
+echo "ERROR: $env did not become healthy with sha $expected within ${HEALTH_WAIT_SECONDS}s (last: $health_body)" >&2
+if [ "$had_current" = no ]; then
+  echo "ERROR: there was no previous binary to roll back to; $env is down." >&2
+  exit 1
+fi
+if swap_back; then
+  echo "ROLLED BACK $env to sha $running_sha, healthy again. The failed build is kept as $prev." >&2
+else
+  echo "ERROR: rollback to sha ${running_sha:-?} is NOT healthy either ($health_body). Check: journalctl --user -u $name.service" >&2
+fi
+echo "Pre-deploy database backup: $backup_file (restore by hand only if data is damaged)." >&2
+exit 1
