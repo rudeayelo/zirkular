@@ -8,7 +8,7 @@ import { Icon } from '../ui/icons'
 import { IconMore } from '../ui/icons-more'
 import { filterItems, MenuRow, type MenuConfig, type MenuItem } from '../ui/menu'
 import '../styles/ctxmenu.css'
-import { copyBranchName, copyKey, copyLink, deleteFromList } from './actions'
+import { copyKey, copyLink, deleteFromList } from './actions'
 import { stepActive } from './nav'
 import { headingForSubmenu, type Box, type Point, type Side } from './safeTriangle'
 import {
@@ -48,7 +48,6 @@ const ROWS: CtxRow[][] = [
   [
     { id: 'link', label: 'Copy link', lead: <Icon name="link" />, run: (k) => void copyLink(k) },
     { id: 'key', label: 'Copy key', lead: <IconMore name="hash" />, run: (k) => void copyKey(k) },
-    { id: 'branch', label: 'Copy branch name', lead: <IconMore name="git-branch" />, run: (k) => void copyBranchName(k) },
   ],
   [{ id: 'delete', label: 'Delete issue', lead: <Icon name="trash-2" />, run: (k) => deleteFromList(k) }],
 ]

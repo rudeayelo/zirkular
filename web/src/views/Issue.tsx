@@ -24,7 +24,6 @@ import { Composer } from './Composer'
 import { ReqCard, ASKS } from './requests'
 import { removeIssue } from './removeIssue'
 import { activityItems, type ActivityItem } from './activity'
-import { branchName } from './issue/branch'
 import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
@@ -34,7 +33,6 @@ import { addRelation, openPasteRow, PrActivity, PullRequestsRail, RelationsRail,
 
 const MORE_COPY_LINK = 'copy-link'
 const MORE_COPY_KEY = 'copy-key'
-const MORE_COPY_BRANCH = 'copy-branch'
 const MORE_PAUSE = 'pause'
 const MORE_ADD_RELATION = 'add-relation'
 const MORE_LINK_PR = 'link-pr'
@@ -281,7 +279,6 @@ export function Issue() {
     void copyText(text).then((ok) => showToast(ok ? done : 'Copy failed', ok ? 'link' : 'x'))
   const copyLink = () => copy(window.location.href, 'Link copied')
   const copyKey = () => copy(issue.key, 'Key copied')
-  const copyBranch = () => copy(branchName(issue.key, issue.title), 'Branch name copied')
   // Copy actions, Pause and Delete. A phone has no rail, so its sheet also holds the two links the rail would show when empty.
   const openMore = (anchor: Element) => {
     const phone = isMobile()
@@ -293,7 +290,6 @@ export function Issue() {
       items: [
         { id: MORE_COPY_LINK, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
         { id: MORE_COPY_KEY, label: 'Copy key', lead: <Icon name="hash" size="sm" /> },
-        { id: MORE_COPY_BRANCH, label: 'Copy branch name', lead: <Icon name="git-branch" size="sm" /> },
         ...(phone
           ? [
               { id: MORE_ADD_RELATION, label: 'Add relation', lead: <Icon name="plus" size="sm" /> },
@@ -309,7 +305,6 @@ export function Issue() {
       onPick: (id) => {
         if (id === MORE_COPY_LINK) copyLink()
         else if (id === MORE_COPY_KEY) copyKey()
-        else if (id === MORE_COPY_BRANCH) copyBranch()
         // The picker closes itself after this returns, so a second one waits a beat.
         else if (id === MORE_ADD_RELATION) setTimeout(() => addRelation(anchor, issue.key))
         else if (id === MORE_LINK_PR) openPasteRow(issue.key)
@@ -333,7 +328,6 @@ export function Issue() {
           <>
             {copyButton('link', 'Copy link', copyLink)}
             {copyButton('hash', 'Copy key', copyKey)}
-            {copyButton('git-branch', 'Copy branch name', copyBranch)}
           </>
         }
       />
