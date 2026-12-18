@@ -426,6 +426,8 @@
   /* on a phone the same row floats over the bottom edge until you scroll to it, then rests
      in place; while the keyboard is up it stays in place, out of the way */
   .rq-d-actions{position:sticky;bottom:0;z-index:5;margin:20px -16px 0;padding:0 16px calc(12px + env(safe-area-inset-bottom))}
+  /* in a request card on an issue the row spans the card, whose padding is 12px */
+  .req .rq-d-actions{margin-inline:-12px;padding-inline:12px}
   .rq-d-actions-row{min-height:0;padding-top:10px;gap:10px}
   .rq-d-actions-row > .btn{height:42px;font-size:14px;flex:0 0 auto;min-width:120px}
   .rq-d-actions.decide .rq-d-actions-row .sp{display:none}
