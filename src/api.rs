@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::coalesce;
 use crate::error::{Error, Result};
 use crate::model::{Command, Event, IssueDraft, IssuePatch, LinkRef, Member, Status};
+use crate::relations;
 use crate::server::{blocking, json_body, AppState, Auth};
 use crate::store::{AssigneeFilter, Feed, IssueFilter, Snapshot};
 
@@ -319,6 +320,10 @@ struct IssueQuery {
     label: Option<String>,
     /// `true`: an active claim. `false`: none, or a stale one.
     claimed: Option<bool>,
+    /// `true`: some blocker is open. `false`: none is.
+    blocked: Option<bool>,
+    /// The key of a parent: only its sub-issues.
+    parent: Option<String>,
 }
 
 async fn issues(
@@ -374,6 +379,16 @@ async fn issues(
             assignee,
             label,
             claimed: q.claimed,
+            blocked: q.blocked,
+            parent: match &q.parent {
+                Some(p) => Some(
+                    store
+                        .issue(&normalized_key(p))?
+                        .ok_or_else(|| not_found("issue", p))?
+                        .key,
+                ),
+                None => None,
+            },
         })
     })
     .await?;
@@ -440,20 +455,25 @@ async fn issue(
 ) -> Result<Json<Value>> {
     let key = normalized_key(&key);
     let store = state.store.clone();
-    let (issue, comments, requests, history) = blocking(move || {
+    let (issue, comments, requests, history, relations) = blocking(move || {
         let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
         let comments = store.comments(&key)?;
         let requests = store.issue_requests(&key)?;
         let history = coalesce::history(&*store, &key)?;
-        Ok((issue, comments, requests, history))
+        let relations = relations::view(&*store, &issue)?;
+        Ok((issue, comments, requests, history, relations))
     })
     .await?;
-    Ok(Json(json!({
+    let mut page = json!({
         "issue": issue,
         "comments": comments,
         "requests": requests,
         "history": history,
-    })))
+    });
+    if let (Some(page), Value::Object(links)) = (page.as_object_mut(), relations) {
+        page.extend(links);
+    }
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]

@@ -959,7 +959,25 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
                 "/comments",
                 json!({"key": "ZIR-2", "body": "hello"}),
             ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-3", "add_links": [{"relation": "blocks", "key": "ZIR-2"}, {"relation": "parent", "key": "ZIR-1"}]}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-1", "status": "done", "close_sub_issues": true}),
+            ),
             // Rejected, and the same way by both:
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "add_links": [{"relation": "blocks", "key": "ZIR-3"}]}),
+            ),
             (
                 "update_issue",
                 "PATCH",
@@ -1027,7 +1045,9 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
             })
             .collect();
         let (_, detail) = server.rest(&forge, "GET", "/api/issues/ZIR-2", None).await;
+        let blocked_by = detail["blocked_by"].clone();
         let mut issue = detail["issue"].clone();
+        issue["blocked_by"] = blocked_by;
         for volatile in [
             "created_at",
             "updated_at",

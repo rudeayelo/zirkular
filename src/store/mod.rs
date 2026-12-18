@@ -148,6 +148,10 @@ pub struct IssueFilter {
     pub label: Option<String>,
     /// `Some(true)`: has an active claim. `Some(false)`: none, or a stale one.
     pub claimed: Option<bool>,
+    /// `Some(true)`: some blocker is still open. `Some(false)`: none is.
+    pub blocked: Option<bool>,
+    /// The sub-issues of this issue key.
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

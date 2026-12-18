@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod mentions;
 pub mod model;
 pub mod rank;
+pub mod relations;
 pub mod seed;
 pub mod store;
 pub mod sync;
