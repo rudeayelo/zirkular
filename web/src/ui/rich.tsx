@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react'
+import { IssueRef } from './issue-ref'
 import { Mention } from './people'
 import { parseMarkdown, type Block, type Inline } from './markdown'
 
@@ -23,6 +24,8 @@ const inline = (nodes: Inline[]): ReactNode =>
         )
       case 'mention':
         return <Mention key={k} id={n.id} />
+      case 'issue':
+        return <IssueRef key={k} issueKey={n.key} />
     }
   })
 
@@ -47,6 +50,19 @@ function block(b: Block, k: number): ReactNode {
         </List>
       )
     }
+    case 'tasks':
+      return (
+        <ul key={k} className="md-list md-tasks">
+          {b.items.map((it, i) => (
+            <li key={i} data-checked={it.checked}>
+              <input type="checkbox" checked={it.checked} disabled aria-label={it.checked ? 'Done' : 'Not done'} />
+              <span>{inline(it.children)}</span>
+            </li>
+          ))}
+        </ul>
+      )
+    case 'hr':
+      return <hr key={k} className="md-hr" />
     case 'quote':
       return (
         <blockquote key={k} className="md-quote">
@@ -55,7 +71,7 @@ function block(b: Block, k: number): ReactNode {
       )
     case 'pre':
       return (
-        <pre key={k} className="md-pre">
+        <pre key={k} className="md-pre" data-lang={b.lang}>
           {b.text}
         </pre>
       )

@@ -40,6 +40,8 @@ export type MenuConfig = {
   onClose?: () => void
   /** Items can change while open (a label was just created). */
   itemsNow?: () => MenuItem[]
+  /** Shows no more rows than this once the query has been applied. */
+  maxItems?: number
 }
 
 type OpenMenu = MenuConfig & { anchor: DOMRect; q: string; active: number }
@@ -53,7 +55,7 @@ export const useMenu = create<MenuStore>(() => ({ menu: null, lastClosed: null }
 
 const REOPEN_GUARD_MS = 250
 /** Where typing `@` opens the mention menu: a press there only closes it, and the caret stays. */
-const MENTION_HOSTS = '#comment, .ed-desc'
+const MENTION_HOSTS = '.ed-desc, .ed-comment'
 
 /** Pressing the opener of a menu that just closed (the press that closed it) must not reopen it. */
 export function openMenu(anchor: Element, cfg: MenuConfig) {
@@ -75,6 +77,8 @@ export function setMenuQuery(q: string) {
   useMenu.setState((s) => (s.menu ? { menu: { ...s.menu, q, active: 0 } } : s))
 }
 
+export const menuSig = () => useMenu.getState().menu?.sig
+
 export const menuIsOpen = (kind?: MenuConfig['kind']) => {
   const m = useMenu.getState().menu
   return !!m && (!kind || m.kind === kind)
@@ -83,7 +87,7 @@ export const menuIsOpen = (kind?: MenuConfig['kind']) => {
 function filtered(m: OpenMenu): MenuItem[] {
   const q = m.q.toLowerCase().trim()
   const base = m.itemsNow ? m.itemsNow() : m.items
-  const items = base.filter((x) => !q || x.label.toLowerCase().includes(q))
+  const items = base.filter((x) => !q || x.label.toLowerCase().includes(q)).slice(0, m.maxItems)
   if (m.onCreate && q && !base.some((x) => x.label.toLowerCase() === q)) {
     items.push({ id: '__create', label: m.createLabel ? m.createLabel(m.q.trim()) : `Create label “${m.q.trim()}”`, lead: <Icon name="plus" size="sm" />, create: true })
   }

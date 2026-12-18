@@ -57,4 +57,41 @@ describe('parseMarkdown', () => {
   it('gives no blocks for empty text', () => {
     expect(parseMarkdown('  \n ')).toEqual([])
   })
+
+  it('reads a checklist with its checked state', () => {
+    expect(parseMarkdown('- [ ] one\n- [x] two')).toEqual([
+      {
+        t: 'tasks',
+        items: [
+          { checked: false, children: [{ t: 'text', text: 'one' }] },
+          { checked: true, children: [{ t: 'text', text: 'two' }] },
+        ],
+      },
+    ])
+  })
+
+  it('keeps the language of a fenced block', () => {
+    expect(parseMarkdown('```ts\nlet a = 1\n```')).toEqual([{ t: 'pre', text: 'let a = 1', lang: 'ts' }])
+  })
+
+  it('reads a rule between blocks', () => {
+    expect(parseMarkdown('a\n\n---\n\nb').map((b) => b.t)).toEqual(['p', 'hr', 'p'])
+  })
+
+  it('finds an issue key as a mention of that issue', () => {
+    const [p] = parseMarkdown('blocked by ZIR-12, not (ZIR-3).')
+    expect(p).toMatchObject({
+      children: [
+        { t: 'text', text: 'blocked by ' },
+        { t: 'issue', key: 'ZIR-12' },
+        { t: 'text', text: ', not (' },
+        { t: 'issue', key: 'ZIR-3' },
+        { t: 'text', text: ').' },
+      ],
+    })
+  })
+
+  it('leaves a key inside a word, a code span or a link label alone', () => {
+    expect(JSON.stringify(parseMarkdown('xZIR-12 and `ZIR-12` and [ZIR-12](https://x.test)'))).not.toContain('"issue"')
+  })
 })

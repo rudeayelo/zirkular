@@ -5,9 +5,6 @@ import { GROUPINGS, type Grouping } from '../views/board/lanes'
 export const MOBILE_MAX_WIDTH = 760
 export const isMobile = () => window.innerWidth <= MOBILE_MAX_WIDTH
 
-export const TL_ORDER_KEY = 'zk-tl'
-export type TimelineOrder = 'newest' | 'oldest'
-
 export const LAYOUT_KEY = 'zk-layout'
 export const GROUP_KEY = 'zk-group'
 export type Layout = 'list' | 'board'
@@ -71,8 +68,6 @@ type UiState = {
   flash: string | null
   setFlash: (key: string | null) => void
   /** One order for the activity of every issue. */
-  tlOrder: TimelineOrder
-  toggleTlOrder: () => void
   /** Which projects are open in the sidebar. */
   projOpen: Record<string, boolean>
   toggleProject: (id: string, wasOpen: boolean) => void
@@ -118,12 +113,6 @@ export const useUi = create<UiState>((set, get) => ({
   setRenaming: (renaming) => set({ renaming }),
   flash: null,
   setFlash: (flash) => set({ flash }),
-  tlOrder: stored(TL_ORDER_KEY, 'newest') === 'oldest' ? 'oldest' : 'newest',
-  toggleTlOrder() {
-    const tlOrder = get().tlOrder === 'newest' ? 'oldest' : 'newest'
-    remember(TL_ORDER_KEY, tlOrder)
-    set({ tlOrder })
-  },
   sectionsClosed: storedClosedSections(),
   toggleSection: (id) =>
     set((s) => {

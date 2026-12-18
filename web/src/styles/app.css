@@ -318,11 +318,6 @@ code{font:12.5px/1 var(--mono);background:var(--hover);border-radius:4px;padding
 .req-ans b{color:var(--t1);font-weight:500}
 .req-ans q{display:block;color:var(--t1);margin-top:2px;quotes:none}
 .req .ans{padding:0 12px 12px}
-.composer{margin-top:14px;border:1px solid var(--line2);border-radius:10px;background:#fff;transition:border-color .15s,box-shadow .15s}
-.composer:focus-within{border-color:#c9c9cf;box-shadow:0 0 0 3px #f1f1f3}
-.composer textarea{display:block;width:100%;border:0;resize:none;font:13.5px/1.55 var(--font);padding:11px 12px 4px;background:none;min-height:64px;color:var(--t1)}
-.composer textarea::placeholder{color:var(--t4)}
-.composer .row-end{display:flex;align-items:center;gap:8px;justify-content:flex-end;padding:6px 8px 8px}
 .hint{font-size:12px;color:var(--t3);display:inline-flex;align-items:center;gap:5px;margin-right:auto}
 
 /* answer controls */
@@ -586,10 +581,6 @@ body.dragging .lgroup.empty .lrows{min-height:40px}
 @keyframes tipin{from{opacity:0;transform:translateY(2px)}}
 [data-tip]{cursor:default}
 
-.tl-order{height:26px;padding:0 8px;font-size:12px;color:var(--t3);font-weight:500;gap:6px}
-.tl-order .i{color:var(--t3)}
-.tl-h + .composer{margin:0 0 16px}
-.tl-list.newest + *{margin-top:14px}
 
 /* projects: sidebar add, row menu, rename, dialogs */
 .side-sec .sec-add{width:20px;height:20px;border:0;background:none;color:var(--t3);margin-left:auto;border-radius:5px}
@@ -750,3 +741,4 @@ a.pick{text-decoration:none}
   .btn.icon-only-m .lbl{display:none}
   .btn.icon-only-m{width:32px;padding:0;justify-content:center}
 }
+.mock-pill{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:9px;border:1px dashed var(--border-strong,#bbb);color:var(--text-3,#888);font-size:11px;font-weight:500;white-space:nowrap}

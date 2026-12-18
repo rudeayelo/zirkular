@@ -1,5 +1,8 @@
 import { Extension, InputRule, Node } from '@tiptap/core'
+import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { Markdown } from '@tiptap/markdown'
+import { Plugin } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { Placeholder } from '@tiptap/extensions'
 import StarterKit from '@tiptap/starter-kit'
 import { DESCRIPTION_PLACEHOLDER } from './placeholder'
@@ -8,6 +11,18 @@ import { typedLink, type TypedLink } from './links'
 export const MENTION_NODE = 'mention'
 const HEADING_LEVELS: (1 | 2 | 3 | 4)[] = [1, 2, 3, 4]
 const MENTION = /^@\{(\w+)\}/
+
+export const ISSUE_NODE = 'issueMention'
+const ISSUE_KEY_AT_START = /^[A-Z][A-Z0-9]{1,9}-\d+(?![\w-])/
+const ISSUE_KEY_ANYWHERE = /(?<![\w-])[A-Z][A-Z0-9]{1,9}-\d+(?![\w-])/
+const ISSUE_KEY_THEN_SPACE = /(?<![\w-])([A-Z][A-Z0-9]{1,9}-\d+) $/
+
+export type DescriptionOptions = {
+  /** What an empty editor says. */
+  placeholder?: string
+  /** Whether a key like ZIR-12 names an issue: only those become mentions. Everything counts by default. */
+  knownIssue?: (key: string) => boolean
+}
 
 /** `@{id}` in the stored Markdown: an atom in the editor, the same text going back out. */
 export const MentionNode = Node.create({
@@ -33,6 +48,66 @@ export const MentionNode = Node.create({
   renderMarkdown: (node) => `@{${node.attrs?.id}}`,
 })
 
+/** An issue key in the stored Markdown (`ZIR-12`): an atom in the editor, the same bare key going back out. */
+const issueMentionNode = (knownIssue: (key: string) => boolean) =>
+  Node.create({
+    name: ISSUE_NODE,
+    group: 'inline',
+    inline: true,
+    atom: true,
+    selectable: true,
+    addAttributes: () => ({ key: { default: '' } }),
+    parseHTML: () => [{ tag: 'span[data-issue]' }],
+    renderHTML: ({ node }) => ['span', { 'data-issue': node.attrs.key }, node.attrs.key],
+    markdownTokenName: ISSUE_NODE,
+    markdownTokenizer: {
+      name: ISSUE_NODE,
+      level: 'inline',
+      start: (src) => src.search(ISSUE_KEY_ANYWHERE),
+      tokenize: (src) => {
+        const m = ISSUE_KEY_AT_START.exec(src)
+        return m && knownIssue(m[0]) ? { type: ISSUE_NODE, raw: m[0], key: m[0] } : undefined
+      },
+    },
+    parseMarkdown: (token) => ({ type: ISSUE_NODE, attrs: { key: (token as unknown as { key: string }).key } }),
+    renderMarkdown: (node) => String(node.attrs?.key),
+    // A key typed and followed by a space turns into the mention.
+    addInputRules() {
+      return [
+        new InputRule({
+          find: ISSUE_KEY_THEN_SPACE,
+          handler: ({ state, range, match }) => {
+            const key = match[1]!
+            if (!knownIssue(key)) return null
+            state.tr.replaceWith(range.from, range.to, [this.type.create({ key }), state.schema.text(' ')])
+          },
+        }),
+      ]
+    },
+  })
+
+const CODE_BLOCK = 'codeBlock'
+
+/** The language of a code block, as `data-language` on the block so the page can label it. No highlighting. */
+const CodeLanguageLabel = Extension.create({
+  name: 'codeLanguageLabel',
+  addProseMirrorPlugins: () => [
+    new Plugin({
+      props: {
+        decorations: ({ doc }) => {
+          const marks: Decoration[] = []
+          doc.descendants((node, pos) => {
+            if (node.type.name === CODE_BLOCK && node.attrs.language) {
+              marks.push(Decoration.node(pos, pos + node.nodeSize, { 'data-language': String(node.attrs.language) }))
+            }
+          })
+          return DecorationSet.create(doc, marks)
+        },
+      },
+    }),
+  ],
+})
+
 /** Typing `[text](url)` turns into the link as the closing parenthesis goes in. */
 export const TypedLinks = Extension.create({
   name: 'typedLinks',
@@ -53,17 +128,20 @@ export const TypedLinks = Extension.create({
   },
 })
 
-/** What the app's Markdown subset can say, and nothing more: no strike, underline or rules. */
-export const descriptionExtensions = () => [
+/** What the app's Markdown subset can say, and nothing more: no strike or underline. */
+export const descriptionExtensions = ({ knownIssue = () => true, placeholder = DESCRIPTION_PLACEHOLDER }: DescriptionOptions = {}) => [
   StarterKit.configure({
     heading: { levels: HEADING_LEVELS },
-    horizontalRule: false,
     strike: false,
     underline: false,
     link: { openOnClick: false, autolink: true, HTMLAttributes: { target: '_blank', rel: 'noreferrer noopener' } },
   }),
   Markdown,
+  TaskList,
+  TaskItem.configure({ nested: false }),
   MentionNode,
+  issueMentionNode(knownIssue),
   TypedLinks,
-  Placeholder.configure({ placeholder: DESCRIPTION_PLACEHOLDER }),
+  CodeLanguageLabel,
+  Placeholder.configure({ placeholder }),
 ]

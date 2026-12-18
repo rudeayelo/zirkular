@@ -1,7 +1,6 @@
 import { foldTextEdits } from '../replica/coalesce'
 import { KIND } from '../replica/reducer'
 import type { LogEvent, Status } from '../replica/types'
-import type { TimelineOrder } from '../ui/state'
 
 export type Change =
   | { t: 'created' }
@@ -57,11 +56,11 @@ function claimChange(ev: LogEvent, previous: LogEvent | undefined): Change | nul
   return { t: 'claimed', session: p.session, label: p.label ?? null }
 }
 
-/** One entry per thing that happened, oldest first; newest first reverses the lot. */
-export function activityItems(rawHistory: LogEvent[], order: TimelineOrder): ActivityItem[] {
+/** One entry per thing that happened, oldest first. */
+export function activityItems(rawHistory: LogEvent[]): ActivityItem[] {
   const history = foldTextEdits(rawHistory)
   const claims = history.filter((e) => e.kind === KIND.issueClaimed || e.kind === KIND.issueReleased)
-  const items = history.flatMap((ev): ActivityItem[] => {
+  return history.flatMap((ev): ActivityItem[] => {
     switch (ev.kind) {
       case KIND.issueClaimed:
       case KIND.issueReleased: {
@@ -84,5 +83,4 @@ export function activityItems(rawHistory: LogEvent[], order: TimelineOrder): Act
         return []
     }
   })
-  return order === 'newest' ? items.reverse() : items
 }

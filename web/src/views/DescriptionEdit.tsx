@@ -1,80 +1,16 @@
-import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type Editor, type ReactNodeViewProps } from '@tiptap/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { EditorContent, type Editor } from '@tiptap/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEditing, useEditing, type CaretAt } from '../editor/editing'
-import { descriptionExtensions, MentionNode, MENTION_NODE } from '../editor/extensions'
-import { isBareUrl } from '../editor/links'
-import { inlineOnly } from '../editor/paste'
+import { markdownOf, setMarkdown, useRichEditor } from '../editor/useRichEditor'
 import { useTextAutosave } from '../editor/useTextAutosave'
 import { saveText } from '../replica/actions'
 import { useReplica } from '../replica/store'
 import type { Issue, LogEvent } from '../replica/types'
 import { useSession } from '../session'
-import { mentionItems } from '../shell/issueMenus'
-import { closeMenu, menuIsOpen, openMenu, setMenuQuery } from '../ui/menu'
-import { Mention, useMember } from '../ui/people'
+import { useMember } from '../ui/people'
 import { Rich } from '../ui/rich'
-import { mentionAt } from './mentions'
 
-const MARKDOWN = 'markdown'
-/** Stands for an atom (a mention) in the text before the caret, so offsets stay the same. */
-const ATOM = '\ufffc'
-
-// ───────────────────────── the editor's pieces ─────────────────────────
-
-/** `@{id}` shows the same chip as everywhere else. */
-function MentionView({ node }: ReactNodeViewProps) {
-  return (
-    <NodeViewWrapper as="span" contentEditable={false}>
-      <Mention id={String(node.attrs.id)} />
-    </NodeViewWrapper>
-  )
-}
-const ChipMention = MentionNode.extend({ addNodeView: () => ReactNodeViewRenderer(MentionView, { as: 'span' }) })
-
-const markdownOf = (editor: Editor) => editor.getMarkdown().trim()
-const setMarkdown = (editor: Editor, text: string) => editor.commands.setContent(text, { contentType: MARKDOWN, emitUpdate: false })
 const focusAt = (editor: Editor, at: CaretAt) => editor.chain().focus(at, { scrollIntoView: false }).run()
-
-/** The `@word` the caret is in, as the same shape the comment box uses. */
-function mentionBeforeCaret(editor: Editor) {
-  const { selection } = editor.state
-  const { $from } = selection
-  if (!selection.empty || $from.parent.type.spec.code) return null
-  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, ATOM)
-  return mentionAt(before, before.length)
-}
-
-/** The mention menu follows the `@word` at the caret: it opens on `@`, filters as you type, closes when the word ends. */
-function trackMention(editor: Editor) {
-  const at = mentionBeforeCaret(editor)
-  if (!at) {
-    if (menuIsOpen('mention')) closeMenu()
-    return
-  }
-  if (!menuIsOpen('mention')) {
-    const caret = editor.view.coordsAtPos(editor.state.selection.from)
-    const anchor = { getBoundingClientRect: () => new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top) } as Element
-    openMenu(anchor, {
-      sig: 'mention',
-      kind: 'mention',
-      title: 'Mention',
-      items: mentionItems(useReplica.getState().view),
-      selected: () => [],
-      search: false,
-      onPick: (id) => {
-        const now = mentionBeforeCaret(editor)
-        if (!now) return
-        const to = editor.state.selection.from
-        editor
-          .chain()
-          .focus()
-          .insertContentAt({ from: to - now.query.length - 1, to }, [{ type: MENTION_NODE, attrs: { id } }, { type: 'text', text: ' ' }])
-          .run()
-      },
-    })
-  }
-  setMenuQuery(at.query)
-}
 
 /** The last description edit by anyone else, newest first. */
 const lastOtherEditor = (history: LogEvent[] | undefined, me: string) =>
@@ -101,30 +37,9 @@ export default function DescriptionEdit({ issue }: { issue: Issue }) {
   const editorRef = useRef<Editor | null>(null)
   const save = useTextAutosave(issue.key, 'description', (f) => (failed.current = f))
 
-  const extensions = useMemo(() => descriptionExtensions().map((x) => (x.name === MentionNode.name ? ChipMention : x)), [])
-  const editor = useEditor({
-    extensions,
+  const editor = useRichEditor({
     content: issue.description,
-    contentType: MARKDOWN,
-    editorProps: {
-      attributes: { class: 'ed-prose', 'aria-label': 'Description', role: 'textbox', 'aria-multiline': 'true' },
-      // Plain text that is Markdown becomes what it says. A paste from a web page carries HTML and goes the usual way,
-      // and so does an address pasted over selected text: that makes the selection a link.
-      handlePaste: (view, event) => {
-        const text = event.clipboardData?.getData('text/plain')
-        if (!text || event.clipboardData?.getData('text/html') || view.state.selection.$from.parent.type.spec.code) return false
-        if (isBareUrl(text) && !view.state.selection.empty) return false
-        const ed = editorRef.current
-        if (!ed) return false
-        const inline = inlineOnly(ed.markdown?.parse(text) ?? { type: 'doc' })
-        return inline ? ed.commands.insertContent(inline) : ed.commands.insertContent(text, { contentType: MARKDOWN })
-      },
-      handleClick: (_view, _pos, event) => {
-        const a = (event.target as Element).closest('a')
-        if (a && (event.metaKey || event.ctrlKey)) window.open(a.href, '_blank', 'noreferrer noopener')
-        return false
-      },
-    },
+    label: 'Description',
     onFocus: () => {
       focused.current = true
       typed.current = false
@@ -133,14 +48,11 @@ export default function DescriptionEdit({ issue }: { issue: Issue }) {
       setViewing(false)
       setDone(false)
     },
-    onUpdate: ({ editor: ed }) => {
+    onChange: (md) => {
       typed.current = true
-      const md = markdownOf(ed)
       mine.current.add(md)
       save.change(md)
-      trackMention(ed)
     },
-    onSelectionUpdate: ({ editor: ed }) => trackMention(ed),
     onBlur: () => {
       focused.current = false
       setDone(true)
@@ -148,10 +60,6 @@ export default function DescriptionEdit({ issue }: { issue: Issue }) {
     },
   })
   editorRef.current = editor
-
-  useEffect(() => () => {
-    if (menuIsOpen('mention')) closeMenu()
-  }, [])
 
   // The replica moves: someone else wrote, or our own write came back.
   const history = useReplica((s) => s.view.history[issue.key])
