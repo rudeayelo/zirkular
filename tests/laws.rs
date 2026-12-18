@@ -21,7 +21,7 @@ use zirkular::auth::hash_secret;
 use zirkular::events;
 use zirkular::model::{
     Actor, AnswerDraft, AnswerKind, Code, CodeKind, Command, Event, Issue, IssueDraft, IssuePatch,
-    Kind, Member, Request, RequestKind, RequestOption, RequestState, Resolution, Status,
+    Kind, LinkKind, LinkRef, Member, Relation, Request, RequestKind, RequestOption, RequestState, Resolution, Status,
     DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS,
 };
 use zirkular::store::{Snapshot, SqliteStore, Store};
@@ -119,6 +119,10 @@ enum CommandSpec {
         assignee: Option<Option<usize>>,
         epic: Option<Option<usize>>,
         labels: Option<Vec<usize>>,
+        /// Links to add and remove, by relation and the index of the other issue.
+        add_link: Option<(Relation, usize)>,
+        remove_link: Option<(Relation, usize)>,
+        close_sub_issues: bool,
     },
     MoveIssue {
         issue: usize,
@@ -302,6 +306,17 @@ fn status() -> impl Strategy<Value = Status> {
     ])
 }
 
+fn relation() -> impl Strategy<Value = Relation> {
+    prop_oneof![
+        Just(Relation::Blocks),
+        Just(Relation::BlockedBy),
+        Just(Relation::Relates),
+        Just(Relation::DuplicateOf),
+        Just(Relation::Parent),
+        Just(Relation::SubIssue),
+    ]
+}
+
 fn index() -> impl Strategy<Value = usize> {
     0..=UNKNOWN
 }
@@ -383,9 +398,12 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
             prop::option::of(prop::option::of(index())),
             prop::option::of(prop::option::of(index())),
             prop::option::of(prop::collection::vec(index(), 0..3)),
+            prop::option::of((relation(), index())),
+            prop::option::of((relation(), index())),
+            any::<bool>(),
         )
             .prop_map(
-                |(issue, title, description, status, assignee, epic, labels)| {
+                |(issue, title, description, status, assignee, epic, labels, add_link, remove_link, close_sub_issues)| {
                     CommandSpec::UpdateIssue {
                         issue,
                         title,
@@ -394,9 +412,26 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
                         assignee,
                         epic,
                         labels,
+                        add_link,
+                        remove_link,
+                        close_sub_issues,
                     }
                 }
             ),
+        8 => (index(), relation(), index(), prop::option::of(status()), any::<bool>()).prop_map(
+            |(issue, relation, other, status, close_sub_issues)| CommandSpec::UpdateIssue {
+                issue,
+                title: None,
+                description: None,
+                status,
+                assignee: None,
+                epic: None,
+                labels: None,
+                add_link: Some((relation, other)),
+                remove_link: None,
+                close_sub_issues,
+            }
+        ),
         14 => (
             index(),
             prop::option::of(status()),
@@ -590,6 +625,7 @@ impl CommandSpec {
             }
             nth(&own, n).map(|e| e.id.clone())
         };
+        let linked = |relation: Relation, n: usize| LinkRef { relation, key: issue(n) };
         let subject_project =
             |n: usize| nth(&world.issues, n).map_or(NOBODY.into(), |i| i.project_id.clone());
         // Existing labels, the odd ones in capitals (the store must find them
@@ -728,6 +764,9 @@ impl CommandSpec {
                 assignee,
                 epic: e,
                 labels,
+                add_link,
+                remove_link,
+                close_sub_issues,
             } => Command::UpdateIssue {
                 key: issue(*i),
                 patch: IssuePatch {
@@ -739,6 +778,9 @@ impl CommandSpec {
                     labels: labels
                         .as_ref()
                         .map(|names| names.iter().filter_map(|n| label(*n)).collect()),
+                    add_links: add_link.iter().map(|(r, n)| linked(*r, *n)).collect(),
+                    remove_links: remove_link.iter().map(|(r, n)| linked(*r, *n)).collect(),
+                    close_sub_issues: *close_sub_issues,
                 },
             },
             CommandSpec::MoveIssue {
@@ -1599,6 +1641,46 @@ proptest! {
         }
     }
 
+    /// Law 11 and the link rules. Links and mentions only name issues that exist;
+    /// links stay inside one project, never point at themselves, hold one link
+    /// per pair, give a sub-issue one parent and no sub-issues of its own, and
+    /// the blockers contain no cycle.
+    #[test]
+    fn law_11_links_are_sound_and_leave_no_trace(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let world = store.snapshot().unwrap();
+        let project_of = |key: &str| issue(&world, key).map(|i| i.project_id.clone());
+        let mut pairs = BTreeSet::new();
+        for link in &world.links {
+            prop_assert!(link.from != link.to, "{link:?} points at itself");
+            let (from, to) = (project_of(&link.from), project_of(&link.to));
+            prop_assert!(from.is_some() && from == to, "{link:?} leaves its project or names a deleted issue");
+            let pair = if link.from < link.to { (&link.from, &link.to) } else { (&link.to, &link.from) };
+            prop_assert!(pairs.insert(pair), "two links between {} and {}", link.from, link.to);
+        }
+        let parents = |key: &str| world.links.iter().filter(|l| l.kind == LinkKind::Parent && l.from == key).count();
+        for key in world.issues.iter().map(|i| &i.key) {
+            let subs = world.links.iter().filter(|l| l.kind == LinkKind::Parent && &l.to == key).count();
+            prop_assert!(parents(key) <= 1, "{key} has two parents");
+            prop_assert!(parents(key) == 0 || subs == 0, "{key} is a sub-issue with sub-issues");
+        }
+        for start in world.issues.iter().map(|i| &i.key) {
+            let mut seen = BTreeSet::new();
+            let mut open = vec![start.clone()];
+            while let Some(key) = open.pop() {
+                for l in world.links.iter().filter(|l| l.kind == LinkKind::Blocks && l.from == key) {
+                    prop_assert!(&l.to != start, "{start} blocks itself through others");
+                    if seen.insert(l.to.clone()) {
+                        open.push(l.to.clone());
+                    }
+                }
+            }
+        }
+        for m in &world.mentions {
+            prop_assert!(issue(&world, &m.from).is_some() && issue(&world, &m.to).is_some(), "{m:?} names a deleted issue");
+        }
+    }
+
     /// Law 11, deleting a project. Nothing in the read model refers to it or to
     /// what hung off it, and nothing is written about it afterwards.
     #[test]
@@ -1811,7 +1893,11 @@ fn added_by_run(events: &[Event]) -> BTreeMap<i64, BTreeSet<String>> {
 fn is_not_an_edit(kind: &str) -> bool {
     matches!(
         kind,
-        events::ISSUE_RANKED | events::ISSUE_CLAIMED | events::ISSUE_RELEASED
+        events::ISSUE_RANKED
+            | events::ISSUE_CLAIMED
+            | events::ISSUE_RELEASED
+            | events::ISSUE_LINKED
+            | events::ISSUE_UNLINKED
     )
 }
 

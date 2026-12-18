@@ -9,6 +9,7 @@ mod access;
 mod claims;
 #[cfg(test)]
 pub(crate) mod fixtures;
+mod links;
 mod requests;
 mod settle;
 pub use settle::SETTLE_MS;

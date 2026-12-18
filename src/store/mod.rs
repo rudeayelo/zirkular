@@ -5,7 +5,7 @@ pub mod sqlite;
 
 use crate::error::Result;
 use crate::model::{
-    Code, CodeKind, Comment, Effect, Epic, Event, Issue, LaneEntry, Member, MemberId, NewEvent,
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, LaneEntry, Mention, Member, MemberId, NewEvent,
     Project, ProjectId, Request, RequestState, Status,
 };
 
@@ -26,6 +26,8 @@ pub trait Tx {
     /// The stored spelling of a label name, matched without regard to case.
     fn label(&mut self, name: &str) -> Result<Option<String>>;
     fn issue(&mut self, key: &str) -> Result<Option<Issue>>;
+    /// The links an issue is in, either way round.
+    fn issue_links(&mut self, key: &str) -> Result<Vec<IssueLink>>;
     fn request(&mut self, id: &str) -> Result<Option<Request>>;
     /// A one-time code of this kind, found by the hash of its plaintext.
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>>;
@@ -65,6 +67,10 @@ pub trait Store: Send + Sync + 'static {
     fn labels(&self) -> Result<Vec<String>>;
 
     fn issue(&self, key: &str) -> Result<Option<Issue>>;
+    /// The links an issue is in, either way round.
+    fn issue_links(&self, key: &str) -> Result<Vec<IssueLink>>;
+    /// The places that name this issue, oldest first.
+    fn issue_mentions(&self, key: &str) -> Result<Vec<Mention>>;
     /// In board order: by project, then status, then rank.
     fn issues(&self, filter: &IssueFilter) -> Result<Vec<Issue>>;
     fn request(&self, id: &str) -> Result<Option<Request>>;
@@ -129,6 +135,8 @@ pub struct Snapshot {
     pub issues: Vec<Issue>,
     pub comments: Vec<Comment>,
     pub requests: Vec<Request>,
+    pub links: Vec<IssueLink>,
+    pub mentions: Vec<Mention>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

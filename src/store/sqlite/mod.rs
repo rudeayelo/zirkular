@@ -1,4 +1,5 @@
 mod feed;
+mod links;
 mod project;
 mod read;
 
@@ -12,8 +13,8 @@ use super::{Health, Store, Tx};
 use crate::error::Result;
 use crate::events;
 use crate::model::{
-    Code, CodeKind, Comment, Effect, Epic, Event, Issue, Kind, LaneEntry, Member, NewEvent,
-    Project, Request, Status,
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry, Member,
+    Mention, NewEvent, Project, Request, Status,
 };
 
 /// Versioned, embedded migrations. Append new files; never edit applied ones.
@@ -25,7 +26,12 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("migrations/0005_claims.sql")),
     (6, include_str!("migrations/0006_epic_description.sql")),
     (7, include_str!("migrations/0007_request_withdrawn.sql")),
+    (9, include_str!("migrations/0009_issue_links.sql")),
 ];
+
+/// The migration that added the mention index: a database from before it has
+/// text that names issues, so the index is built from the log once.
+const MENTION_INDEX_VERSION: i64 = 9;
 
 const MEMBER_COLUMNS: &str = "id, kind, name, short, avatar, email, role, created_at, revoked_at";
 const EVENT_COLUMNS: &str = "seq, at, actor, kind, issue_key, payload";
@@ -74,6 +80,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        if *version == MENTION_INDEX_VERSION {
+            links::backfill_mentions(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             params![version, crate::now_ms()],
@@ -168,6 +177,10 @@ impl Tx for SqliteTx<'_> {
 
     fn issue(&mut self, key: &str) -> Result<Option<Issue>> {
         read::issue(&self.0, key)
+    }
+
+    fn issue_links(&mut self, key: &str) -> Result<Vec<IssueLink>> {
+        links::links_of(&self.0, key)
     }
 
     fn request(&mut self, id: &str) -> Result<Option<Request>> {
@@ -348,6 +361,14 @@ impl Store for SqliteStore {
 
     fn issue(&self, key: &str) -> Result<Option<Issue>> {
         read::issue(&self.conn(), key)
+    }
+
+    fn issue_links(&self, key: &str) -> Result<Vec<IssueLink>> {
+        links::links_of(&self.conn(), key)
+    }
+
+    fn issue_mentions(&self, key: &str) -> Result<Vec<Mention>> {
+        links::mentions_of(&self.conn(), key)
     }
 
     fn issues(&self, filter: &IssueFilter) -> Result<Vec<Issue>> {

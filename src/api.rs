@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::coalesce;
 use crate::error::{Error, Result};
-use crate::model::{Command, Event, IssueDraft, IssuePatch, Member, Status};
+use crate::model::{Command, Event, IssueDraft, IssuePatch, LinkRef, Member, Status};
 use crate::server::{blocking, json_body, AppState, Auth};
 use crate::store::{AssigneeFilter, Feed, IssueFilter, Snapshot};
 
@@ -470,6 +470,12 @@ struct IssueChanges {
     #[serde(default, deserialize_with = "nullable")]
     epic_id: Option<Option<String>>,
     labels: Option<Vec<String>>,
+    #[serde(default)]
+    add_links: Vec<LinkRef>,
+    #[serde(default)]
+    remove_links: Vec<LinkRef>,
+    #[serde(default)]
+    close_sub_issues: bool,
 }
 
 impl IssueChanges {
@@ -500,6 +506,9 @@ async fn update_issue(
         assignee_id,
         epic_id: b.epic_id,
         labels: b.labels,
+        add_links: b.add_links,
+        remove_links: b.remove_links,
+        close_sub_issues: b.close_sub_issues,
     };
     let events = state
         .apply(

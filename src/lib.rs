@@ -8,6 +8,7 @@ pub mod error;
 pub mod events;
 pub mod hub;
 pub mod mcp;
+pub mod mentions;
 pub mod model;
 pub mod rank;
 pub mod seed;

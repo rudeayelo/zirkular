@@ -9,10 +9,13 @@ use crate::events::{
     MemberUpdated, ProjectCreated, ProjectDeleted, ProjectUpdated, RequestAnswered, RequestCreated,
     RequestResolved, ResolveOutcome, TextSettled,
 };
+use super::links;
 use crate::model::{Answer, AnswerVia, Event, RequestState, Withdrawal};
 
 /// Projection tables, children before parents, so they can be cleared in order.
 pub const PROJECTION_TABLES: &[&str] = &[
+    "issue_links",
+    "issue_mentions",
     "involvement",
     "requests",
     "comments",
@@ -25,6 +28,10 @@ pub const PROJECTION_TABLES: &[&str] = &[
 ];
 
 pub fn project(conn: &Connection, event: &Event) -> Result<()> {
+    if links::project(conn, event)? {
+        return Ok(());
+    }
+    links::index_text(conn, event)?;
     match event.kind.as_str() {
         events::MEMBER_JOINED => {
             let p: MemberJoined = serde_json::from_value(event.payload.clone())?;
@@ -86,6 +93,7 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         // stays, for the same reason.
         events::PROJECT_DELETED => {
             let p: ProjectDeleted = serde_json::from_value(event.payload.clone())?;
+            links::forget_project(conn, &p.id)?;
             for table in ["requests", "comments", "issue_labels"] {
                 conn.execute(
                     &format!(
@@ -214,6 +222,7 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         // was involved. The number stays taken in `projects.next_number`.
         events::ISSUE_DELETED => {
             let key = issue_key(event)?;
+            links::forget_issue(conn, key)?;
             for table in ["requests", "comments", "issue_labels"] {
                 conn.execute(
                     &format!("DELETE FROM {table} WHERE issue_key = ?1"),
