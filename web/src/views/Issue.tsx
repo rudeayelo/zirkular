@@ -411,7 +411,7 @@ export function Issue() {
           </div>
           <Rail issue={issue}>
             <RelationsRail issueKey={issue.key} />
-            <PullRequestsRail issueKey={issue.key} />
+            <PullRequestsRail issueKey={issue.key} place="rail" />
           </Rail>
         </div>
       </div>

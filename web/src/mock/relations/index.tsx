@@ -19,7 +19,7 @@ export function UnderDescription({ issueKey }: { issueKey: string }) {
       <SubIssues issueKey={issueKey} />
       <div className="rl-mobile">
         <RelationsRail issueKey={issueKey} hideEmpty />
-        <PullRequestsRail issueKey={issueKey} hideEmpty />
+        <PullRequestsRail issueKey={issueKey} place="phone" />
       </div>
     </>
   )

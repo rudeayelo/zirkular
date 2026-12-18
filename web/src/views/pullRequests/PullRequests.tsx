@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { useReplica } from '../../replica/store'
 import { Icon } from '../../ui/icons'
@@ -10,12 +10,32 @@ import '../../styles/pullRequests.css'
 
 const NO_PRS: string[] = []
 
+const PHONE_QUERY = '(max-width: 760px)'
+const phone = () => window.matchMedia(PHONE_QUERY)
+const onPhoneChange = (notify: () => void) => {
+  const q = phone()
+  q.addEventListener('change', notify)
+  return () => q.removeEventListener('change', notify)
+}
+const useIsPhone = () => useSyncExternalStore(onPhoneChange, () => phone().matches)
+
+export type PullRequestsPlace = 'rail' | 'phone'
+
 /** Which issue's paste row is open. The phone's More sheet opens it for a section that is hidden while empty. */
 const usePasteRow = create<{ issue: string | null }>(() => ({ issue: null }))
 export const openPasteRow = (issue: string) => usePasteRow.setState({ issue })
 
-/** The rail section "Pull requests": paste a URL, it shows from the URL alone. On a phone it shows only with links or while pasting. */
-export function PullRequestsRail({ issueKey, hideEmpty }: { issueKey: string; hideEmpty?: boolean }) {
+/**
+ * The section "Pull requests": paste a URL, it shows from the URL alone. It renders in one place only:
+ * the `rail` on a wide screen, under the description (`phone`) on a phone, where it shows only with links or while pasting.
+ */
+export function PullRequestsRail({ issueKey, place }: { issueKey: string; place: PullRequestsPlace }) {
+  const onPhone = useIsPhone()
+  if (onPhone !== (place === 'phone')) return null
+  return <Section issueKey={issueKey} hideEmpty={place === 'phone'} />
+}
+
+function Section({ issueKey, hideEmpty }: { issueKey: string; hideEmpty: boolean }) {
   const urls = useReplica((s) => s.view.issues[issueKey]?.pull_requests ?? NO_PRS)
   const adding = usePasteRow((s) => s.issue === issueKey)
   const setAdding = (open: boolean) => usePasteRow.setState((s) => (open ? { issue: issueKey } : s.issue === issueKey ? { issue: null } : s))
