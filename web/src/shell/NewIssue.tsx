@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
-import { assignablePeople, personalProject, projectsPersonalFirst } from '../replica/personal'
+import { assignablePeople } from '../replica/agentAccess'
+import { personalProject, projectsPersonalFirst } from '../replica/personal'
 import { ProjectIcon } from '../ui/ProjectIcon'
 import { createIssue } from '../replica/actions'
 import { sortedProjects, STATUS_LABEL } from '../replica/select'

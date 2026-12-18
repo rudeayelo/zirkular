@@ -1,26 +1,22 @@
 import { useEffect, useRef } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { Link, matchPath, useLocation } from 'react-router'
-import { inviteAgent, removeAgent, renameProject } from '../replica/actions'
-import { invitedAgents, isPersonal } from '../replica/personal'
-import { activeMembers, projectEpics } from '../replica/select'
+import { renameProject } from '../replica/actions'
+import { projectEpics } from '../replica/select'
 import { useReplica } from '../replica/store'
 import type { Project } from '../replica/types'
 import { useSession } from '../session'
 import { Icon } from '../ui/icons'
 import { IconMore } from '../ui/icons-more'
 import { openMenu } from '../ui/menu'
-import { AvById } from '../ui/people'
 import { useUi } from '../ui/state'
 import '../styles/personal.css'
 import { NavCaret } from './NavCaret'
 import { path } from './routes'
+import { ALLOWED_AGENTS, choosesAgents, openAgentsMenu } from './allowedAgents'
 
 const TOOLTIP = 'Only you can see this'
-const TOOLTIP_OWNER = `${TOOLTIP}. Click to choose the agents that see it`
 const MENU_RENAME = 'rename'
 const MENU_INVITE = 'invite'
-const ALLOWED_AGENTS = 'Allowed agents'
 
 /** The row above the shared projects: the lock says who can see it, the menu renames it and invites agents. */
 export function PersonalProjectRow({ project, open, onToggle }: { project: Project; open: boolean; onToggle: () => void }) {
@@ -49,7 +45,6 @@ export function PersonalProjectRow({ project, open, onToggle }: { project: Proje
 }
 
 export function openPersonalMenu(project: Project, anchor: Element) {
-  const mine = project.owner_id === useSession.getState().member?.id
   openMenu(anchor, {
     sig: 'personal-' + project.id,
     kind: 'pick',
@@ -58,69 +53,15 @@ export function openPersonalMenu(project: Project, anchor: Element) {
     items: [
       { id: MENU_RENAME, label: 'Rename', lead: <Icon name="pencil" size="sm" /> },
       // Only the owner lets agents in or out: the server refuses anyone else.
-      ...(mine ? [{ id: MENU_INVITE, label: ALLOWED_AGENTS, lead: <Icon name="plug" size="sm" /> }] : []),
+      ...(choosesAgents(project, useSession.getState().member) ? [{ id: MENU_INVITE, label: ALLOWED_AGENTS, lead: <Icon name="plug" size="sm" /> }] : []),
     ],
     selected: () => [],
     onPick: (id) => {
       if (id === MENU_RENAME) useUi.getState().setRenaming(project.id)
       // The menu closes right after this runs, and would close the picker with it.
-      else setTimeout(() => openInviteMenu(project.id, anchor))
+      else setTimeout(() => openAgentsMenu(project.id, anchor))
     },
   })
-}
-
-const AGENTS_GROUP = 'Agents'
-const MAX_HEADER_AVATARS = 4
-
-/** The standard multi-select picker: ticking an agent invites it at once, ticking it again takes it out. */
-export function openInviteMenu(projectId: string, anchor: Element) {
-  const agents = () =>
-    activeMembers(useReplica.getState().view, 'agent').map((a) => ({
-      id: a.id,
-      label: a.name,
-      lead: <AvById id={a.id} />,
-      group: AGENTS_GROUP,
-    }))
-  const invited = () => useReplica.getState().view.projects[projectId]?.agents ?? []
-  openMenu(anchor, {
-    sig: 'personal-invite-' + projectId,
-    kind: 'pick',
-    title: ALLOWED_AGENTS,
-    multi: true,
-    items: agents(),
-    itemsNow: agents,
-    selected: invited,
-    placeholder: 'Find an agent…',
-    onPick: (id) => void (invited().includes(id) ? removeAgent(projectId, id) : inviteAgent(projectId, id)),
-  })
-}
-
-/** In the project header: the agents that see this project, and for its owner a way to change who. */
-export function PersonalHeaderPeople({ project }: { project: Project }) {
-  const me = useSession((s) => s.member?.id)
-  const agents = useReplica(useShallow((s) => invitedAgents(s.view, s.view.projects[project.id] ?? project)))
-  const mine = project.owner_id === me
-  if (!isPersonal(project)) return null
-  const label = agents.length ? `Only you and ${agents.map((m) => m.short).join(', ')} see this` : mine ? TOOLTIP_OWNER : TOOLTIP
-  const avatars = agents.slice(0, MAX_HEADER_AVATARS).map((m) => <AvById key={m.id} id={m.id} size="s16" />)
-  if (!mine)
-    return (
-      <span className="personal-people" data-tip={label} aria-label={label}>
-        {avatars}
-      </span>
-    )
-  return (
-    <button
-      className="personal-people"
-      data-tip={label}
-      aria-label={agents.length ? `${label}. Change the allowed agents` : label}
-      aria-haspopup="menu"
-      onClick={(e) => openInviteMenu(project.id, e.currentTarget)}
-    >
-      {avatars}
-      {!agents.length && <Icon name="plug" size="sm" />}
-    </button>
-  )
 }
 
 /** The name becomes an input in place: Enter saves, Escape or leaving cancels. */
