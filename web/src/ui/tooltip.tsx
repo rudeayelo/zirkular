@@ -51,7 +51,8 @@ export function Tooltips() {
     }
     const focus = (e: FocusEvent) => {
       const t = (e.target as Element).closest?.(`[${TIP_ATTR}]`)
-      if (t) {
+      // A click focuses a button too: only the keyboard asks for a tip, or it would sit on the menu the click opened.
+      if (t && (e.target as Element).matches?.(':focus-visible')) {
         hide()
         target = t
         show(t)
