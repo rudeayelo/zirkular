@@ -806,7 +806,7 @@ impl Zirkular {
             .clone()
             .oneshot(req)
             .await
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+            .unwrap_or_else(|never| match never {});
         let status = res.status();
         let bytes = axum::body::to_bytes(res.into_body(), MAX_RESPONSE_BYTES)
             .await
