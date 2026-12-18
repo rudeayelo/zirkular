@@ -43,6 +43,7 @@ const ROWS: CtxRow[][] = [
     { id: 'assignee', label: 'Assignee', lead: <Icon name="user-round" />, kind: 'assignee' },
     { id: 'labels', label: 'Labels', lead: <Icon name="tag" />, kind: 'labels' },
     { id: 'epic', label: 'Epic', lead: <Icon name="layers" />, kind: 'epic' },
+    { id: 'parent', label: 'Make sub-issue of…', lead: <IconMore name="corner-down-right" />, kind: 'parent' },
   ],
   [
     { id: 'link', label: 'Copy link', lead: <Icon name="link" />, run: (k) => void copyLink(k) },
@@ -84,6 +85,7 @@ function ContextMenuView({ open }: { open: CtxOpen }) {
   const [subPos, setSubPos] = useState<{ left: number; top: number; side: Side } | null>(null)
   const sheet = open.sheet
   const hover = useRef<{ timer: number; prev: Point | null }>({ timer: 0, prev: null })
+  const title = useReplica((s) => s.view.issues[open.key]?.title)
 
   useLayoutEffect(() => {
     if (sheet || !rootRef.current) return
@@ -250,13 +252,18 @@ function ContextMenuView({ open }: { open: CtxOpen }) {
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {sheet && <div className="msheet-h">{open.key}</div>}
+        {sheet && (
+          <div className="msheet-h ctx-h">
+            <span className="ctx-h-k">{open.key}</span>
+            <span className="ctx-h-t">{title}</span>
+          </div>
+        )}
         <div className="menu-list ctx-list">
           {ROWS.map((group, g) => (
             <div key={g} className="ctx-group">
               {group.map((row) => {
                 const i = ++index
-                const on = i === active && !sheet
+                const on = i === active && !sheet && !sub?.inside
                 const submenu = !!row.kind
                 const opened = submenu && sub?.kind === row.kind
                 return (
@@ -276,6 +283,7 @@ function ContextMenuView({ open }: { open: CtxOpen }) {
                   >
                     <span className="mi-lead">{row.lead}</span>
                     <span className="mi-l">{row.label}</span>
+                    {!sheet && row.kind && <span className="mi-hint">{issueMenuConfig(row.kind, open.key)?.shortcut}</span>}
                     {submenu && <Icon name="chevron-right" size="sm" className="ctx-chev" />}
                   </div>
                 )

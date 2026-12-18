@@ -7,9 +7,10 @@ import type { Replica } from '../replica/types'
 import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
 import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
+import { parentMenuConfig } from '../mock/relations/parentMenu'
 import { createEpicFor } from './epics'
 
-export type IssueMenuKind = 'status' | 'assignee' | 'epic' | 'labels'
+export type IssueMenuKind = 'status' | 'assignee' | 'epic' | 'labels' | 'parent'
 
 export const NONE = ''
 
@@ -130,5 +131,7 @@ export function issueMenuConfig(kind: IssueMenuKind, key: string): MenuConfig | 
         onPick: (v) => void toggleLabel(key, v),
         onCreate: (name) => void createLabelAndAdd(key, name),
       }
+    case 'parent':
+      return parentMenuConfig(key)
   }
 }
