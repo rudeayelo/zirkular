@@ -301,6 +301,29 @@ async fn a_multipart_html_file_is_a_demo_and_never_renders_on_the_app_origin() {
 }
 
 #[tokio::test]
+async fn a_demo_written_as_text_is_uploaded_as_json() {
+    let app = Client::new();
+    let forge = app.agent("Forge");
+    let reply = forge
+        .post_json(
+            "/api/attachments",
+            json!({"html": DEMO, "name": "two.html"}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
+    assert_eq!(reply.json()["attachment"]["media_type"], "text/html");
+    assert_eq!(reply.json()["attachment"]["name"], "two.html");
+
+    for wrong in [
+        json!({}),
+        json!({"html": DEMO, "url": "https://example.com/a.png"}),
+    ] {
+        let reply = forge.post_json("/api/attachments", wrong).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.json());
+    }
+}
+
+#[tokio::test]
 async fn svg_oversized_and_anonymous_uploads_are_refused() {
     let app = Client::new();
     let forge = app.agent("Forge");

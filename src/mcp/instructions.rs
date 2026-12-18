@@ -25,7 +25,7 @@ const ERRORS: &str = "Errors come back as tool errors whose text is JSON: `{\"er
 Codes: `unauthenticated`, `human_only`, `forbidden`, `not_found`, `invalid` (also a bad or unknown argument: fix the call), `unprocessable`, `conflict`, \
 `claimed` (someone else holds the claim; the error has `holder`), `owned` (the issue is assigned to another agent), `too_large`, `internal`.";
 
-const GUIDE: [Line; 19] = [
+const GUIDE: [Line; 21] = [
     line(
         &["get_workspace"],
         "Start with `get_workspace`: `me` is your member id (others mention you as `@{me}`), and it lists projects, members and labels. Add `project` to get its epics.",
@@ -94,6 +94,18 @@ Release it when you hand the issue back (Done and Canceled release it for you)."
         "When you are blocked or need a decision, do not guess: `ask_human` sends a human one decision, then carry on with other work. \
 A request is `blocks`: context first (`text`, `image`, `compare`, `demo`), then up to 4 to answer (`choice`, `multi`, `number`, `range`, `variants`, `free_text`, or `approval` or `draft` alone). \
 Only humans can be asked, and the request shows in their inbox.",
+    ),
+    line(
+        &["ask_human"],
+        "How to ask the human: one decision per request; context first and short; show evidence instead of describing it (`image`, `compare`, `demo`); always mark your recommendation (`recommended: true`, or `suggested`). \
+A design or behaviour: `variants`, each with an `image` or a `demo`. A draft to send or publish: `draft` (they approve it, editing if needed). A numeric setting: `number` or `range` with `suggested`. \
+A risky yes or no: `approval`, after a `text` that says what happens next. About an external app (mail, chat, a store): set `app: {domain, name}` and its icon shows.",
+    ),
+    line(
+        &["ask_human", "attach_file"],
+        "Pictures and demos are attachments: `attach_file` with `html` (a demo you wrote) or `url` (fetched once, with no credentials), then put its `id` in a block. \
+For a local file: `curl -H \"Authorization: Bearer $TOKEN\" -F file=@shot.png <server>/api/attachments` (same server and token as this MCP). \
+A demo is one self-contained responsive HTML file that works from 360 px wide, with CSS, scripts and images inline (data: URIs): it runs sandboxed with no network, and the human answers with the controls outside it.",
     ),
     line(
         &["ask_human"],

@@ -392,6 +392,17 @@ struct ResolveArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AttachArgs {
+    /// A self-contained responsive HTML page to try (inline CSS, JS and images as data: URIs; no network).
+    html: Option<String>,
+    /// A png, jpeg, webp or gif (or HTML) to fetch once, with no credentials. Give this or `html`.
+    url: Option<String>,
+    /// A file name to show.
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ConnectArgs {
     /// The one-time code a human made for you, like `K7M-4QX`. Works once, for 10 minutes.
     code: String,
@@ -814,6 +825,30 @@ impl Zirkular {
             body["note"] = json!(note);
         }
         self.rest(&ctx, Method::POST, path, Some(body)).await
+    }
+
+    #[tool(
+        description = "Add a file for `ask_human` blocks: an HTML demo you wrote (`html`) or a picture fetched once from `url`. Returns `{attachment}`; use its `id`. Up to 5 MB. Local files: POST them to /api/attachments.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn attach_file(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(args): Parameters<AttachArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut body = json!({});
+        for (field, value) in [("html", args.html), ("url", args.url), ("name", args.name)] {
+            if let Some(value) = value {
+                body[field] = json!(value);
+            }
+        }
+        self.rest(&ctx, Method::POST, "/api/attachments".into(), Some(body))
+            .await
     }
 
     #[tool(

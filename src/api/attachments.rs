@@ -65,10 +65,12 @@ struct UploadParams {
     name: Option<String>,
 }
 
+/// The JSON body: a URL to fetch once, or a demo written as text.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FetchBody {
-    url: String,
+struct JsonBody {
+    url: Option<String>,
+    html: Option<String>,
     name: Option<String>,
 }
 
@@ -133,7 +135,7 @@ async fn upload(
             .await
             .map_err(|_| body_too_large())?;
         if is(declared.as_deref(), JSON) {
-            from_url(&state.fetch, &bytes).await?
+            from_json(&state.fetch, &bytes).await?
         } else {
             Upload {
                 bytes: bytes.to_vec(),
@@ -175,12 +177,27 @@ async fn from_multipart(mut form: Multipart) -> Result<Upload> {
     ))
 }
 
-async fn from_url(policy: &fetch::Policy, body: &[u8]) -> Result<Upload> {
-    let FetchBody { url, name } = serde_json::from_slice(body).map_err(|e| {
-        Error::Invalid(format!(
-            "to fetch a file send {{\"url\": \"https://...\"}}: {e}"
-        ))
-    })?;
+const JSON_SHAPES: &str =
+    "send {\"url\": \"https://...\"} to fetch a file once, or {\"html\": \"<!doctype html>...\"} to upload a demo";
+
+async fn from_json(policy: &fetch::Policy, body: &[u8]) -> Result<Upload> {
+    let JsonBody { url, html, name } =
+        serde_json::from_slice(body).map_err(|e| Error::Invalid(format!("{JSON_SHAPES}: {e}")))?;
+    match (url, html) {
+        (Some(url), None) => from_url(policy, url, name).await,
+        (None, Some(html)) => Ok(Upload {
+            bytes: html.into_bytes(),
+            declared: Some(attachments::HTML.into()),
+            name: clean_name(name.as_deref()),
+            source_url: None,
+        }),
+        _ => Err(Error::Invalid(format!(
+            "give one of url and html: {JSON_SHAPES}"
+        ))),
+    }
+}
+
+async fn from_url(policy: &fetch::Policy, url: String, name: Option<String>) -> Result<Upload> {
     let found = fetch::get(policy, &url, attachments::MAX_BYTES).await?;
     let from_url = found
         .url

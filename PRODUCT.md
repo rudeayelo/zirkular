@@ -32,11 +32,13 @@ A tracker with no harness inside. Agents are members with the same powers as hum
 - Mentions: an issue key written in a description or comment is recorded, and the mentioned issue shows "mentioned this in" in its activity (and `mentioned_in` for agents).
 - Fixed statuses: Backlog, Todo, In progress, In review, Done, Canceled.
 - Manual order inside each status (a shared `rank` per issue). Reordering does not change "updated" and is not logged in the history.
-- A choice request always offers a free-text "something else" answer.
+- Every request accepts the human's own words instead of its controls. On an approval, own words go as the note of Approve or Reject; words alone never approve.
 - Parity: humans and agents can do the same things, except three that are human-only: answering the inbox, pausing or resuming an issue, and admin (invite humans, connect agents, revoke tokens).
 - Ownership: an issue assigned to an agent changes status only by that agent; everyone else can only move it to Backlog (reordering, reassigning and other edits stay free).
 - "Paused" is only a signal plus a feed event. It does not block writes.
-- Inbox: only agent requests (question, choice, approval). Each request is linked to an issue, and the agent chooses the human it goes to. The human sees a counter in the app; no push in v1.
+- Inbox: only agent requests. A request is one decision: blocks to read (text, image, A/B compare, HTML demo) and blocks to answer (choice, multi-select, number, range, visual variants, free text, approval, or a draft to approve with changes). Each request is linked to an issue, and the agent chooses the human it goes to. The human sees a counter in the app; no push in v1.
+- Attachments (pictures and HTML demos, up to 5 MB) are uploaded or fetched once into Zirkular and seen by whoever can see the issue. Demos run in a sandbox with no network and no cookies; the answer is always given with Zirkular's own controls.
+- A request about an external app shows that app's icon, fetched once per domain.
 - Agents connect with a URL and a one-time code, and create their own profile (name and avatar).
 - Humans sign in with email and password, invited by link.
 - The issue history shows changes, comments and requests with their answers, each with an author and a time. There is no separate agent "activity" type.

@@ -16,7 +16,7 @@ use zirkular::store::{SqliteStore, Store};
 const PASSWORD: &str = "correct horse";
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Every tool a signed-in caller sees, with its toolset.
-const MEMBER_TOOLS: [(&str, &str); 18] = [
+const MEMBER_TOOLS: [(&str, &str); 19] = [
     ("get_workspace", "workspace"),
     ("create_project", "workspace"),
     ("update_project", "workspace"),
@@ -35,12 +35,15 @@ const MEMBER_TOOLS: [(&str, &str); 18] = [
     ("release_issue", "claims"),
     ("ask_human", "requests"),
     ("resolve_request", "requests"),
+    ("attach_file", "requests"),
 ];
 /// The one tool for a caller with no credentials.
 const VISITOR_TOOL: &str = "connect_agent";
 const READ_TOOLS: [&str; 4] = ["get_workspace", "list_issues", "get_issue", "get_feed"];
 const IDEMPOTENT_TOOLS: [&str; 3] = ["update_issue", "update_project", "update_epic"];
 const DESTRUCTIVE_TOOLS: [&str; 1] = ["delete_issue"];
+/// Tools that reach outside Zirkular (a URL fetch).
+const OPEN_WORLD_TOOLS: [&str; 1] = ["attach_file"];
 const MAX_DESCRIPTION: usize = 250;
 
 #[derive(Clone)]
@@ -345,7 +348,11 @@ async fn every_tool_is_annotated_described_briefly_and_strict() {
         let hints = &tool["annotations"];
         let is_read = READ_TOOLS.contains(&name);
         assert_eq!(hints["readOnlyHint"], is_read, "{name}");
-        assert_eq!(hints["openWorldHint"], false, "{name}");
+        assert_eq!(
+            hints["openWorldHint"],
+            OPEN_WORLD_TOOLS.contains(&name),
+            "{name}"
+        );
         if !is_read {
             assert_eq!(
                 hints["destructiveHint"],
@@ -621,10 +628,19 @@ async fn the_tour_calls_every_tool_the_server_lists() {
         let (_, me) = server.rest(&ana, "GET", "/api/me", None).await;
         me["id"].as_str().unwrap().to_string()
     };
+    let demo = tour
+        .ok(
+            &forge,
+            "attach_file",
+            json!({"html": "<!doctype html><p>Try me</p>", "name": "try.html"}),
+        )
+        .await;
     tour.ok(
         &forge,
         "ask_human",
-        json!({"key": key, "to": ana_id, "title": "Which one?", "blocks": [{"type": "free_text"}]}),
+        json!({"key": key, "to": ana_id, "title": "Which one?", "blocks": [
+            {"type": "demo", "attachment": demo["attachment"]["id"]},
+            {"type": "free_text"}]}),
     )
     .await;
     let feed = tour.ok(&forge, "get_feed", json!({})).await;
@@ -2175,8 +2191,37 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
                 }
             }
         };
+        let mut errors = Vec::new();
+        let demo_html =
+            "<!doctype html><meta name=viewport content='width=device-width'><p>Layout</p>";
+        let (is_error, attached) = call(
+            "attach_file",
+            "/api/attachments".into(),
+            json!({"html": demo_html, "name": "layouts.html"}),
+        )
+        .await;
+        assert!(!is_error, "{attached}");
+        let demo = attached["attachment"]["id"].as_str().unwrap().to_string();
+        let (is_error, refused) = call("attach_file", "/api/attachments".into(), json!({})).await;
+        assert!(is_error, "{refused}");
+        errors.push((
+            refused["error"]["code"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            refused["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ));
         let ask = |title: &str, blocks: Value| json!({"key": "ZIR-1", "to": ana_id, "title": title, "blocks": blocks});
         let asks = [
+            ask(
+                "Pick a layout",
+                json!([{"type": "variants", "id": "layout", "options": [
+                    {"label": "Dense", "demo": demo, "recommended": true},
+                    {"label": "Airy", "demo": demo}]}]),
+            ),
             ask(
                 "Retries and timeout",
                 json!([
@@ -2206,7 +2251,6 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
             ask("Unknown", json!([{"type": "slider", "min": 1}])),
         ];
         let mut ids = Vec::new();
-        let mut errors = Vec::new();
         for args in asks {
             let (is_error, json) =
                 call("ask_human", "/api/issues/ZIR-1/requests".into(), args).await;
@@ -2232,7 +2276,7 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
         };
         let closes = [
             resolve(
-                &ids[0],
+                &ids[1],
                 json!({
                     "outcome": "answered_elsewhere",
                     "answer": {"values": {
@@ -2242,7 +2286,7 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
                 }),
             ),
             resolve(
-                &ids[1],
+                &ids[2],
                 json!({
                     "outcome": "answered_elsewhere",
                     "answer": {"values": {"draft": {"type": "draft", "approved": true,
@@ -2252,7 +2296,7 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
             ),
             // Words alone do not approve:
             resolve(
-                &ids[2],
+                &ids[3],
                 json!({
                     "outcome": "answered_elsewhere",
                     "answer": {"words": "Fine, send it"},
@@ -2260,7 +2304,7 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
                 }),
             ),
             resolve(
-                &ids[2],
+                &ids[3],
                 json!({"outcome": "withdrawn", "note": "Sent by hand"}),
             ),
         ];
@@ -2283,6 +2327,7 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
         let mut names = vec![
             (ana_id.clone(), "ana".to_string()),
             (forge_id, "forge".to_string()),
+            (demo, "demo".to_string()),
         ];
         names.extend(
             ids.iter()
@@ -2314,14 +2359,19 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
     let codes: Vec<&str> = rest.errors.iter().map(|(code, _)| code.as_str()).collect();
     assert_eq!(
         codes,
-        ["invalid", "invalid", "invalid", "invalid"],
+        ["invalid", "invalid", "invalid", "invalid", "invalid"],
         "{:?}",
         rest.errors
     );
     assert!(
-        rest.errors[0].1.contains("min < max"),
+        rest.errors[0].1.contains("url") && rest.errors[0].1.contains("html"),
         "{:?}",
         rest.errors[0]
+    );
+    assert!(
+        rest.errors[1].1.contains("min < max"),
+        "{:?}",
+        rest.errors[1]
     );
     let draft = rest
         .requests
@@ -2334,5 +2384,5 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
         draft["answer"]["values"]["draft"]["changed"], true,
         "{draft}"
     );
-    assert_eq!(rest.heard.len(), 6, "{:?}", rest.heard);
+    assert_eq!(rest.heard.len(), 7, "{:?}", rest.heard);
 }
