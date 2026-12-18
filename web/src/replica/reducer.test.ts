@@ -193,6 +193,15 @@ describe('applyEvent', () => {
     expect(issue(r)).toMatchObject({ title: 'First', status: 'done', assignee_id: 'a1', labels: ['bug'], updated_at: e.at })
   })
 
+  it('sets the pull requests of an issue from issue.updated, and a new issue has none', () => {
+    const urls = ['https://github.com/o/r/pull/1', 'https://github.com/o/r/pull/2']
+    expect(issue(withIssue()).pull_requests).toEqual([])
+    let r = applyEvent(withIssue(), ev('issue.updated', { pull_requests: { from: [], to: urls } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).pull_requests).toEqual(urls)
+    r = applyEvent(r, ev('issue.updated', { pull_requests: { from: urls, to: [urls[1]] } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).pull_requests).toEqual([urls[1]])
+  })
+
   it('sets and clears the epic', () => {
     let r = applyEvent(withIssue(), ev('issue.updated', { epic: { from: null, to: 'e1' } }, { issue_key: 'ZIR-1' }))
     expect(issue(r).epic_id).toBe('e1')

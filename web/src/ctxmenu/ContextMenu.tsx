@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 import { useReplica } from '../replica/store'
 import { issueMenuConfig, type IssueMenuKind } from '../shell/issueMenus'
-import { MockPill } from '../mock/MockPill'
 import { Icon } from '../ui/icons'
 import { IconMore } from '../ui/icons-more'
 import { filterItems, MenuRow, type MenuConfig, type MenuItem } from '../ui/menu'
@@ -289,9 +288,6 @@ function ContextMenuView({ open }: { open: CtxOpen }) {
               })}
             </div>
           ))}
-        </div>
-        <div className="ctx-foot">
-          <MockPill issue="ZIR-28" />
         </div>
       </div>
       {showSub && sub && (

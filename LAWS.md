@@ -52,6 +52,12 @@ Rules that no change may break. Each law has a property test in
     issue's history. A mention counts when the run's last text has it and the
     text before the run did not. Giving the command again writes nothing.
 
+15. **Pull requests.** An issue lists each pull request link once, in its
+    canonical spelling (`pull_request::normalize`), at most ten, in the order
+    they were linked. Linking what is linked, or unlinking what is not, writes
+    nothing. A link that is not an http(s) pull request link is rejected, and
+    law 3 says it writes nothing.
+
 ## Reads that fold the log
 
 The laws above are about the log and the store, which stay raw. Two reads fold

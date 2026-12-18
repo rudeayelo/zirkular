@@ -1,14 +1,13 @@
 import { useReplica } from '../../replica/store'
+import { PrMark, usePullRequestCount } from '../../views/pullRequests/PrMark'
 import { RIcon, ProgressRing } from './icons'
 import { openBlockers, parentOf, progress } from './model'
 import { useRelations } from './store'
 import './relations.css'
 
-const NO_PRS: never[] = []
-
 function useMarks(issueKey: string) {
   const links = useRelations((s) => s.links)
-  const prs = useRelations((s) => (s.prs[issueKey] ?? NO_PRS).length)
+  const prs = usePullRequestCount(issueKey)
   const view = useReplica((s) => s.view)
   const prog = progress(links, view, issueKey)
   const blockers = openBlockers(links, view, issueKey)
@@ -36,7 +35,7 @@ export function ParentCrumb({ issueKey }: { issueKey: string }) {
  * pull request count. Renders nothing for an issue without any. Drop it into the chips line.
  */
 export function RelationMarks({ issueKey }: { issueKey: string }) {
-  const { prog, blockers, prs, any } = useMarks(issueKey)
+  const { prog, blockers, any } = useMarks(issueKey)
   if (!any) return null
   return (
     <>
@@ -51,12 +50,7 @@ export function RelationMarks({ issueKey }: { issueKey: string }) {
           <RIcon name="ban" />
         </span>
       )}
-      {prs > 0 && (
-        <span className="rl-mark" data-tip={prs === 1 ? '1 pull request' : `${prs} pull requests`}>
-          <RIcon name="git-pull-request" />
-          {prs}
-        </span>
-      )}
+      <PrMark issueKey={issueKey} />
     </>
   )
 }

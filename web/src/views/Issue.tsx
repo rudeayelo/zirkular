@@ -16,7 +16,7 @@ import { isMobile, useUi } from '../ui/state'
 import { abs, rel, relLong, useNow } from '../ui/time'
 import { BacklinkLine } from '../mock/backlinks/BacklinkLine'
 import { useBacklinks } from '../mock/backlinks/useBacklinks'
-import { orderedActivity } from '../mock/activityOrder'
+import { orderedActivity } from './activityOrder'
 import { showToast } from '../ui/toast'
 import { MenuButton } from './IssueRow'
 import { NotFound } from './NotFound'
@@ -29,7 +29,9 @@ import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
 import { isPersonal } from '../replica/personal'
-import { addRelation, openPasteRow, PrLine, PullRequestsRail, useRelations, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
+import { addRelation, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
+import { openPasteRow, PullRequestsRail } from './pullRequests/PullRequests'
+import { describePullRequest } from './pullRequests/links'
 
 const MORE_COPY_LINK = 'copy-link'
 const MORE_COPY_KEY = 'copy-key'
@@ -103,6 +105,18 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
         </>
       )
       break
+    case 'pr': {
+      const pr = describePullRequest(change.url)
+      body = (
+        <>
+          {who} {change.removed ? 'unlinked' : 'linked'} PR{' '}
+          <a className="pr-ev" href={pr.url} target="_blank" rel="noopener noreferrer">
+            {pr.label}
+          </a>
+        </>
+      )
+      break
+    }
     case 'title':
       body = (
         <>
@@ -229,7 +243,6 @@ export function Issue() {
   const assignee = useMember(issue?.assignee_id)
   const canPause = useReplica((s) => pauseOffered(s.view, key))
   const backlinks = useBacklinks(key)
-  const notes = useRelations((s) => s.notes)
   const tlOrder = useUi((s) => s.tlOrder)
   const toggleOrder = useUi((s) => s.toggleTlOrder)
   useNow()
@@ -241,7 +254,7 @@ export function Issue() {
 
   const newest = tlOrder === 'newest'
   const orderLabel = newest ? 'Newest first' : 'Oldest first'
-  const items = orderedActivity(activityItems(history ?? []), backlinks, notes.filter((n) => n.issue === key), tlOrder)
+  const items = orderedActivity(activityItems(history ?? []), backlinks, tlOrder)
   const composer = <Composer issueKey={issue.key} />
   const back = epic ? path.project(project.id, epic.id) : path.project(project.id)
   const paused = !!issue.paused_by
@@ -381,9 +394,7 @@ export function Issue() {
                 {newest && composer}
                 <div className={'tl-list' + (newest ? ' newest' : '')}>
                   {items.map((item, k) =>
-                    item.kind === 'pr' ? (
-                      <PrLine key={item.note.id} note={item.note} />
-                    ) : item.kind === 'backlink' ? (
+                    item.kind === 'backlink' ? (
                       <BacklinkLine key={`b-${item.link.from}-${item.link.where}`} link={item.link} />
                     ) : item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
@@ -400,7 +411,7 @@ export function Issue() {
           </div>
           <Rail issue={issue}>
             <RelationsRail issueKey={issue.key} />
-            <PullRequestsRail issueKey={issue.key} />
+            <PullRequestsRail issueKey={issue.key} place="rail" />
           </Rail>
         </div>
       </div>

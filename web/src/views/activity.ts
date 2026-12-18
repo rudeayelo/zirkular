@@ -8,6 +8,7 @@ export type Change =
   | { t: 'assign'; to: string | null }
   | { t: 'epic'; to: string | null }
   | { t: 'label'; label: string; removed: boolean }
+  | { t: 'pr'; url: string; removed: boolean }
   | { t: 'title'; from: string }
   | { t: 'description'; from: string }
   | { t: 'paused' }
@@ -30,6 +31,7 @@ function changesOf(e: LogEvent): Change[] {
     assignee?: Pair<string | null>
     epic?: Pair<string | null>
     labels?: Pair<string[]>
+    pull_requests?: Pair<string[]>
   }
   const out: Change[] = []
   if (p.title) out.push({ t: 'title', from: p.title.from })
@@ -40,6 +42,10 @@ function changesOf(e: LogEvent): Change[] {
   if (p.labels) {
     for (const l of p.labels.to) if (!p.labels.from.includes(l)) out.push({ t: 'label', label: l, removed: false })
     for (const l of p.labels.from) if (!p.labels.to.includes(l)) out.push({ t: 'label', label: l, removed: true })
+  }
+  if (p.pull_requests) {
+    for (const url of p.pull_requests.to) if (!p.pull_requests.from.includes(url)) out.push({ t: 'pr', url, removed: false })
+    for (const url of p.pull_requests.from) if (!p.pull_requests.to.includes(url)) out.push({ t: 'pr', url, removed: true })
   }
   return out
 }

@@ -17,9 +17,9 @@ const RESUME_TIP = 'Agents get issue.resumed in their feed when you resume.'
  * One block of the rail: a small title over rows. More sections are appended as children of `Rail`.
  * `aside` sits at the right of the title (a mock pill, a plus).
  */
-export function RailSection({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+export function RailSection({ title, aside, className, children }: { title: string; aside?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <section className="rail-sec" aria-label={title}>
+    <section className={['rail-sec', className].filter(Boolean).join(' ')} aria-label={title}>
       {aside ? (
         <div className="rail-hd">
           <h3 className="rail-h">{title}</h3>

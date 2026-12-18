@@ -23,6 +23,7 @@ const issue = (assignee: string | null, pausedBy: string | null = null): Issue =
   status: 'todo',
   assignee_id: assignee,
   labels: [],
+  pull_requests: [],
   rank: 'V',
   creator_id: 'h',
   created_at: 0,

@@ -12,6 +12,7 @@ const issue = (key: string, status: Issue['status'], rank: string, extra: Partia
   status,
   assignee_id: null,
   labels: [],
+  pull_requests: [],
   rank,
   creator_id: 'u',
   created_at: 0,

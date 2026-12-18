@@ -22,7 +22,7 @@ const issue = (n: number, status: Status = 'todo', assignee: string | null = nul
   description: '',
   status,
   assignee_id: assignee,
-  labels: [],
+  labels: [], pull_requests: [],
   rank: 'V',
   creator_id: 'h',
   created_at: 0,

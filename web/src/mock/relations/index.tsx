@@ -1,10 +1,9 @@
-import { PullRequestsRail } from './PullRequests'
+import { PullRequestsRail } from '../../views/pullRequests/PullRequests'
 import { RelationsRail } from './RelationsRail'
 import { SubIssues } from './SubIssues'
 import './relations.css'
 
 export { RelationsHost } from './CloseConfirm'
-export { openPasteRow, PrLine, PullRequestsRail } from './PullRequests'
 export { useRelations } from './store'
 export { RelationMarks } from './RelationMarks'
 export { addRelation, RelationsRail } from './RelationsRail'
@@ -20,7 +19,7 @@ export function UnderDescription({ issueKey }: { issueKey: string }) {
       <SubIssues issueKey={issueKey} />
       <div className="rl-mobile">
         <RelationsRail issueKey={issueKey} hideEmpty />
-        <PullRequestsRail issueKey={issueKey} hideEmpty />
+        <PullRequestsRail issueKey={issueKey} place="phone" />
       </div>
     </>
   )

@@ -6,8 +6,7 @@ import type { Status } from '../../replica/types'
 import { useSession } from '../../session'
 import { showToast } from '../../ui/toast'
 import { closePlan, isFinished, linkProblem, type Link, type LinkKind } from './model'
-import { parsePullRequest } from './pullRequests'
-import { newNoteId, useRelations } from './store'
+import { useRelations } from './store'
 
 /** A sub-issue is planned work, not parked work: it starts in Todo. */
 export const NEW_SUB_STATUS: Status = 'todo'
@@ -133,23 +132,3 @@ export function stayClause(stay: CloseAsk['stay']) {
 }
 
 export const count = (n: number) => `${n} sub-issue${n === 1 ? '' : 's'}`
-
-// --- pull requests -----------------------------------------------------------------------
-
-/** Add the link behind `raw`. Resolves to an error line to show, or null when it went in. */
-export function linkPullRequest(issue: string, raw: string): string | null {
-  const pr = parsePullRequest(raw)
-  if (!pr) return 'That is not a web link'
-  const store = useRelations.getState()
-  if ((store.prs[issue] ?? []).some((p) => p.url === pr.url)) return 'Already linked'
-  const at = Date.now()
-  store.addPr(issue, { url: pr.url, at }, { id: newNoteId(), issue, at, actor: me(), verb: 'linked', label: pr.label, url: pr.url })
-  return null
-}
-
-export function unlinkPullRequest(issue: string, url: string) {
-  const pr = parsePullRequest(url)
-  useRelations
-    .getState()
-    .removePr(issue, url, { id: newNoteId(), issue, at: Date.now(), actor: me(), verb: 'unlinked', label: pr?.label ?? url, url })
-}

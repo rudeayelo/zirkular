@@ -50,6 +50,8 @@ export type Issue = {
   status: Status
   assignee_id: string | null
   labels: string[]
+  /** Canonical links, in the order they were linked. */
+  pull_requests: string[]
   /** Fractional index string: plain string comparison orders issues inside one status. */
   rank: string
   creator_id: string

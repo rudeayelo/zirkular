@@ -135,6 +135,8 @@ pub struct Issue {
     pub assignee_id: Option<MemberId>,
     /// Sorted by `sorted_labels`.
     pub labels: Vec<String>,
+    /// Normalised links (`pull_request::normalize`), in the order they were added.
+    pub pull_requests: Vec<String>,
     /// Fractional index string; orders issues within one status of a project.
     pub rank: String,
     pub creator_id: String,
@@ -518,6 +520,9 @@ pub struct IssuePatch {
     pub epic_id: Option<Option<EpicId>>,
     /// Replaces the whole set.
     pub labels: Option<Vec<String>>,
+    /// Pull request links to add, then to remove, as given (not yet normalised).
+    pub pull_requests_add: Vec<String>,
+    pub pull_requests_remove: Vec<String>,
 }
 
 /// Who issues a command.

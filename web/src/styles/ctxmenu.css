@@ -16,12 +16,10 @@
 .ctx-h-k{flex:none;color:var(--t3);font-weight:500}
 .ctx-h-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ctx-chev{color:var(--t4);margin-right:-2px}
-.ctx-foot{display:flex;justify-content:flex-end;padding:6px 10px 8px;border-top:1px solid var(--line)}
 .ctx-q{outline:0}
 /* sheet: the picker replaces the list, with a way back */
 .menu.msheet.ctx-hidden{display:none}
 .ctx.msheet .ctx-list{padding:4px 8px 6px}
-.ctx.msheet .ctx-foot{justify-content:flex-start;padding:8px 16px calc(10px + env(safe-area-inset-bottom) * 0)}
 .ctx-back{display:flex;align-items:center;gap:6px;padding:8px 10px 0 6px}
 .ctx-back-b{display:grid;place-items:center;width:44px;height:44px;margin:-8px 0 -8px 0;border:0;background:none;color:var(--t2);border-radius:10px;cursor:pointer}
 .ctx-back-b:active{background:var(--hover)}

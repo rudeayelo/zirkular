@@ -166,6 +166,7 @@ function issueCreated(s: Replica, e: LogEvent): Replica {
     status: p.status,
     assignee_id: p.assignee_id ?? null,
     labels: p.labels ?? [],
+    pull_requests: [],
     rank: p.rank,
     creator_id: e.actor,
     created_at: e.at,
@@ -239,6 +240,7 @@ function onIssue(s: Replica, e: LogEvent): Replica {
       if (p.assignee) next.assignee_id = p.assignee.to
       if (p.epic) next.epic_id = p.epic.to
       if (p.labels) next.labels = p.labels.to
+      if (p.pull_requests) next.pull_requests = p.pull_requests.to
       break
     case KIND.issuePaused:
       next = { ...next, paused_by: e.actor, paused_at: e.at }

@@ -165,6 +165,8 @@ pub struct IssueUpdated {
     pub epic: Option<Delta<Option<EpicId>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Delta<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<Delta<Vec<String>>>,
 }
 
 impl IssueUpdated {

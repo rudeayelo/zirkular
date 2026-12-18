@@ -95,6 +95,10 @@ approval: `approve` or `reject` (+ optional `note`). choice: `choose` (`index` i
         "If the human answered elsewhere (in chat, on a call), record it with `resolve_request` (`answered_elsewhere`, their `answer` and a `note` on where); if you no longer need it, `withdrawn`. Only for requests you asked, while pending.",
     ),
     line(
+        &["update_issue"],
+        "Link the PR when you open one: `update_issue` with `pull_requests: {add: [url]}` (`remove` unlinks). Links are kept as text, nothing is fetched; `get_issue` returns them.",
+    ),
+    line(
         &["create_issue", "get_workspace"],
         "Labels must exist before you put them on an issue; `get_workspace` lists them.",
     ),

@@ -103,6 +103,7 @@ fn issue_from_row(r: &Row) -> rusqlite::Result<Issue> {
         status: Status::parse(&status).unwrap_or(Status::Backlog),
         assignee_id: r.get(7)?,
         labels: vec![],
+        pull_requests: vec![],
         rank: r.get(8)?,
         creator_id: r.get(9)?,
         created_at: r.get(10)?,
@@ -141,6 +142,21 @@ fn attach_labels(conn: &Connection, issues: &mut [Issue]) -> Result<()> {
     Ok(())
 }
 
+/// Fill in the pull requests of `issues` with one query, in the order they were added.
+fn attach_pull_requests(conn: &Connection, issues: &mut [Issue]) -> Result<()> {
+    let mut stmt = conn
+        .prepare("SELECT issue_key, url FROM issue_pull_requests ORDER BY issue_key, position")?;
+    let mut by_issue: HashMap<String, Vec<String>> = HashMap::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (key, url) = row?;
+        by_issue.entry(key).or_default().push(url);
+    }
+    for issue in issues {
+        issue.pull_requests = by_issue.remove(&issue.key).unwrap_or_default();
+    }
+    Ok(())
+}
+
 pub fn issue(conn: &Connection, key: &str) -> Result<Option<Issue>> {
     let sql = format!("SELECT {ISSUE_COLUMNS} FROM issues i WHERE i.key = ?1");
     let Some(mut issue) = conn.query_row(&sql, [key], issue_from_row).optional()? else {
@@ -151,6 +167,11 @@ pub fn issue(conn: &Connection, key: &str) -> Result<Option<Issue>> {
         .query_map([key], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     issue.labels = sorted_labels(labels);
+    let mut stmt =
+        conn.prepare("SELECT url FROM issue_pull_requests WHERE issue_key = ?1 ORDER BY position")?;
+    issue.pull_requests = stmt
+        .query_map([key], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     Ok(Some(issue))
 }
 
@@ -192,6 +213,7 @@ pub fn issues(conn: &Connection, filter: &IssueFilter) -> Result<Vec<Issue>> {
     )?;
     let mut issues = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     attach_labels(conn, &mut issues)?;
+    attach_pull_requests(conn, &mut issues)?;
     Ok(issues)
 }
 
