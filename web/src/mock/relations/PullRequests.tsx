@@ -117,13 +117,12 @@ function PasteRow({ issueKey, onClose }: { issueKey: string; onClose: () => void
 }
 
 /** "Unai linked PR uesteibar/zirkular #12" lines, in the activity of the issue. */
-export function PrActivity({ issueKey }: { issueKey: string }) {
+export function PrActivity({ issueKey, newest }: { issueKey: string; newest: boolean }) {
   const notes = useRelations((s) => s.notes)
+  const mine = notes.filter((n) => n.issue === issueKey)
   return (
     <>
-      {notes
-        .filter((n) => n.issue === issueKey)
-        .map((n) => (
+      {(newest ? [...mine].reverse() : mine).map((n) => (
           <div className="ev" key={n.id}>
             <AvLink id={n.actor} />
             <span className="ev-in">

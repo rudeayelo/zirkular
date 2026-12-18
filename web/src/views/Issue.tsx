@@ -355,7 +355,7 @@ export function Issue() {
                 </div>
                 {newest && composer}
                 <div className={'tl-list' + (newest ? ' newest' : '')}>
-                  {newest && <PrActivity issueKey={issue.key} />}
+                  {newest && <PrActivity issueKey={issue.key} newest={newest} />}
                   {items.map((item, k) =>
                     item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
@@ -365,7 +365,7 @@ export function Issue() {
                       <Line key={`${item.ev.seq || 'l' + k}-${item.change.t}-${k}`} item={item} />
                     ),
                   )}
-                  {!newest && <PrActivity issueKey={issue.key} />}
+                  {!newest && <PrActivity issueKey={issue.key} newest={newest} />}
                 </div>
                 {!newest && composer}
               </section>

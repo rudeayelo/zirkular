@@ -115,11 +115,17 @@ export async function confirmClose(ask: CloseAsk) {
   await Promise.all(ask.close.map((k) => updateIssueBypassingGate(k, ask.status)))
   const parts = [
     ask.close.length ? `${count(ask.close.length)} closed too` : '',
-    ask.stay.length ? `${ask.stay.length} assigned to ${ask.stay[0]!.agent}${ask.stay.length > 1 ? ' and others' : ''} stays open` : '',
+    ask.stay.length ? stayClause(ask.stay) : '',
   ].filter(Boolean)
   showToast(`${ask.key} closed. ${parts.join('. ')}.`, 'check', () => {
     for (const [k, status] of before) if (status) void updateIssueBypassingGate(k, status)
   })
+}
+
+/** "2 assigned to Tenex and Scout stay open": agents keep what they own. */
+export function stayClause(stay: CloseAsk['stay']) {
+  const agents = [...new Set(stay.map((s) => s.agent))].join(' and ')
+  return `${stay.length} assigned to ${agents} stay${stay.length === 1 ? 's' : ''} open`
 }
 
 export const count = (n: number) => `${n} sub-issue${n === 1 ? '' : 's'}`

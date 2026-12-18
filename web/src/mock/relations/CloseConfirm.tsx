@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useReplica } from '../../replica/store'
 import { MockPill } from '../MockPill'
-import { confirmClose, count, dismissCloseAsk, installCloseGate, useCloseAsk, type CloseAsk } from './actions'
+import { confirmClose, count, dismissCloseAsk, installCloseGate, stayClause, useCloseAsk, type CloseAsk } from './actions'
 import './relations.css'
 
 /** Mounted once, in the shell: takes over closing a parent and asks first. */
@@ -19,9 +19,8 @@ function sentence(ask: CloseAsk) {
     return `${count(n)} ${n === 1 ? 'is' : 'are'} still open. ${n === 1 ? 'It' : 'They'} will close too.`
   }
   const n = ask.stay.length
-  const stays = `${n} assigned to ${agents} stay${n === 1 ? 's' : ''} open.`
   if (!ask.close.length) return `${count(ask.stay.length)} ${n === 1 ? 'is' : 'are'} still open, assigned to ${agents}. ${n === 1 ? 'It stays' : 'They stay'} open.`
-  return `${ask.close.length} will close. ${stays}`
+  return `${ask.close.length} will close. ${stayClause(ask.stay)}.`
 }
 
 function CloseConfirm({ ask }: { ask: CloseAsk }) {

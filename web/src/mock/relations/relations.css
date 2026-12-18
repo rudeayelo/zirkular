@@ -45,8 +45,8 @@
 .rl-add .i,.rl-add-row .i{color:var(--t4)}
 
 /* rail sections */
-.rl-sec{margin:20px 0 0;padding:0 2px}
-.rl-sec-h{display:flex;align-items:center;gap:8px;min-height:26px;padding:0 6px}
+.rl-sec{margin:20px 0 0}
+.rl-sec-h{display:flex;align-items:center;gap:8px;min-height:26px}
 .rl-sec-h h3{font-size:12.5px;font-weight:500;color:var(--t3);margin:0}
 .rl-sec-h .mock-pill{height:16px;font-size:10.5px;padding:0 5px}
 .rl-plus{all:unset;box-sizing:border-box;margin-left:auto;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--t3);cursor:pointer}
