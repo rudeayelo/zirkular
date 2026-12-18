@@ -12,7 +12,9 @@ use crate::model::{
 };
 use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 
-const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at";
+const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id,
+    (SELECT json_group_array(member_id) FROM
+       (SELECT member_id FROM project_agents a WHERE a.project_id = projects.id ORDER BY position))";
 const EPIC_COLUMNS: &str = "id, project_id, name, description, created_at";
 
 fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
@@ -22,6 +24,8 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         name: r.get(2)?,
         next_number: r.get(3)?,
         created_at: r.get(4)?,
+        owner_id: r.get(5)?,
+        agents: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
     })
 }
 

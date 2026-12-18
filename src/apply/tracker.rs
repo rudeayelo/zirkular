@@ -94,6 +94,7 @@ pub(super) fn create_project(
         id: format!("p_{}", crate::auth::random_hex(6)),
         key,
         name,
+        owner_id: None,
     };
     Ok(Decision {
         events: vec![who.event(now, events::PROJECT_CREATED, &payload)?],

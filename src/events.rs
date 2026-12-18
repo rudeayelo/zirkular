@@ -13,6 +13,8 @@ pub const MEMBER_REVOKED: &str = "member.revoked";
 pub const PROJECT_CREATED: &str = "project.created";
 pub const PROJECT_UPDATED: &str = "project.updated";
 pub const PROJECT_DELETED: &str = "project.deleted";
+pub const PROJECT_AGENT_INVITED: &str = "project.agent_invited";
+pub const PROJECT_AGENT_REMOVED: &str = "project.agent_removed";
 pub const EPIC_CREATED: &str = "epic.created";
 pub const EPIC_UPDATED: &str = "epic.updated";
 pub const EPIC_DELETED: &str = "epic.deleted";
@@ -65,6 +67,16 @@ pub struct ProjectCreated {
     pub id: ProjectId,
     pub key: String,
     pub name: String,
+    /// Set on a personal project. Absent on a shared one, and in old events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<MemberId>,
+}
+
+/// An agent let into, or taken out of, a personal project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectAgent {
+    pub id: ProjectId,
+    pub member: MemberId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

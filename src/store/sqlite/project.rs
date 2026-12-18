@@ -6,8 +6,8 @@ use crate::error::{Error, Result};
 use crate::events::{
     self, Change, CommentCreated, EpicCreated, EpicDeleted, EpicUpdated, IssueClaimed,
     IssueCreated, IssueRanked, IssueUpdated, LabelCreated, MemberJoined, MemberRevoked,
-    MemberUpdated, ProjectCreated, ProjectDeleted, ProjectUpdated, RequestAnswered, RequestCreated,
-    RequestResolved, ResolveOutcome, TextSettled,
+    MemberUpdated, ProjectAgent, ProjectCreated, ProjectDeleted, ProjectUpdated, RequestAnswered,
+    RequestCreated, RequestResolved, ResolveOutcome, TextSettled,
 };
 use crate::model::{Answer, AnswerVia, Event, RequestState, Withdrawal};
 
@@ -20,6 +20,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "issues",
     "labels",
     "epics",
+    "project_agents",
     "projects",
     "members",
 ];
@@ -69,8 +70,23 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         events::PROJECT_CREATED => {
             let p: ProjectCreated = serde_json::from_value(event.payload.clone())?;
             conn.execute(
-                "INSERT INTO projects (id, key, name, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![p.id, p.key, p.name, event.at],
+                "INSERT INTO projects (id, key, name, created_at, owner_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![p.id, p.key, p.name, event.at, p.owner_id],
+            )?;
+        }
+        events::PROJECT_AGENT_INVITED => {
+            let p: ProjectAgent = serde_json::from_value(event.payload.clone())?;
+            conn.execute(
+                "INSERT OR IGNORE INTO project_agents (project_id, member_id, position)
+                 VALUES (?1, ?2, ?3)",
+                params![p.id, p.member, event.seq],
+            )?;
+        }
+        events::PROJECT_AGENT_REMOVED => {
+            let p: ProjectAgent = serde_json::from_value(event.payload.clone())?;
+            conn.execute(
+                "DELETE FROM project_agents WHERE project_id = ?1 AND member_id = ?2",
+                params![p.id, p.member],
             )?;
         }
         events::PROJECT_UPDATED => {

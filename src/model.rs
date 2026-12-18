@@ -67,6 +67,13 @@ pub struct Project {
     /// The number the next issue gets. Only grows, so keys are never reused.
     pub next_number: i64,
     pub created_at: i64,
+    /// Set on a personal project: its owner, who alone and with the agents
+    /// invited to it can see the project and everything in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<MemberId>,
+    /// The agents invited to a personal project, in the order they came.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<MemberId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -623,6 +630,18 @@ pub enum Command {
     UpdateProject {
         id: ProjectId,
         name: Option<String>,
+    },
+    /// The owner of a personal project lets an agent in: it sees the project
+    /// and can be assigned its issues.
+    InviteProjectAgent {
+        project_id: ProjectId,
+        member: MemberId,
+    },
+    /// The owner takes an agent out again. What it was assigned there is
+    /// unassigned and its claims are released.
+    RemoveProjectAgent {
+        project_id: ProjectId,
+        member: MemberId,
     },
     /// Remove a project and everything under it from the read model. Human-only.
     /// The log keeps it; the key is never handed out again.

@@ -9,6 +9,7 @@ mod access;
 mod claims;
 #[cfg(test)]
 pub(crate) mod fixtures;
+mod personal;
 mod requests;
 mod settle;
 pub use settle::SETTLE_MS;
@@ -115,6 +116,11 @@ impl Who {
 }
 
 fn decide(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Result<Decision> {
+    personal::decide(tx, who, command, now)
+}
+
+/// The command itself, against the store as the actor sees it.
+fn decide_command(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Result<Decision> {
     match command {
         Command::JoinHuman {
             name,
@@ -175,6 +181,12 @@ fn decide(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Result<Dec
             tracker::update_project(tx, who, now, id, name.as_deref())
         }
         Command::DeleteProject { id } => tracker::delete_project(tx, who, now, id),
+        Command::InviteProjectAgent { project_id, member } => {
+            personal::invite_agent(tx, who, now, project_id, member)
+        }
+        Command::RemoveProjectAgent { project_id, member } => {
+            personal::remove_agent(tx, who, now, project_id, member)
+        }
         Command::CreateEpic {
             project_id,
             name,
@@ -469,15 +481,19 @@ mod tests {
     }
 
     #[test]
-    fn joining_a_human_appends_one_event_and_projects_the_member() {
+    fn joining_a_human_appends_the_member_and_their_personal_project() {
         let store = store();
         let id = join_human(&store, "Unai Esteibar", "Unai@Example.com");
 
         let log = store.events_after(0, 100).unwrap();
-        assert_eq!(log.len(), 1);
+        assert_eq!(log.len(), 2);
         assert_eq!(
             (log[0].seq, log[0].kind.as_str(), log[0].actor.as_str()),
             (1, MEMBER_JOINED, "system")
+        );
+        assert_eq!(
+            (log[1].kind.as_str(), log[1].actor.as_str()),
+            (events::PROJECT_CREATED, id.as_str())
         );
 
         let member = store.member(&id).unwrap().unwrap();
@@ -613,7 +629,8 @@ mod tests {
         )
         .unwrap();
         assert!(events.is_empty());
-        assert_eq!(store.events_after(0, 10).unwrap().len(), 1);
+        // The member joining, and their personal project.
+        assert_eq!(store.events_after(0, 10).unwrap().len(), 2);
     }
 
     #[test]
@@ -667,6 +684,6 @@ mod tests {
         for sql in ["UPDATE events SET kind = 'x'", "DELETE FROM events"] {
             assert!(store.raw_exec_for_tests(sql).is_err(), "{sql}");
         }
-        assert_eq!(store.events_after(0, 10).unwrap().len(), 1);
+        assert_eq!(store.events_after(0, 10).unwrap().len(), 2);
     }
 }
