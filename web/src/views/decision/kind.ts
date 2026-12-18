@@ -55,7 +55,7 @@ export function mediaOf(r: AgentRequest): Media[] {
     if (b.type === 'variants')
       for (const o of b.options) {
         const key = `o:${o.id}`
-        if (o.demo) out.push({ key, kind: 'demo', label: o.label, attachment: o.demo, frame: 'desktop', option: o.id })
+        if (o.demo) out.push({ key, kind: 'demo', label: o.label, attachment: o.demo, frame: o.frame ?? 'desktop', option: o.id })
         else if (o.image) out.push({ key, kind: 'image', label: o.label, attachment: o.image })
       }
   return out

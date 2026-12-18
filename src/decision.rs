@@ -227,6 +227,9 @@ pub struct VariantOption {
     /// HTML attachment id. Give this or `image`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demo: Option<String>,
+    /// The width the demo was made for. Default desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -679,6 +682,11 @@ fn checked_block(i: usize, block: Block) -> Result<Block> {
                             "{here}: a variant needs an image or a demo attachment, one of them; for options without pictures use a choice block"
                         )));
                     }
+                    if image.is_some() && o.frame.is_some() {
+                        return Err(invalid(format!(
+                            "{here}: frame is the width a demo was made for; an image variant has none"
+                        )));
+                    }
                     Ok(VariantOption {
                         id: id_field(&o.id, &(n + 1).to_string(), &here)?,
                         label: required_short(&o.label, "label", MAX_LABEL_CHARS, &here)?,
@@ -686,6 +694,7 @@ fn checked_block(i: usize, block: Block) -> Result<Block> {
                         recommended: o.recommended,
                         image: image.map(str::to_string),
                         demo: demo.map(str::to_string),
+                        frame: o.frame,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;

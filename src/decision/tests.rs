@@ -120,6 +120,21 @@ fn a_variant_shows_an_image_or_a_demo() {
 }
 
 #[test]
+fn a_demo_variant_keeps_the_width_it_was_made_for() {
+    let phone = checked(json!([{"type": "variants", "options": [
+        {"label": "A", "demo": "att_1", "frame": "phone"}, {"label": "B", "demo": "att_2"}]}]))
+    .expect("frames are valid");
+    let Block::Variants { options, .. } = &phone[0] else {
+        panic!("variants")
+    };
+    assert_eq!(options[0].frame, Some(Frame::Phone));
+    assert_eq!(options[1].frame, None);
+    let pictured = json!([{"type": "variants", "options": [
+        {"label": "A", "image": "att_1", "frame": "phone"}, {"label": "B", "image": "att_2"}]}]);
+    assert!(refusal(pictured).contains("frame"));
+}
+
+#[test]
 fn unknown_block_types_and_fields_are_refused() {
     let typo: std::result::Result<Vec<Block>, _> =
         serde_json::from_value(json!([{"type": "choice", "choices": []}]));

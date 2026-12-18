@@ -98,7 +98,7 @@ Only humans can be asked, and the request shows in their inbox.",
     line(
         &["ask_human"],
         "How to ask the human: one decision per request; context first and short; show evidence instead of describing it (`image`, `compare`, `demo`); always mark your recommendation (`recommended: true`, or `suggested`). \
-A design or behaviour: `variants`, each with an `image` or a `demo`. A draft to send or publish: `draft` (they approve it, editing if needed). A numeric setting: `number` or `range` with `suggested`. \
+A design or behaviour: `variants`, each with an `image` or a `demo` (`frame: phone` for a demo made for a phone). A draft to send or publish: `draft` (they approve it, editing if needed). A numeric setting: `number` or `range` with `suggested`. \
 A risky yes or no: `approval`, after a `text` that says what happens next. About an external app (mail, chat, a store): set `app: {domain, name}` and its icon shows.",
     ),
     line(

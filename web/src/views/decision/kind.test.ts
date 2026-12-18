@@ -54,4 +54,9 @@ describe('mediaOf', () => {
       { key: 'o:b', kind: 'demo', label: 'Bold', attachment: 'db', frame: 'desktop', option: 'b' },
     ])
   })
+
+  it('opens a design demo at the width it was made for', () => {
+    const r = req([{ type: 'variants', id: 'v', options: [{ id: 'a', label: 'Steps', demo: 'da', frame: 'phone' }, { id: 'b', label: 'List', demo: 'db' }] }])
+    expect(mediaOf(r).map(m => m.kind === 'demo' && m.frame)).toEqual(['phone', 'desktop'])
+  })
 })

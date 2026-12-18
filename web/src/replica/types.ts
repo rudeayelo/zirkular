@@ -72,7 +72,7 @@ export type Pane = { label: string; attachment: string }
 export type ChoiceOption = { id: string; label: string; detail?: string; recommended?: boolean }
 
 /** A design to pick: an image or a demo (attachment ids). */
-export type VariantOption = ChoiceOption & { image?: string; demo?: string }
+export type VariantOption = ChoiceOption & { image?: string; demo?: string; /** The width the demo was made for. */ frame?: DemoFrame }
 
 export type DemoFrame = 'desktop' | 'phone'
 
