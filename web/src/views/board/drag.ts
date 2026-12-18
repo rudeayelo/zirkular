@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { moveIssue } from '../../replica/actions'
-import { planMove } from '../../replica/move'
+import { planMove, staysInProject } from '../../replica/move'
 import { dropRefusal } from '../../replica/ownership'
 import { useSession } from '../../session'
 import type { Status } from '../../replica/types'
@@ -54,7 +54,7 @@ type Drag = {
   ghost?: HTMLElement
   gap?: HTMLElement
   cell?: HTMLElement
-  /** Why the cell under the pointer refuses this card; the ghost says it and a drop there repeats it. */
+  /** Why the cell under the pointer refuses this card (empty: it refuses without words); the ghost says it and a drop there repeats it. */
   refusal?: string
 }
 
@@ -81,12 +81,17 @@ function clone(item: HTMLElement) {
   return copy
 }
 
-/** Why the store refuses this issue the status a cell stands for (an agent's issue only goes to Backlog); null when it accepts. */
+/**
+ * Why the store refuses this issue the cell (an agent's issue only goes to Backlog; a project's lane takes only its
+ * own issues, and says nothing about it); null when it accepts.
+ */
 function refusal(key: string, cell: HTMLElement): string | null {
   const view = useReplica.getState().view
   const issue = view.issues[key]
+  if (!issue) return null
+  if (!staysInProject(issue, cell.dataset.project)) return ''
   const me = useSession.getState().member?.id ?? ''
-  return issue ? dropRefusal(view, issue, me, cell.dataset.status as Status) : null
+  return dropRefusal(view, issue, me, cell.dataset.status as Status)
 }
 
 /** The hint rides on the ghost, in the muted style of the card meta. */
@@ -182,7 +187,7 @@ export function installDragAndDrop(): () => void {
     showHint(d.ghost!, d.refusal)
     if (!cell) return
     const gap = d.gap!
-    if (d.refusal) {
+    if (d.refusal !== undefined) {
       // Not allowed here: no live gap, the card's place stays where it began, and a drop goes back.
       cell.classList.add(CLS.refused)
       d.cell = undefined
@@ -241,7 +246,7 @@ export function installDragAndDrop(): () => void {
     }
     const cell = d.cell
     if (commit && d.refusal) showToast(d.refusal, 'x')
-    if (!commit || !cell || refusal(d.key, cell)) return restore()
+    if (!commit || !cell || refusal(d.key, cell) !== null) return restore()
 
     const collapsed = isCollapsed(cell)
     const keys = collapsed
@@ -262,12 +267,12 @@ export function installDragAndDrop(): () => void {
       flushSync(() => void moveIssue(d.key, drop))
     })
     if (collapsed) {
-      const sum = d.kind === 'card' ? cell : document.querySelector('.lgroup[data-status="done"] .group-h')
+      const sum = d.kind === 'card' ? cell : cell.closest('.lgroup')?.querySelector('.group-h')
       if (sum) fly(ghost, from, sum, true)
       else ghost.style.opacity = '0'
       setTimeout(() => {
         ghost.remove()
-        const s = d.kind === 'card' ? cell.querySelector('.done-sum') : document.querySelector('.lgroup[data-status="done"] .group-h')
+        const s = d.kind === 'card' ? cell.querySelector('.done-sum') : cell.closest('.lgroup')?.querySelector('.group-h')
         s?.classList.add('kflash')
       }, FLY_MS)
       showToast(`${d.key} moved to Done`)
