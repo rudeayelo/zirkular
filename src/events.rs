@@ -97,6 +97,10 @@ pub struct ProjectCreated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectAgent {
     pub id: ProjectId,
+    /// The project's key, so an agent taken out knows which issues it lost.
+    /// Missing on events written before it was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub member: MemberId,
 }
 
