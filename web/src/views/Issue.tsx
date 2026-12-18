@@ -19,7 +19,7 @@ import { showToast } from '../ui/toast'
 import { MenuButton } from './IssueRow'
 import { NotFound } from './NotFound'
 import { Composer } from './Composer'
-import { ReqCard, ASKS } from './requests'
+import { ReqCard } from './requests'
 import { removeIssue } from './removeIssue'
 import { activityItems, type ActivityItem } from './activity'
 import { LabelChips, Rail } from './issue/Rail'
@@ -273,7 +273,7 @@ function Banners({ issue, me }: { issue: IssueT; me: string }) {
       {waiting.map((r) => (
         <div className="banner" key={r.id}>
           <span className="ev-in">
-            <Mention id={r.from} /> {ASKS[r.type]}
+            <Mention id={r.from} /> asks you to decide: {r.title}
             {NBSP}
             <span data-tip={abs(r.created_at)}>· {relLong(r.created_at)}</span>
           </span>

@@ -7,7 +7,7 @@ import { projectIssues } from './select'
 import { planMove, type Drop } from './move'
 import { KIND, type IssueSlice } from './reducer'
 import { lockOwner, mayMoveTo, ownedMessage } from './ownership'
-import type { AnswerKind, Issue, Replica, Status } from './types'
+import type { AnswerDraft, Issue, Replica, Status } from './types'
 import type { NewIssue } from '../api'
 import { changePullRequests } from '../views/pullRequests/links'
 
@@ -122,8 +122,6 @@ export async function releaseClaim(key: string) {
   if (ok) showToast(`${key} released`)
 }
 
-export type AnswerInput = { kind: AnswerKind; index?: number; text?: string; note?: string }
-
 /** How long the Undo of a delete or an answer is offered. The server keeps it undoable for longer. */
 export const UNDO_WINDOW_MS = 5000
 
@@ -136,17 +134,20 @@ function undoable(sent: Promise<boolean>, inverse: (sent: Promise<boolean>) => P
 }
 
 /** The request leaves the pending list and the answer goes out at once. Undo takes it back. */
-export function answerRequest(id: string, a: AnswerInput): Undoable | null {
+export function answerRequest(id: string, body: AnswerDraft): Undoable | null {
   const r = view().requests[id]
   if (!r) return null
-  const body: AnswerInput = { kind: a.kind }
-  if (a.index !== undefined) body.index = a.index
-  if (a.text) body.text = a.text
-  if (a.note) body.note = a.note
   const sent = commit([localEvent(me(), KIND.requestAnswered, r.issue_key, { id, ...body })], () => api.answer(id, body))
   return undoable(sent, (sent) =>
     commitAfter(sent, [localEvent(me(), KIND.requestReopened, r.issue_key, { id })], () => api.reopenRequest(id)),
   )
+}
+
+/** Takes an answer back after its Undo has gone: the request is pending again. The server allows it for a while. */
+export function reopenRequest(id: string): Promise<boolean> {
+  const r = view().requests[id]
+  if (!r) return Promise.resolve(false)
+  return commit([localEvent(me(), KIND.requestReopened, r.issue_key, { id })], () => api.reopenRequest(id))
 }
 
 /** How long to wait for the log to show a delete the server has accepted. */

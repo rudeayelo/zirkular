@@ -3,6 +3,7 @@ import {
   EMPTY_REPLICA,
   type AgentRequest,
   type Answer,
+  type AnswerDraft,
   type Claim,
   type Epic,
   type Issue,
@@ -52,7 +53,7 @@ export const KIND = {
 /** Events a local (not yet confirmed) change uses. They carry no seq of the log. */
 export const LOCAL_SEQ = 0
 
-const toRequest = (r: ServerRequest): AgentRequest => ({ ...r, options: r.options ?? [], answer: r.answer ?? null })
+const toRequest = (r: ServerRequest): AgentRequest => ({ ...r, blocks: r.blocks ?? [], answer: r.answer ?? null })
 
 export function fromSnapshot(s: Snapshot): Replica {
   return {
@@ -351,7 +352,7 @@ function onIssue(s: Replica, e: LogEvent): Replica {
     case KIND.requestCreated:
       requests = {
         ...requests,
-        [p.id]: { id: p.id, issue_key: key, from: e.actor, to: p.to, type: p.type, title: p.title, body: p.body ?? '', options: p.options ?? [], state: 'pending', answer: null, created_at: e.at },
+        [p.id]: { id: p.id, issue_key: key, from: e.actor, to: p.to, title: p.title, ...(p.app ? { app: p.app } : {}), blocks: p.blocks ?? [], state: 'pending', answer: null, created_at: e.at },
       }
       break
     case KIND.requestAnswered: {
@@ -372,7 +373,7 @@ function onIssue(s: Replica, e: LogEvent): Replica {
         [r.id]:
           p.outcome === 'withdrawn'
             ? { ...r, state: 'withdrawn', withdrawal: { reason: p.reason, at: e.at, by: e.actor } }
-            : { ...r, state: 'answered', answer: { ...toAnswer(p, e), via: 'elsewhere', where: p.where } },
+            : { ...r, state: 'answered', answer: { ...toAnswer(p.answer ?? {}, e), via: 'elsewhere', where: p.where } },
       }
       break
     }
@@ -380,9 +381,9 @@ function onIssue(s: Replica, e: LogEvent): Replica {
   return withHistory({ ...s, requests, mentions, issues: { ...s.issues, [key]: next } }, key, e)
 }
 
-function toAnswer(p: Record<string, unknown>, e: LogEvent): Answer {
-  const a = (p.answer ?? p) as Partial<Answer>
-  return { kind: a.kind!, request_type: (p.request_type ?? a.request_type) as Answer['request_type'], label: (p.label ?? a.label) as string | undefined, index: a.index, text: a.text, note: a.note, at: e.at, by: e.actor }
+/** The answer an event carries: values or own words, by the event's actor at its time. */
+function toAnswer(p: AnswerDraft, e: LogEvent): Answer {
+  return { ...(p.values ? { values: p.values } : {}), ...(p.words ? { words: p.words } : {}), at: e.at, by: e.actor }
 }
 
 const bySeq = (a: LogEvent, b: LogEvent) => a.seq - b.seq

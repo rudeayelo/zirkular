@@ -64,22 +64,53 @@ export type Issue = {
   claim: Claim | null
 }
 
-export type RequestType = 'approval' | 'choice' | 'question'
+/** The external app a request is about; its icon is fetched once per domain. */
+export type App = { domain: string; name?: string }
 
-export type RequestOption = { label: string; recommended?: boolean }
+export type Pane = { label: string; attachment: string }
 
-export type AnswerKind = 'approve' | 'reject' | 'choose' | 'other' | 'answer'
+export type ChoiceOption = { id: string; label: string; detail?: string; recommended?: boolean }
 
-export type Answer = {
-  kind: AnswerKind
-  /** What was asked (absent on answers recorded before it existed). */
-  request_type?: 'approval' | 'choice' | 'question'
-  /** 0-based index into the request's options, for `choose`. */
-  index?: number
-  /** The chosen option's text, for `choose`. */
-  label?: string
-  text?: string
-  note?: string
+/** A design to pick: an image or a demo (attachment ids). */
+export type VariantOption = ChoiceOption & { image?: string; demo?: string }
+
+export type DemoFrame = 'desktop' | 'phone'
+
+/** Something to read or try. Attachments are ids, served from `/api/attachments/{id}`. */
+export type ViewBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; attachment: string; caption?: string }
+  | { type: 'compare'; a: Pane; b: Pane; caption?: string }
+  | { type: 'demo'; attachment: string; title?: string; frame?: DemoFrame; caption?: string }
+
+/** Something to answer. Every one has an id: the key of its value in the answer. */
+export type AnswerBlock =
+  | { type: 'choice'; id: string; label?: string; options: ChoiceOption[] }
+  | { type: 'multi'; id: string; label?: string; options: ChoiceOption[]; min?: number; max?: number }
+  | { type: 'number'; id: string; label?: string; unit?: string; min: number; max: number; step?: number; suggested?: number }
+  | { type: 'range'; id: string; label?: string; unit?: string; min: number; max: number; step?: number; suggested?: [number, number] }
+  | { type: 'variants'; id: string; label?: string; options: VariantOption[] }
+  | { type: 'free_text'; id: string; label?: string; placeholder?: string }
+  | { type: 'approval'; id: string; label?: string }
+  | { type: 'draft'; id: string; label?: string; text: string; format?: 'markdown' | 'email' | 'plain'; meta?: { label: string; value: string }[] }
+
+export type Block = ViewBlock | AnswerBlock
+
+/** One answer block's value, typed like the block. The server fills in labels and `changed`. */
+export type BlockValue =
+  | { type: 'choice'; option: string; label?: string }
+  | { type: 'multi'; options: string[]; labels?: string[] }
+  | { type: 'number'; value: number }
+  | { type: 'range'; min: number; max: number }
+  | { type: 'variants'; option: string; label?: string }
+  | { type: 'free_text'; text: string }
+  | { type: 'approval'; approved: boolean; note?: string }
+  | { type: 'draft'; approved: boolean; text?: string; changed?: boolean; note?: string }
+
+/** What an answer says: a value for every answer block, or the human's own words instead. */
+export type AnswerDraft = { values?: Record<string, BlockValue>; words?: string }
+
+export type Answer = AnswerDraft & {
   /** `elsewhere`: the asker recorded an answer the human gave outside Zirkular; `by` is the asker. */
   via?: 'elsewhere'
   /** With `via`: where the human answered, in the asker's words. */
@@ -91,15 +122,15 @@ export type Answer = {
 /** A request its asker closed without an answer. */
 export type Withdrawal = { reason?: string; at: number; by: string }
 
+/** One decision an agent asks a human for: blocks to read, then blocks to answer. */
 export type AgentRequest = {
   id: string
   issue_key: string
   from: string
   to: string
-  type: RequestType
   title: string
-  body: string
-  options: RequestOption[]
+  app?: App | null
+  blocks: Block[]
   state: 'pending' | 'answered' | 'withdrawn'
   answer: Answer | null
   withdrawal?: Withdrawal | null
@@ -154,20 +185,7 @@ export type Snapshot = {
 }
 
 /** A request as the server reads it. */
-export type ServerRequest = {
-  id: string
-  issue_key: string
-  from: string
-  to: string
-  type: RequestType
-  title: string
-  body: string
-  options?: RequestOption[]
-  state: 'pending' | 'answered' | 'withdrawn'
-  answer?: Answer | null
-  withdrawal?: Withdrawal | null
-  created_at: number
-}
+export type ServerRequest = Omit<AgentRequest, 'answer' | 'blocks'> & { blocks?: Block[]; answer?: Answer | null }
 
 export const EMPTY_REPLICA: Replica = {
   seq: 0,

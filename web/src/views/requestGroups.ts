@@ -1,4 +1,5 @@
 import type { AgentRequest } from '../replica/types'
+import { noteOfAnswer, summarize } from './decision/draft'
 
 /** Two requests open together on one issue make a group; one stays a plain row. */
 export const GROUP_MIN = 2
@@ -78,28 +79,18 @@ export const pendingRowCount = (all: AgentRequest[], me: string) => groupInbox(a
 
 export const answeredCount = (rs: AgentRequest[]) => rs.filter((r) => r.state === 'answered').length
 
+const firstLine = (s: string) => s.split('\n')[0] ?? ''
+
 /** One line for a folded section: what was answered. */
 export function answerSummary(r: AgentRequest): string {
-  const a = r.answer
-  if (!a) return ''
-  switch (a.kind) {
-    case 'approve':
-      return 'Approved'
-    case 'reject':
-      return 'Rejected'
-    case 'choose':
-      return a.label ?? r.options[a.index ?? 0]?.label ?? 'Chosen'
-    default:
-      return a.text?.split('\n')[0] || 'Answered'
-  }
+  return r.answer ? firstLine(summarize(r, r.answer)) || 'Answered' : ''
 }
 
-/** The note that came with an answer, shown after it. Nothing when the answer is the note itself. */
+/** The note that came with an answer, shown after it. Nothing when the answer is the words themselves. */
 export function answerNote(r: AgentRequest): string {
   const a = r.answer
   if (a?.via === 'elsewhere') return a.where ?? ''
-  if (!a || a.kind === 'answer') return ''
-  return a.note?.split('\n')[0] ?? ''
+  return a ? firstLine(noteOfAnswer(a) ?? '') : ''
 }
 
 /** Distinct askers of a group, in the order they first asked. */

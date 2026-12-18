@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest'
+import { KIND } from '../../replica/reducer'
+import type { LogEvent } from '../../replica/types'
+import { descriptionHead, latestActivity } from './issueFacts'
+
+const ev = (seq: number, kind: string, payload: object, actor = 'tenex'): LogEvent => ({ seq, at: seq * 1000, actor, kind, issue_key: 'ZIR-1', payload })
+
+describe('latestActivity', () => {
+  it('names the last thing that happened on the issue, in a few words', () => {
+    const history = [
+      ev(1, KIND.issueCreated, {}),
+      ev(2, KIND.issueUpdated, { status: { from: 'todo', to: 'in_progress' } }, 'unai'),
+    ]
+    expect(latestActivity(history, 'r1')).toEqual({ actor: 'unai', at: 2000, what: 'moved it to In progress' })
+  })
+
+  it('leaves out the request being read: it is not news on its own page', () => {
+    const history = [ev(1, KIND.commentCreated, { id: 'c1', body: 'hi' }), ev(2, KIND.requestCreated, { id: 'r1' })]
+    expect(latestActivity(history, 'r1')).toEqual({ actor: 'tenex', at: 1000, what: 'commented' })
+  })
+
+  it('is empty for an issue whose history has not loaded', () => {
+    expect(latestActivity([], 'r1')).toBeNull()
+  })
+})
+
+describe('descriptionHead', () => {
+  it('is the first paragraph of the description as plain text', () => {
+    const md = '## Goal\n\nShip the **new** inbox, see [the brief](https://x.y/b) and `zir-34`.\nOn phones too.\n\n- one\n- two'
+    expect(descriptionHead(md)).toBe('Ship the new inbox, see the brief and zir-34. On phones too.')
+  })
+
+  it('is empty for an issue without a description', () => {
+    expect(descriptionHead('  \n')).toBe('')
+  })
+})

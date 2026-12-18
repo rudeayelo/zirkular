@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { UNDO_WINDOW_MS } from '../../replica/actions'
+import { UNDO_WINDOW_MS, type Undoable } from '../../replica/actions'
 import { useReplica } from '../../replica/store'
-import type { AgentRequest } from '../../replica/types'
+import type { AgentRequest, AnswerDraft } from '../../replica/types'
 import { path } from '../../shell/routes'
 import { Icon, StatusIcon } from '../../ui/icons'
 import { Av, AvLink, NameLink, useMember } from '../../ui/people'
@@ -10,9 +10,8 @@ import { abs, rel, relLong } from '../../ui/time'
 import { showToast } from '../../ui/toast'
 import { keyGuard } from '../keyGuard'
 import { answeredCount, askers, type InboxEntry } from '../requestGroups'
-import { sendAnswer, type SentHandle } from '../requests'
-import { acceptLabel, openLabel, openOf, recommendedPicks } from './groupModel'
-import type { AnswerInput } from '../../replica/actions'
+import { sendAnswer } from '../decision/send'
+import { acceptLabel, openLabel, openOf, pickAnswer, recommendedPicks } from './groupModel'
 
 export type Group = Extract<InboxEntry, { kind: 'group' }>
 
@@ -154,7 +153,7 @@ export function AnsweredBy({ r }: { r: AgentRequest }) {
   )
 }
 
-type Sent = { handle: SentHandle; at: number }
+type Sent = { handle: Undoable; at: number }
 
 /**
  * Sending from a form that shows each answer itself: no toast per answer, an Undo on the line for
@@ -176,8 +175,8 @@ export function useAnswers(rs: AgentRequest[]) {
 
   const agentOf = (r: AgentRequest) => useReplica.getState().view.members[r.from]?.short ?? 'the agent'
 
-  const send = (r: AgentRequest, a: AnswerInput) => {
-    const handle = sendAnswer(r, a, agentOf(r), { undone: () => {}, quiet: true })
+  const send = (r: AgentRequest, a: AnswerDraft) => {
+    const handle = sendAnswer(r, a, agentOf(r), { quiet: true })
     if (handle) sent.current.set(r.id, { handle, at: Date.now() })
     return handle
   }
@@ -194,7 +193,7 @@ export function useAnswers(rs: AgentRequest[]) {
   const accept = (after?: (picked: AgentRequest[]) => void) => {
     const picks = recommendedPicks(rsRef.current)
     const done = picks.flatMap((p) => {
-      const h = send(p.request, { kind: 'choose', index: p.index })
+      const h = send(p.request, pickAnswer(p))
       return h ? [{ r: p.request, h }] : []
     })
     if (!done.length) return
