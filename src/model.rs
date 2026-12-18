@@ -507,6 +507,8 @@ pub struct IssueDraft {
     pub assignee_id: Option<MemberId>,
     pub epic_id: Option<EpicId>,
     pub labels: Vec<String>,
+    /// The key of the issue this one is a sub-issue of, in the same project.
+    pub parent: Option<String>,
 }
 
 /// How two issues are linked. `from <kind> to`: `from` blocks `to`; `from` is a

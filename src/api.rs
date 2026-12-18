@@ -469,6 +469,8 @@ struct NewIssue {
     epic_id: Option<String>,
     #[serde(default)]
     labels: Vec<String>,
+    /// The key of the parent issue, in the same project.
+    parent: Option<String>,
 }
 
 async fn create_issue(
@@ -489,6 +491,7 @@ async fn create_issue(
         assignee_id: b.assignee_id,
         epic_id: b.epic_id,
         labels: b.labels,
+        parent: b.parent.as_deref().map(normalized_key),
     };
     let events = state.apply(&me, Command::CreateIssue(draft)).await?;
     let key = issue_key(&events)?;

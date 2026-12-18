@@ -145,6 +145,40 @@ pub(super) fn plan(
     Ok(planned)
 }
 
+/// The event that makes the new issue `key` a sub-issue of `parent`, checked
+/// against the same rules as a `parent` link on an update.
+pub(super) fn parent_of_new(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    key: &str,
+    project_id: &str,
+    parent: &str,
+) -> Result<NewEvent> {
+    let parent = find_issue(tx, parent)?;
+    if parent.project_id != project_id {
+        return Err(Error::Invalid(
+            "issues link only inside the same project".into(),
+        ));
+    }
+    let parent_is_sub_issue = tx
+        .issue_links(&parent.key)?
+        .iter()
+        .any(|l| l.kind == LinkKind::Parent && l.from == parent.key);
+    if parent_is_sub_issue {
+        return Err(Error::Conflict(format!(
+            "{} is a sub-issue itself; sub-issues go one level deep",
+            parent.key
+        )));
+    }
+    let link = IssueLink {
+        kind: LinkKind::Parent,
+        from: key.to_string(),
+        to: parent.key,
+    };
+    event(who, now, events::ISSUE_LINKED, &link)
+}
+
 fn check(tx: &mut dyn Tx, graph: &Graph, issue: &Issue, link: &IssueLink) -> Result<()> {
     if link.from == link.to {
         return Err(Error::Invalid("an issue cannot link to itself".into()));
@@ -247,6 +281,7 @@ mod tests {
                     assignee_id: assignee.map(str::to_string),
                     epic_id: None,
                     labels: vec![],
+                    parent: None,
                 }),
                 T0,
             )

@@ -1885,3 +1885,62 @@ async fn the_workspace_lists_who_can_see_a_personal_project_only_to_those_who_ca
         .iter()
         .all(|p| p["id"] != mine["id"]));
 }
+
+#[tokio::test]
+async fn create_issue_takes_a_parent_the_same_through_the_tool_and_rest() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+    let parent = server
+        .ok(&forge, "create_issue", json!({"project": project, "title": "Parent"}))
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let via_tool = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Sub", "parent": parent}),
+        )
+        .await;
+    let (status, via_rest) = server
+        .rest(
+            &forge,
+            "POST",
+            "/api/issues",
+            Some(json!({"project": project, "title": "Sub", "parent": parent})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{via_rest}");
+    for created in [via_tool, via_rest] {
+        let key = created["issue"]["key"].as_str().unwrap();
+        let got = server.ok(&forge, "get_issue", json!({"key": key})).await;
+        assert_eq!(got["parent"]["key"], json!(parent), "{got}");
+    }
+    let got = server.ok(&forge, "get_issue", json!({"key": parent})).await;
+    assert_eq!(got["sub_issues"].as_array().unwrap().len(), 2, "{got}");
+
+    // A parent that cannot take the link refuses the whole creation.
+    let other = server.project(&forge, "OTH").await;
+    let before = server.ok(&forge, "list_issues", json!({})).await.to_string();
+    let wrong_project = server
+        .tool(
+            &forge,
+            "create_issue",
+            json!({"project": other, "title": "Stray", "parent": parent}),
+        )
+        .await;
+    assert!(wrong_project.is_error);
+    let sub = got["sub_issues"][0]["key"].as_str().unwrap();
+    let grandchild = server
+        .tool(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Deep", "parent": sub}),
+        )
+        .await;
+    assert_eq!(grandchild.code(), "conflict");
+    assert_eq!(server.ok(&forge, "list_issues", json!({})).await.to_string(), before);
+}

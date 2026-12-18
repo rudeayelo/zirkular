@@ -226,6 +226,9 @@ struct CreateIssueArgs {
     /// Names of labels that exist already.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<Vec<String>>,
+    /// Key of the parent issue, in the same project: the new issue is its sub-issue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

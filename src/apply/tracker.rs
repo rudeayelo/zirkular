@@ -260,6 +260,17 @@ pub(super) fn create_issue(
     let rank = first_rank(tx, &project.id, status)?;
 
     let key = format!("{}-{}", project.key, project.next_number);
+    let parent_link = match &draft.parent {
+        Some(parent) => Some(links::parent_of_new(
+            tx,
+            who,
+            now,
+            &key,
+            &project.id,
+            parent,
+        )?),
+        None => None,
+    };
     let payload = IssueCreated {
         project_id: project.id,
         number: project.next_number,
@@ -271,8 +282,10 @@ pub(super) fn create_issue(
         labels,
         rank,
     };
+    let mut events = vec![who.event_on(now, events::ISSUE_CREATED, Some(&key), &payload)?];
+    events.extend(parent_link);
     Ok(Decision {
-        events: vec![who.event_on(now, events::ISSUE_CREATED, Some(&key), &payload)?],
+        events,
         ..Decision::default()
     })
 }

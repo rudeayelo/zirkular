@@ -818,6 +818,7 @@ impl CommandSpec {
                 assignee_id: assignee.and_then(assignee_of),
                 epic_id: e.and_then(|n| epic_of(&project(*p), n)),
                 labels: labels.iter().filter_map(|n| label(*n)).collect(),
+                parent: None,
             }),
             CommandSpec::UpdateIssue {
                 issue: i,
