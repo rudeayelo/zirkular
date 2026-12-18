@@ -29,6 +29,7 @@ import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
+import { PrActivity, PullRequestsRail, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
 
 const MORE_COPY_LINK = 'copy-link'
 const MORE_COPY_KEY = 'copy-key'
@@ -322,6 +323,7 @@ export function Issue() {
           <div className="issue-main">
             <div className="issue-inner">
               <Banners issue={issue} me={me} />
+              <RelationsTop issueKey={issue.key} />
               <TitleEdit key={`title-${issue.key}`} issue={issue} />
               <div className="mprops">
                 <MenuButton kind="status" issueKey={issue.key} className="chip">
@@ -343,6 +345,7 @@ export function Issue() {
                 </MenuButton>
               </div>
               <DescriptionEdit key={`description-${issue.key}`} issue={issue} />
+              <UnderDescription issueKey={issue.key} />
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
@@ -359,12 +362,16 @@ export function Issue() {
                       <Line key={`${item.ev.seq || 'l' + k}-${item.change.t}-${k}`} item={item} />
                     ),
                   )}
+                  <PrActivity issueKey={issue.key} newest={false} />
                 </div>
                 <Composer issueKey={issue.key} />
               </section>
             </div>
           </div>
-          <Rail issue={issue} />
+          <Rail issue={issue}>
+            <RelationsRail issueKey={issue.key} />
+            <PullRequestsRail issueKey={issue.key} />
+          </Rail>
         </div>
       </div>
     </>

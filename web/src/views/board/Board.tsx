@@ -11,6 +11,7 @@ import { Av, AvById, useMember } from '../../ui/people'
 import { useUi } from '../../ui/state'
 import { abs, shortDate, useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
+import { RelationMarks } from '../../mock/relations/RelationMarks'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
 /** Done sits narrow until opened; the gaps and the padding the grid adds are the prototype's. */
@@ -169,6 +170,7 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
     >
       <div className="k-top">
         <span className="key">{issue.key}</span>
+        <RelationMarks issueKey={issue.key} />
         <MenuButton
           kind="assignee"
           issueKey={issue.key}
