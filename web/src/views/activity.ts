@@ -1,6 +1,6 @@
 import { foldTextEdits } from '../replica/coalesce'
 import { KIND } from '../replica/reducer'
-import type { LogEvent, Status } from '../replica/types'
+import type { LogEvent, Mention, Status } from '../replica/types'
 
 export type Change =
   | { t: 'created' }
@@ -83,4 +83,17 @@ export function activityItems(rawHistory: LogEvent[]): ActivityItem[] {
         return []
     }
   })
+}
+
+export type MentionItem = { kind: 'mention'; mention: Mention }
+
+/** The activity with each mention of this issue placed at the time it was written. */
+export function withMentions(items: ActivityItem[], mentions: Mention[]): (ActivityItem | MentionItem)[] {
+  const timeOf = (i: ActivityItem | MentionItem) => (i.kind === 'mention' ? i.mention.at : i.ev.at)
+  const out: (ActivityItem | MentionItem)[] = [...items]
+  for (const mention of [...mentions].sort((a, b) => a.at - b.at)) {
+    const at = out.findIndex((i) => timeOf(i) > mention.at)
+    out.splice(at < 0 ? out.length : at, 0, { kind: 'mention', mention })
+  }
+  return out
 }

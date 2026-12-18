@@ -1,11 +1,9 @@
 import { useEffect } from 'react'
 import { useReplica } from '../../replica/store'
-import { MockPill } from '../MockPill'
-import { confirmClose, count, dismissCloseAsk, installCloseGate, stayClause, useCloseAsk, type CloseAsk } from './actions'
-import './relations.css'
+import { confirmClose, count, dismissCloseAsk, installCloseGate, stayClause, useCloseAsk, type CloseAsk } from '../../replica/linkActions'
 
 /** Mounted once, in the shell: takes over closing a parent and asks first. */
-export function RelationsHost() {
+export function CloseHost() {
   useEffect(installCloseGate, [])
   const ask = useCloseAsk((s) => s.ask)
   return ask ? <CloseConfirm ask={ask} /> : null
@@ -41,7 +39,7 @@ function CloseConfirm({ ask }: { ask: CloseAsk }) {
       <div className="modal modal-sm dialog-sheet" role="alertdialog" aria-modal="true" aria-label={`Mark ${ask.key} ${result}`}>
         <div className="confirm-body">
           <h3>
-            Mark {ask.key} {result}? <MockPill issue="ZIR-26" />
+            Mark {ask.key} {result}?
           </h3>
           <p>
             <b>{title}</b> has open sub-issues. {sentence(ask)} You can undo it.

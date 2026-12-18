@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LogEvent } from '../replica/types'
-import { activityItems } from './activity'
+import { activityItems, withMentions, type ActivityItem } from './activity'
 
 let seq = 0
 const ev = (kind: string, payload: object, actor = 'u1'): LogEvent => ({
@@ -95,5 +95,19 @@ describe('claims in the activity', () => {
       { t: 'released' },
       { t: 'claimed', session: 's2', label: null },
     ])
+  })
+})
+
+describe('mentions in the activity', () => {
+  const comment = (at: number): ActivityItem => ({ kind: 'comment', ev: { seq: at, at, actor: 'u1', kind: 'comment.created', issue_key: 'ZIR-1', payload: { id: `c${at}`, body: '' } } })
+  const mention = (at: number, from = 'ZIR-3') => ({ from, to: 'ZIR-1', comment_id: null, actor: 'u2', at })
+
+  it('puts each mention among the events at the time it was written', () => {
+    const merged = withMentions([comment(10), comment(90)], [mention(50)])
+    expect(merged.map((i) => i.kind)).toEqual(['comment', 'mention', 'comment'])
+  })
+
+  it('puts a mention after everything older, and keeps the ones at the end last', () => {
+    expect(withMentions([comment(10)], [mention(50), mention(60, 'ZIR-4')]).map((i) => i.kind)).toEqual(['comment', 'mention', 'mention'])
   })
 })

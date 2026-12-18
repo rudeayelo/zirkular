@@ -40,6 +40,10 @@ const patch = <T>(path: string, json: unknown) => request<T>(path, { method: 'PA
 /** Every write answers with the events it appended. */
 export type Written = { events: LogEvent[] }
 
+/** What the other issue is to the one being updated: the server's `relation` of a link to add or remove. */
+export type LinkRelation = 'blocks' | 'blocked_by' | 'relates' | 'duplicate_of' | 'parent' | 'sub_issue'
+export type LinkArg = { relation: LinkRelation; key: string }
+
 export type IssuePatch = {
   title?: string
   description?: string
@@ -47,6 +51,10 @@ export type IssuePatch = {
   assignee_id?: string | null
   epic_id?: string | null
   labels?: string[]
+  add_links?: LinkArg[]
+  remove_links?: LinkArg[]
+  /** With a Done or Canceled `status`: close the open sub-issues the caller may move. */
+  close_sub_issues?: boolean
 }
 
 /** The body of `POST /api/issues`. */

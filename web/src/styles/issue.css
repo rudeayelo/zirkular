@@ -32,7 +32,7 @@
 .block > .av-link{margin-top:10px}
 .block .av{width:16px;height:16px;font-size:7px}
 .block .av.agent{border-radius:5px}
-.ev-backlink .mock-pill{margin-left:4px}
+
 .backlink-pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border:1px solid var(--line2);border-radius:10px;background:#fff;color:var(--t2);font-size:11.5px;font-weight:500;text-decoration:none;transition:background .12s}
 .backlink-pill:hover{background:var(--hover)}
 

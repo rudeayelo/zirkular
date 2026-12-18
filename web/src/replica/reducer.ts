@@ -1,10 +1,13 @@
+import { issueKeys } from './mentions'
 import {
   EMPTY_REPLICA,
   type AgentRequest,
   type Answer,
   type Claim,
   type Issue,
+  type IssueLink,
   type LogEvent,
+  type Mention,
   type Replica,
   type ServerRequest,
   type Snapshot,
@@ -28,6 +31,8 @@ export const KIND = {
   issuePaused: 'issue.paused',
   issueResumed: 'issue.resumed',
   issueDeleted: 'issue.deleted',
+  issueLinked: 'issue.linked',
+  issueUnlinked: 'issue.unlinked',
   issueClaimed: 'issue.claimed',
   issueReleased: 'issue.released',
   commentCreated: 'comment.created',
@@ -51,6 +56,8 @@ export function fromSnapshot(s: Snapshot): Replica {
     labels: s.labels,
     issues: Object.fromEntries(s.issues.map((i) => [i.key, i])),
     requests: Object.fromEntries((s.requests ?? []).map((r) => [r.id, toRequest(r)])),
+    links: s.links ?? [],
+    mentions: s.mentions ?? [],
   }
 }
 
@@ -117,6 +124,9 @@ function reduce(s: Replica, e: LogEvent): Replica {
     }
     case KIND.issueDeleted:
       return issueDeleted(s, e)
+    case KIND.issueLinked:
+    case KIND.issueUnlinked:
+      return onLink(s, e)
     case KIND.issueClaimed:
     case KIND.issueReleased:
       return onClaim(s, e)
@@ -157,7 +167,8 @@ function issueCreated(s: Replica, e: LogEvent): Replica {
   }
   const project = s.projects[issue.project_id]
   const projects = project ? { ...s.projects, [project.id]: { ...project, next_number: Math.max(project.next_number, issue.number + 1) } } : s.projects
-  return withHistory({ ...s, projects, issues: { ...s.issues, [key]: issue } }, key, e)
+  const created = { ...s, projects, issues: { ...s.issues, [key]: issue } }
+  return withHistory({ ...created, mentions: describedMentions(created.mentions, e, key, issue.description) }, key, e)
 }
 
 /** The project goes with its epics, issues, their requests and their history. */
@@ -173,6 +184,8 @@ function projectDeleted(s: Replica, id: string): Replica {
     epics: keep(s.epics, (e) => e.project_id === id),
     issues: keep(s.issues, (i) => i.project_id === id),
     requests: keep(s.requests, (r) => gone.has(r.issue_key)),
+    links: s.links.filter((l) => !gone.has(l.from) && !gone.has(l.to)),
+    mentions: s.mentions.filter((m) => !gone.has(m.from) && !gone.has(m.to)),
     history: Object.fromEntries(Object.entries(s.history).filter(([k]) => !gone.has(k))),
   }
 }
@@ -184,7 +197,44 @@ function issueDeleted(s: Replica, e: LogEvent): Replica {
   const { [key]: _issue, ...issues } = s.issues
   const { [key]: _history, ...history } = s.history
   const requests = Object.fromEntries(Object.entries(s.requests).filter(([, r]) => r.issue_key !== key))
-  return { ...s, issues, requests, history }
+  const links = s.links.filter((l) => l.from !== key && l.to !== key)
+  const mentions = s.mentions.filter((m) => m.from !== key && m.to !== key)
+  return { ...s, issues, requests, links, mentions, history }
+}
+
+const sameLink = (a: IssueLink, b: IssueLink) => a.kind === b.kind && a.from === b.from && a.to === b.to
+
+/**
+ * A link joins two issues without editing either: `updated_at` stays. The server records the event
+ * in the history of `from` only, and so does this.
+ */
+function onLink(s: Replica, e: LogEvent): Replica {
+  const link: IssueLink = { kind: e.payload.kind, from: e.payload.from, to: e.payload.to }
+  const links =
+    e.kind === KIND.issueLinked
+      ? s.links.some((l) => sameLink(l, link))
+        ? s.links
+        : [...s.links, link]
+      : s.links.filter((l) => !sameLink(l, link))
+  const next = { ...s, links }
+  return e.issue_key && s.issues[e.issue_key] ? withHistory(next, e.issue_key, e) : next
+}
+
+const named = (from: string, text: string) => issueKeys(text).filter((to) => to !== from)
+
+/** The description names exactly the keys of `text`: one it dropped goes, one it still names keeps the time it was first written. */
+function describedMentions(all: Mention[], e: LogEvent, from: string, text: string): Mention[] {
+  const now = named(from, text)
+  const own = (m: Mention) => m.from === from && m.comment_id === null
+  const kept = all.filter((m) => !own(m) || now.includes(m.to))
+  const had = all.filter(own).map((m) => m.to)
+  const added = now.filter((to) => !had.includes(to)).map((to): Mention => ({ from, to, comment_id: null, actor: e.actor, at: e.at }))
+  return added.length || kept.length !== all.length ? [...kept, ...added] : all
+}
+
+function commentMentions(all: Mention[], e: LogEvent, from: string, id: string, body: string): Mention[] {
+  const added = named(from, body).map((to): Mention => ({ from, to, comment_id: id, actor: e.actor, at: e.at }))
+  return added.length ? [...all, ...added] : all
 }
 
 const CLOSED: Status[] = ['done', 'canceled']
@@ -210,10 +260,15 @@ function onIssue(s: Replica, e: LogEvent): Replica {
   const p = e.payload ?? {}
   let next: Issue = { ...issue, updated_at: e.at }
   let requests = s.requests
+  let mentions = s.mentions
   switch (e.kind) {
+    case KIND.commentCreated:
+      mentions = commentMentions(mentions, e, key, p.id, String(p.body ?? ''))
+      break
     case KIND.issueUpdated:
       if (p.title) next.title = p.title.to
       if (p.description) next.description = p.description.to
+      if (p.description) mentions = describedMentions(mentions, e, key, p.description.to)
       if (p.status) next.status = p.status.to
       // Done and Canceled end a claim. The server's `issue.released` follows; this shows it at once.
       if (p.status && CLOSED.includes(p.status.to)) next.claim = null
@@ -251,7 +306,7 @@ function onIssue(s: Replica, e: LogEvent): Replica {
       break
     }
   }
-  return withHistory({ ...s, requests, issues: { ...s.issues, [key]: next } }, key, e)
+  return withHistory({ ...s, requests, mentions, issues: { ...s.issues, [key]: next } }, key, e)
 }
 
 function toAnswer(p: Record<string, unknown>, e: LogEvent): Answer {

@@ -11,7 +11,8 @@ import { Av, AvById, useMember } from '../../ui/people'
 import { useUi } from '../../ui/state'
 import { abs, shortDate, useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
-import { ParentCrumb, RelationMarks, useHasMarks } from '../../mock/relations/RelationMarks'
+import { PrMarks, useHasPrMark } from '../../mock/relations/PrMarks'
+import { ParentCrumb, RelationMarks, useHasMarks } from '../issue/RelationMarks'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
 /** Done sits narrow until opened; the gaps and the padding the grid adds are the prototype's. */
@@ -157,7 +158,8 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
   const assignee = useMember(issue.assignee_id)
   const label = STATUS_LABEL[issue.status as Status]
   const showEpic = !!epic && !hideEpic
-  const hasMarks = useHasMarks(issue.key)
+  const hasPrMark = useHasPrMark(issue.key)
+  const hasMarks = useHasMarks(issue.key) || hasPrMark
   const hasMeta = !!issue.paused_by || waiting || hasMarks || showEpic || issue.labels.length > 0
   return (
     <div
@@ -198,6 +200,7 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
       {hasMeta && (
         <div className="k-meta">
           <RelationMarks issueKey={issue.key} />
+          <PrMarks issueKey={issue.key} />
           {issue.paused_by && <PausedMark issue={issue} />}
           {waiting && <WaitingMark issueKey={issue.key} />}
           {showEpic && (
