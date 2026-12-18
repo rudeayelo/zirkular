@@ -1,5 +1,5 @@
 import type { AgentRequest, App, DemoFrame, Pane } from '../../replica/types'
-import { answerBlocks } from './blocks'
+import { answerBlocks, ordered } from './blocks'
 
 const GENERIC_SUBDOMAINS = new Set(['www', 'mail', 'app', 'docs', 'wiki'])
 
@@ -51,9 +51,10 @@ export function mediaOf(r: AgentRequest): Media[] {
     if (v.type === 'demo') out.push({ key, kind: 'demo', label: v.title ?? v.caption ?? 'Demo', attachment: v.attachment, frame: v.frame ?? 'desktop' })
   })
   // A design with a demo opens the demo: it is the thing to try. Its picture is the still on the card.
+  // The designs page in the order of their cards, so the number on a card is its place here.
   for (const b of answerBlocks(r))
     if (b.type === 'variants')
-      for (const o of b.options) {
+      for (const o of ordered(b.options)) {
         const key = `o:${o.id}`
         if (o.demo) out.push({ key, kind: 'demo', label: o.label, attachment: o.demo, frame: o.frame ?? 'desktop', option: o.id })
         else if (o.image) out.push({ key, kind: 'image', label: o.label, attachment: o.image })

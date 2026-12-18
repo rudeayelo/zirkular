@@ -59,4 +59,9 @@ describe('mediaOf', () => {
     const r = req([{ type: 'variants', id: 'v', options: [{ id: 'a', label: 'Steps', demo: 'da', frame: 'phone' }, { id: 'b', label: 'List', demo: 'db' }] }])
     expect(mediaOf(r).map(m => m.kind === 'demo' && m.frame)).toEqual(['phone', 'desktop'])
   })
+
+  it('pages through the designs in the order the cards show them, the recommended one first', () => {
+    const r = req([{ type: 'variants', id: 'v', options: [{ id: 'a', label: 'Calm', image: 'pa' }, { id: 'b', label: 'Ghost', image: 'pb', recommended: true }, { id: 'c', label: 'Stats', image: 'pc' }] }])
+    expect(mediaOf(r).map((m) => m.label)).toEqual(['Ghost', 'Calm', 'Stats'])
+  })
 })
