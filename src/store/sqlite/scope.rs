@@ -170,3 +170,78 @@ fn key_used(conn: &Connection, key: &str) -> bool {
     )
     .unwrap_or(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::super::{SqliteStore, MIGRATIONS, PERSONAL_PROJECTS};
+    use crate::store::Store;
+
+    /// A database as the version before this one left it, with members in it.
+    fn before_personal_projects(members: &[(&str, &str, &str)]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+        )
+        .unwrap();
+        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v < PERSONAL_PROJECTS) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        for (n, (id, kind, name)) in members.iter().enumerate() {
+            let short = name.split(' ').next().unwrap();
+            conn.execute(
+                "INSERT INTO members (id, kind, name, short, avatar, created_at) VALUES (?1, ?2, ?3, ?4, 'orbit', ?5)",
+                rusqlite::params![id, kind, name, short, n as i64],
+            )
+            .unwrap();
+            let payload = serde_json::json!({
+                "id": id, "kind": kind, "name": name, "short": short, "avatar": "orbit",
+                "email": null, "role": null,
+            });
+            conn.execute(
+                "INSERT INTO events (at, actor, kind, payload) VALUES (?1, 'system', 'member.joined', ?2)",
+                rusqlite::params![n as i64, payload.to_string()],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn members_who_were_here_before_get_a_personal_project_and_the_log_replays_to_the_same() {
+        let conn = before_personal_projects(&[
+            ("m_a", "human", "Ana Maria"),
+            ("m_b", "agent", "Ana"),
+            ("m_c", "agent", "Forge"),
+        ]);
+        // A second start finds the version recorded and adds nothing.
+        let mut conn = conn;
+        super::super::migrate(&mut conn).unwrap();
+        let store = SqliteStore::init(conn).unwrap();
+
+        let projects = store.projects().unwrap();
+        let mut owned: Vec<_> = projects
+            .iter()
+            .map(|p| (p.owner_id.clone().unwrap(), p.name.clone(), p.key.clone()))
+            .collect();
+        owned.sort();
+        assert_eq!(
+            owned,
+            [
+                ("m_a".into(), "Ana".into(), "ANA".into()),
+                ("m_b".into(), "Ana".into(), "ANA2".into()),
+                ("m_c".into(), "Forge".into(), "FORGE".into()),
+            ]
+        );
+        // The projects are in the log, written by their owners, so a rebuild keeps them.
+        store.rebuild_projections().unwrap();
+        assert_eq!(store.projects().unwrap(), projects);
+        assert_eq!(projects.len(), 3);
+    }
+}

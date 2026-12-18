@@ -218,7 +218,10 @@ fn only_the_owner_invites_and_only_agents() {
         .run(&team.human(), invite_of(&team.bot), T0)
         .unwrap()
         .is_empty());
-    assert_eq!(personal_of(&team, &team.ana).agents, [team.bot.clone()]);
+    assert_eq!(
+        personal_of(&team, &team.ana).agents,
+        std::slice::from_ref(&team.bot)
+    );
 }
 
 #[test]
