@@ -538,3 +538,46 @@ describe('mentions', () => {
     expect(r.mentions).toHaveLength(1)
   })
 })
+
+describe('agent access', () => {
+  const projects = () =>
+    applyEvents(EMPTY_REPLICA, [
+      ev('project.created', { id: 'pp', key: 'ANA', name: 'Ana', owner_id: 'u1' }),
+      ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }),
+    ])
+
+  it('opens a new shared project to every agent and a personal one to none', () => {
+    const r = projects()
+    expect(r.projects.p1).toMatchObject({ agent_access: 'all' })
+    expect(r.projects.pp).toMatchObject({ agent_access: 'selected' })
+  })
+
+  it('takes the mode and the list a project is given, and drops the list once it is open to all', () => {
+    let r = applyEvent(projects(), ev('project.agent_access', { id: 'p1', key: 'ZIR', access: 'selected', agents: ['a1', 'a2'] }))
+    expect(r.projects.p1).toMatchObject({ agent_access: 'selected', agents: ['a1', 'a2'] })
+    r = applyEvent(r, ev('project.agent_removed', { id: 'p1', key: 'ZIR', member: 'a1' }))
+    expect(r.projects.p1!.agents).toEqual(['a2'])
+    r = applyEvents(r, [
+      ev('project.agent_invited', { id: 'p1', key: 'ZIR', member: 'a1' }),
+      ev('project.agent_access', { id: 'p1', key: 'ZIR', access: 'all', agents: [] }),
+    ])
+    expect(r.projects.p1!.agent_access).toBe('all')
+    expect(r.projects.p1!.agents ?? []).toEqual([])
+  })
+
+  it('knows the kind, so a replica never skips it', () => {
+    expect(isKnownKind('project.agent_access')).toBe(true)
+  })
+
+  it('reads the mode from a snapshot', () => {
+    const r = fromSnapshot({
+      seq: 4,
+      members: [],
+      projects: [{ id: 'p1', key: 'ZIR', name: 'Zirkular', next_number: 1, created_at: 1, agent_access: 'selected', agents: ['a1'] }],
+      epics: [],
+      labels: [],
+      issues: [],
+    })
+    expect(r.projects.p1).toMatchObject({ agent_access: 'selected', agents: ['a1'] })
+  })
+})

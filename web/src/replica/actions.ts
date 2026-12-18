@@ -7,7 +7,8 @@ import { projectIssues } from './select'
 import { planMove, type Drop } from './move'
 import { KIND, type IssueSlice } from './reducer'
 import { lockOwner, mayMoveTo, ownedMessage } from './ownership'
-import type { AnswerKind, Issue, Replica, Status } from './types'
+import type { AgentAccess, AnswerKind, Issue, Replica, Status } from './types'
+import { agentAccess, agentPickMessage, lostWork as lostWorkOf, planAgentPick } from './agentAccess'
 import type { NewIssue } from '../api'
 import { dueLabel } from '../ui/dueDate'
 import { changePullRequests } from '../views/pullRequests/links'
@@ -286,19 +287,32 @@ export async function renameProject(id: string, name: string): Promise<boolean> 
   )
 }
 
-/** Let an agent into a personal project. Only its owner can; the server says so otherwise and the change is undone. */
-export const inviteAgent = (projectId: string, member: string) => changeAgent(projectId, member, true)
-
-export const removeAgent = (projectId: string, member: string) => changeAgent(projectId, member, false)
-
-async function changeAgent(projectId: string, member: string, invite: boolean): Promise<boolean> {
-  const project = view().projects[projectId]
-  if (!project) return false
-  if ((project.agents ?? []).includes(member) === invite) return true
-  const kind = invite ? KIND.projectAgentInvited : KIND.projectAgentRemoved
-  return commit([localEvent(me(), kind, null, { id: projectId, member })], () =>
-    api.updateProjectAgents(projectId, invite ? { invite: [member] } : { remove: [member] }),
-  )
+/**
+ * One pick in the Allowed agents picker goes out at once, with a toast that says what an agent taken out lost and
+ * offers Undo. Undo sends the inverse write: it lets the agent back in, and leaves unassigned what was unassigned.
+ */
+export function pickAllowedAgent(projectId: string, pick: string): Undoable | null {
+  const r = view()
+  const project = r.projects[projectId]
+  if (!project) return null
+  const plan = planAgentPick(r, project, pick)
+  const access = (agent_access: AgentAccess, agents: string[]) =>
+    localEvent(me(), KIND.projectAgentAccess, null, { id: projectId, key: project.key, access: agent_access, agents })
+  // What the server takes from an agent let out shows at once too; the log brings the rest.
+  const lostWork = plan.lost.flatMap((agent) => {
+    const work = lostWorkOf(r, projectId, agent.id)
+    return [
+      ...work.unassigned.map((key) => localEvent(me(), KIND.issueUpdated, key, { assignee: { from: agent.id, to: null } })),
+      ...[...work.unassigned, ...work.released]
+        .filter((key) => r.issues[key]?.claim?.member === agent.id)
+        .map((key) => localEvent(me(), KIND.issueReleased, key, { member: agent.id, reason: 'released' })),
+    ]
+  })
+  const sent = commit([access(plan.access, plan.agents), ...lostWork], () => api.updateProjectAgents(projectId, plan.body))
+  const before = access(agentAccess(project), project.agents ?? [])
+  const handle = undoable(sent, (sent) => commitAfter(sent, [before], () => api.updateProjectAgents(projectId, plan.undo)))
+  showToast(agentPickMessage(r, project, plan), 'plug', () => void handle.undo())
+  return handle
 }
 
 /** Make an epic. Resolves to its id once the server has made it, or `null` after a toast. */

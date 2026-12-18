@@ -55,6 +55,8 @@ describe('the menu of a personal project', () => {
     pickRow('invite')
     await vi.advanceTimersByTimeAsync(0)
     expect(useMenu.getState().menu).toMatchObject({ multi: true, title: 'Allowed agents' })
+    expect(useMenu.getState().menu!.items.map((i) => i.label)).toEqual(['All agents', 'Lark'])
+    expect(useMenu.getState().menu!.selected()).toEqual([])
     pickRow('a1')
     expect(send).toHaveBeenCalledWith('pp', { invite: ['a1'] })
   })

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type Member } from '../api'
 import { useSession } from '../session'
-import { answerRequest, createEpic, deleteEpic, deleteIssue, deleteProject, describeEpic, inviteAgent, removeAgent, renameEpic, renameProject, setDueDate, updateIssue } from './actions'
+import { answerRequest, createEpic, deleteEpic, deleteIssue, deleteProject, describeEpic, pickAllowedAgent, renameEpic, renameProject, setDueDate, updateIssue } from './actions'
 import { applyEvents } from './reducer'
 import { receiveEvents, useReplica } from './store'
 import { EMPTY_REPLICA, type LogEvent } from './types'
@@ -146,33 +146,64 @@ describe('projects', () => {
   })
 })
 
-describe('agents of a personal project', () => {
-  const agentsOf = () => useReplica.getState().view.projects['pp']!.agents ?? []
+describe('allowed agents', () => {
+  const at = (seq: number, kind: string, payload: object, issue_key: string | null = null): LogEvent => ({ seq, at: seq * 1_000, actor: 'u1', kind, issue_key, payload })
+  const agent = (seq: number, id: string) => at(seq, 'member.joined', { id, kind: 'agent', name: id, short: id, avatar: 'orbit', email: null, role: null })
+  const ops = () => useReplica.getState().view.projects['p1']!
+  const assignee = () => useReplica.getState().view.issues['OPS-1']!.assignee_id
 
   beforeEach(() => {
+    vi.useFakeTimers()
     const base = applyEvents(EMPTY_REPLICA, [
-      { seq: 1, at: 1_000, actor: 'u1', kind: 'project.created', issue_key: null, payload: { id: 'pp', key: 'ANA', name: 'Ana', owner_id: 'u1' } },
+      agent(1, 'a1'),
+      agent(2, 'a2'),
+      at(3, 'project.created', { id: 'p1', key: 'OPS', name: 'Ops' }),
+      { ...created, seq: 4, issue_key: 'OPS-1', payload: { ...created.payload, assignee_id: 'a1' } },
     ])
     useReplica.setState({ base, view: base, overlays: [], phase: 'ready' })
     useSession.setState({ member: { id: 'u1' } as Member })
   })
+  afterEach(() => vi.useRealTimers())
 
-  it('shows an invited agent at once and tells the server', async () => {
+  it('taking one agent out of an open project shows it at once with its issue unassigned, in one request', async () => {
     const send = vi.spyOn(api, 'updateProjectAgents').mockResolvedValue({ events: [] })
-    const done = inviteAgent('pp', 'a1')
-    expect(agentsOf()).toEqual(['a1'])
-    expect(await done).toBe(true)
-    expect(send).toHaveBeenCalledWith('pp', { invite: ['a1'] })
+    pickAllowedAgent('p1', 'a1')
+    expect(ops()).toMatchObject({ agent_access: 'selected', agents: ['a2'] })
+    expect(assignee()).toBeNull()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith('p1', { remove: ['a1'] })
   })
 
-  it('takes a removed agent out at once, and puts it back when the server refuses', async () => {
-    useReplica.setState({ base: applyEvents(useReplica.getState().base, [{ seq: 2, at: 2_000, actor: 'u1', kind: 'project.agent_invited', issue_key: null, payload: { id: 'pp', member: 'a1' } }]) })
-    useReplica.setState({ view: useReplica.getState().base })
+  it('Undo opens the project to every agent again once the first write is in, and does not hand the issue back', async () => {
+    const restricted = [
+      at(5, 'project.agent_access', { id: 'p1', key: 'OPS', access: 'selected', agents: ['a2'] }),
+      at(6, 'project.agent_removed', { id: 'p1', key: 'OPS', member: 'a1' }),
+      at(7, 'issue.updated', { assignee: { from: 'a1', to: null } }, 'OPS-1'),
+    ]
+    const reopened = [
+      at(8, 'project.agent_invited', { id: 'p1', key: 'OPS', member: 'a1' }),
+      at(9, 'project.agent_access', { id: 'p1', key: 'OPS', access: 'all', agents: [] }),
+    ]
+    const send = vi
+      .spyOn(api, 'updateProjectAgents')
+      .mockResolvedValueOnce({ events: restricted })
+      .mockResolvedValueOnce({ events: reopened })
+    const undone = pickAllowedAgent('p1', 'a1')!.undo()
+    expect(ops().agent_access).toBe('all')
+    receiveEvents(restricted)
+    expect(await undone).toBe(true)
+    receiveEvents(reopened)
+    expect(send).toHaveBeenLastCalledWith('p1', { agent_access: 'all' })
+    expect(ops().agent_access).toBe('all')
+    expect(assignee()).toBeNull()
+  })
+
+  it('a pick the server refuses leaves the project and its issues as they were', async () => {
     vi.spyOn(api, 'updateProjectAgents').mockRejectedValue(new Error('no'))
-    const done = removeAgent('pp', 'a1')
-    expect(agentsOf()).toEqual([])
-    expect(await done).toBe(false)
-    expect(agentsOf()).toEqual(['a1'])
+    pickAllowedAgent('p1', 'a1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops().agent_access).toBe('all')
+    expect(assignee()).toBe('a1')
   })
 })
 

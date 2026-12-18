@@ -17,15 +17,20 @@ export type Member = {
   revoked_at: number | null
 }
 
+/** Which agents can use a project: every one, or only those it lists. */
+export type AgentAccess = 'all' | 'selected'
+
 export type Project = {
   id: string
   key: string
   name: string
   next_number: number
   created_at: number
-  /** Set on a personal project: its owner, who alone and the agents invited can see it. Absent on a shared one. */
+  /** Set on a personal project: its owner, the only human who can see it. Absent on a shared one. */
   owner_id?: string
-  /** The agents invited to a personal project, in the order they came. Absent when there are none. */
+  /** Absent on a project cached before agent access: shared ones were open to all, personal ones to their list. */
+  agent_access?: AgentAccess
+  /** With `selected`: the agents let in, in the order they came. Absent when there are none. */
   agents?: string[]
 }
 

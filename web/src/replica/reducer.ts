@@ -1,6 +1,7 @@
 import { issueKeys } from './mentions'
 import {
   EMPTY_REPLICA,
+  type AgentAccess,
   type AgentRequest,
   type Answer,
   type Claim,
@@ -26,6 +27,7 @@ export const KIND = {
   projectRestored: 'project.restored',
   projectAgentInvited: 'project.agent_invited',
   projectAgentRemoved: 'project.agent_removed',
+  projectAgentAccess: 'project.agent_access',
   epicCreated: 'epic.created',
   epicUpdated: 'epic.updated',
   epicDeleted: 'epic.deleted',
@@ -109,7 +111,15 @@ function reduce(s: Replica, e: LogEvent): Replica {
         ...s,
         projects: {
           ...s.projects,
-          [p.id]: { id: p.id, key: p.key, name: p.name, next_number: 1, created_at: e.at, ...(p.owner_id ? { owner_id: p.owner_id } : {}) },
+          [p.id]: {
+            id: p.id,
+            key: p.key,
+            name: p.name,
+            next_number: 1,
+            created_at: e.at,
+            agent_access: p.owner_id ? 'selected' : 'all',
+            ...(p.owner_id ? { owner_id: p.owner_id } : {}),
+          },
         },
       }
     case KIND.projectUpdated: {
@@ -136,6 +146,14 @@ function reduce(s: Replica, e: LogEvent): Replica {
           ? had.includes(p.member) ? had : [...had, p.member]
           : had.filter((id) => id !== p.member)
       return { ...s, projects: { ...s.projects, [pr.id]: { ...pr, agents } } }
+    }
+    case KIND.projectAgentAccess: {
+      const pr = s.projects[p.id]
+      if (!pr) return s
+      const { agents: _list, ...rest } = pr
+      const access: AgentAccess = p.access
+      const next: Project = access === 'all' ? { ...rest, agent_access: access } : { ...rest, agent_access: access, agents: p.agents ?? [] }
+      return { ...s, projects: { ...s.projects, [pr.id]: next } }
     }
     case KIND.epicCreated:
       return { ...s, epics: { ...s.epics, [p.id]: { id: p.id, project_id: p.project_id, name: p.name, description: p.description ?? '', created_at: e.at } } }

@@ -1,4 +1,4 @@
-import type { AgentRequest, Answer, Epic, Issue, LogEvent, Member, Project, Snapshot, Status } from './replica/types'
+import type { AgentAccess, AgentRequest, Answer, Epic, Issue, LogEvent, Member, Project, Snapshot, Status } from './replica/types'
 
 export type { Member }
 
@@ -43,6 +43,12 @@ export type Written = { events: LogEvent[] }
 /** What the other issue is to the one being updated: the server's `relation` of a link to add or remove. */
 export type LinkRelation = 'blocks' | 'blocked_by' | 'relates' | 'duplicate_of' | 'parent' | 'sub_issue'
 export type LinkArg = { relation: LinkRelation; key: string }
+
+/**
+ * Who can use a project. `agent_access: all` drops the list; `selected` takes `agents` whole. `invite` and `remove`
+ * change one agent each, and `remove` from an open project keeps every other agent in.
+ */
+export type AgentsBody = { agent_access?: AgentAccess; agents?: string[]; invite?: string[]; remove?: string[] }
 
 export type IssuePatch = {
   title?: string
@@ -96,8 +102,8 @@ export const api = {
 
   createProject: (body: { name: string; key: string }) => post<Written & { project: Project }>('/api/projects', body),
   renameProject: (id: string, name: string) => patch<Written>(`/api/projects/${encodeURIComponent(id)}`, { name }),
-  /** Owner only: let agents into a personal project, or take them out. */
-  updateProjectAgents: (id: string, body: { invite?: string[]; remove?: string[] }) =>
+  /** Humans choose the agents of a shared project; only its owner those of a personal one. */
+  updateProjectAgents: (id: string, body: AgentsBody) =>
     patch<Written>(`/api/projects/${encodeURIComponent(id)}`, body),
   /** 204: nothing comes back. Everyone learns of it from the log. */
   deleteProject: (id: string) => request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
