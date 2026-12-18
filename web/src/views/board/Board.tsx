@@ -1,24 +1,28 @@
 import { ClaimDot } from '../Claim'
 import { Fragment } from 'react'
 import { useNavigate } from 'react-router'
+import { useSession } from '../../session'
 import { byRank, doneRecent, pendingOnIssue, STATUS_LABEL } from '../../replica/select'
 import { useReplica } from '../../replica/store'
 import type { Issue, Status } from '../../replica/types'
 import { path } from '../../shell/routes'
 import { requestNewIssue } from '../../shell/Topbar'
-import { Chevron, Icon, StatusIcon } from '../../ui/icons'
-import { Av, AvById, useMember } from '../../ui/people'
+import { Icon, StatusIcon } from '../../ui/icons'
+import { AvById, useMember } from '../../ui/people'
+import { ProjectIcon } from '../../ui/ProjectIcon'
 import { useUi } from '../../ui/state'
 import { useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
 import { ParentCrumb, RelationMarks, useHasMarks } from '../issue/RelationMarks'
+import { LaneHeader } from './LaneHeader'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
 /** Done sits narrow until opened; the gaps and the padding the grid adds are the prototype's. */
 const gridExtraPx = (columns: number) => (columns - 1) * 10 + 36
 const CANCELED: Status = 'canceled'
 
-type Props = { projectId: string; scope: string; issues: Issue[]; by: Grouping; hideEpic: boolean }
+/** Without a `projectId` the board shows every project the member sees. */
+type Props = { projectId?: string; scope: string; issues: Issue[]; by: Grouping; hideEpic: boolean }
 
 export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
   const view = useReplica((s) => s.view)
@@ -30,7 +34,10 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
   const toggleLane = useUi((s) => s.toggleLane)
   const now = useNow()
   const doneId = doneKey(scope)
-  const lanes = laneDefs(view, projectId, issues, by)
+  const me = useSession((s) => s.member?.id)
+  const lanes = laneDefs(view, projectId, issues, by, me)
+  // Cards of different projects share a lane unless the lanes are the projects.
+  const withProject = !projectId && by !== 'project'
   const columns = canceledOpen ? [...BOARD_COLUMNS, CANCELED] : BOARD_COLUMNS
   const template = columns.map((s) => (s === 'done' && !doneOpen ? 'var(--donew)' : 'minmax(var(--colmin), var(--colmax))')).join(' ')
   const open = columns.length - (doneOpen ? 0 : 1)
@@ -95,14 +102,14 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
           return (
             <Fragment key={lane.id}>
               {by !== 'none' && (
-                <div className="lane-h">
-                  <button className="lane-in" aria-expanded={!closed} onClick={() => toggleLane(lk)}>
-                    <Chevron open={!closed} small />
-                    <LaneLead lane={lane} by={by} />
-                    <span>{lane.label}</span>
-                    <span className="n">{items.length}</span>
-                  </button>
-                </div>
+                <LaneHeader
+                  lane={lane}
+                  by={by}
+                  count={items.length}
+                  closed={closed}
+                  onToggle={() => toggleLane(lk)}
+                  onAdd={lane.project ? () => requestNewIssue(undefined, lane.project) : undefined}
+                />
               )}
               {!closed &&
                 columns.map((s) => {
@@ -121,7 +128,7 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
                   return (
                     <div key={s} className="kcell" data-status={s} data-lane={lane.id} {...laneData(lane)}>
                       {cell.map((i) => (
-                        <KCard key={i.key} issue={i} hideEpic={hideEpic} />
+                        <KCard key={i.key} issue={i} hideEpic={hideEpic} withProject={withProject} />
                       ))}
                     </div>
                   )
@@ -139,18 +146,14 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
   )
 }
 
-/** What a drop on a lane's cells sets: the epic or the assignee the lane stands for. */
+/** What a drop on a lane's cells sets (the epic or the assignee the lane stands for), or stays within (its project). */
 function laneData(lane: Lane) {
   const [field, value] = Object.entries(lane.set ?? {})[0] ?? []
+  if (lane.project) return { 'data-project': lane.project }
   return field ? { 'data-set-field': field, 'data-set-value': (value as string | null) ?? '' } : {}
 }
 
-function LaneLead({ lane, by }: { lane: Lane; by: Grouping }) {
-  if (by === 'epic') return <Icon name="layers" size="sm" />
-  return lane.assignee ? <AvById id={lane.assignee} size="s16" /> : <Av size="s16" />
-}
-
-export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) {
+export function KCard({ issue, hideEpic, withProject }: { issue: Issue; hideEpic: boolean; /** Draw the project icon by the key, where the lane does not say the project. */ withProject?: boolean }) {
   const navigate = useNavigate()
   const waiting = useReplica((s) => pendingOnIssue(s.view, issue.key).length > 0)
   const epic = useReplica((s) => (issue.epic_id ? s.view.epics[issue.epic_id] : undefined))
@@ -170,7 +173,10 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
       }}
     >
       <div className="k-top">
-        <span className="key">{issue.key}</span>
+        <span className="key">
+          {withProject && <ProjectIcon id={issue.project_id} size="sm" />}
+          {issue.key}
+        </span>
         <ParentCrumb issueKey={issue.key} />
         <MenuButton
           kind="assignee"
