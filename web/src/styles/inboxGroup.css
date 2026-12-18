@@ -52,7 +52,8 @@
 .ag-row.on .pip:not(.on){border-color:var(--ink)}
 .ag-reveal{--ag-reveal:.15s;display:grid;grid-template-rows:1fr;animation:ag-open var(--ag-reveal) var(--ease)}
 .ag-reveal.out{grid-template-rows:0fr;opacity:0;animation:ag-fold var(--ag-reveal) var(--ease)}
-.ag-reveal-in{min-height:0;overflow:hidden}
+/* clip, not hidden: hidden would make this the scroller and keep the answer row below from sticking */
+.ag-reveal-in{min-height:0;overflow:clip}
 @keyframes ag-open{from{grid-template-rows:0fr;opacity:0}}
 @keyframes ag-fold{from{grid-template-rows:1fr;opacity:1}}
 @media (prefers-reduced-motion:reduce){.ag-reveal,.ag-reveal.out{animation:none}}
