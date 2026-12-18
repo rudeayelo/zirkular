@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
+import { assignablePeople, personalProject, projectsPersonalFirst } from '../replica/personal'
+import { ProjectIcon } from '../ui/ProjectIcon'
 import { createIssue } from '../replica/actions'
 import { sortedProjects, STATUS_LABEL } from '../replica/select'
 import { useReplica } from '../replica/store'
+import { useSession } from '../session'
 import type { Status } from '../replica/types'
 import { Chevron, Icon, StatusIcon } from '../ui/icons'
 import { openMenu, useMenu, type MenuConfig } from '../ui/menu'
@@ -24,7 +27,9 @@ type ModalMenu = 'status' | 'assignee' | 'project' | 'epic' | 'labels'
 function useOrigin() {
   const { pathname } = useLocation()
   const view = useReplica((s) => s.view)
-  const first = sortedProjects(view)[0]?.id ?? ''
+  // Outside a project the issue goes to the personal one, when there is one.
+  const me = useSession((s) => s.member?.id)
+  const first = (me ? personalProject(view.projects, me)?.id : undefined) ?? sortedProjects(view)[0]?.id ?? ''
   const proj = matchPath('/project/:id/*', pathname)
   const epic = matchPath('/project/:id/epic/:epicId', pathname)
   const issue = matchPath('/issue/:key', pathname)
@@ -108,7 +113,7 @@ function Dialog({ status }: { status: Status }) {
       assignee: {
         ...base,
         title: 'Assignee',
-        items: peopleItems(live()),
+        items: peopleItems(live(), now.current.project),
         selected: () => [now.current.assignee ?? NONE],
         placeholder: 'Assign to…',
         onPick: (v) => set({ assignee: v || null }),
@@ -116,11 +121,16 @@ function Dialog({ status }: { status: Status }) {
       project: {
         ...base,
         title: 'Project',
-        items: sortedProjects(live()).map((p) => ({ id: p.id, label: p.name, lead: <Icon name="box" size="sm" /> })),
+        items: projectsPersonalFirst(live(), useSession.getState().member!.id).map((p) => ({ id: p.id, label: p.name, lead: <ProjectIcon id={p.id} size="sm" /> })),
         selected: () => [now.current.project],
         placeholder: 'Project…',
         // An epic belongs to one project, so a new project clears it.
-        onPick: (v) => set(v === now.current.project ? {} : { project: v, epic: null }),
+        onPick: (v) => {
+          if (v === now.current.project) return set({})
+          const who = assignablePeople(live(), v)
+          const keep = !who || who.some((m) => m.id === now.current.assignee)
+          set({ project: v, epic: null, ...(keep ? {} : { assignee: null }) })
+        },
       },
       epic: {
         ...base,
@@ -165,7 +175,7 @@ function Dialog({ status }: { status: Status }) {
       <div className="modal" role="dialog" aria-modal="true" aria-label="New issue">
         <div className="modal-h">
           <button {...chip('project')} title="Project">
-            <Icon name="box" />
+            <ProjectIcon id={draft.project} />
             {project?.name}
             <Icon name="chevron-down" size="sm" />
           </button>

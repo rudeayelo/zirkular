@@ -788,6 +788,7 @@ pub fn seed_demo(store: &SqliteStore, now: i64) -> Result<Seeded> {
                 assignee_id: None,
                 epic_id: item.epic.map(|e| epic_ids[e].clone()),
                 labels: item.labels.iter().map(|l| l.to_string()).collect(),
+                parent: None,
             }),
             ago(created),
         )?;
@@ -987,7 +988,8 @@ mod tests {
             (report.projects, report.epics, report.labels, report.issues),
             (2, 6, 6, 25)
         );
-        assert_eq!(store.projects().unwrap().len(), 2);
+        // The two projects, and a personal one for each of the five members.
+        assert_eq!(store.projects().unwrap().len(), 7);
         assert_eq!(store.epics(None).unwrap().len(), 6);
         assert_eq!(store.labels().unwrap().len(), 6);
         assert_eq!(store.issues(&IssueFilter::default()).unwrap().len(), 25);

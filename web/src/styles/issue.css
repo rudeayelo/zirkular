@@ -1,0 +1,89 @@
+/* The issue page: its rail, its activity and the box that comments go in. Tokens come from app.css. */
+
+/* ── the rail: sections, no field names, no panel border ── */
+.props.rail{border-left:0;padding:20px 14px 28px 4px;flex-direction:column;gap:20px}
+@media (min-width:761px){.props.rail{display:flex}}
+.rail-sec{display:flex;flex-direction:column;gap:1px}
+.rail-h{margin:0 0 3px 8px;font-size:12px;font-weight:500;color:var(--t3);letter-spacing:0}
+.rail-hd{display:flex;align-items:center;gap:8px;min-height:22px;margin-bottom:3px;padding-left:8px}
+.rail-hd .rail-h{margin:0}
+.props.rail .labels{padding:2px 8px 0}
+.rail-tree{position:relative;margin-left:16px}
+.rail-tree::before{content:"";position:absolute;left:-1px;top:-8px;width:9px;height:23px;border-left:1px solid var(--line2);border-bottom:1px solid var(--line2);border-bottom-left-radius:6px;pointer-events:none}
+.rail-pause{color:var(--t3);font-size:12.5px}
+.rail-pause kbd{margin-left:auto}
+
+/* ── the header: `[icon] Project › Epic › ZIR-12 Title ⋯`, and the copy buttons at the right, with no border ── */
+.copy-btn{margin-left:0}
+.icon-btn.ghost.copy-btn{width:28px;height:28px;border:0;background:none;color:var(--t3)}
+.icon-btn.ghost.copy-btn:hover{background:var(--hover);color:var(--t1)}
+.crumb-title{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--t2)}
+
+/* ── activity: lighter events on a thin line ── */
+.tl-list{gap:0}
+.tl-list::before{left:7.5px;top:8px;bottom:8px}
+.ev{gap:8px;min-height:28px}
+.ev .av{width:16px;height:16px;font-size:7px}
+.ev .av.agent{border-radius:5px}
+.ev .name-link,.ev .mention{color:var(--t2)}
+.ev .ic{width:16px;height:16px}
+.ev .ic .i{width:12px;height:12px}
+.block{gap:8px}
+.block > .av-link{margin-top:10px}
+.block .av{width:16px;height:16px;font-size:7px}
+.block .av.agent{border-radius:5px}
+
+
+/* ── the comment box: one line, grows while typing ── */
+.composer{display:flex;align-items:flex-end;margin-top:16px}
+.composer-box > .av{flex:none;margin-bottom:2px;align-self:flex-end}
+.send-wrap{flex:none;display:grid}
+.send:disabled{pointer-events:none}
+.composer-box{flex:1;min-width:0;display:flex;align-items:flex-end;gap:8px;min-height:40px;padding:4px 4px 4px 6px;border:1px solid var(--line2);border-radius:20px;background:#fff;transition:border-color .15s,box-shadow .15s}
+.composer-box:focus-within{border-color:#c9c9cf;box-shadow:0 0 0 3px #f1f1f3}
+.composer-text{flex:1;min-width:0;max-height:40vh;overflow:auto;padding:5px 0;font-size:13.5px;line-height:1.55;color:var(--t1)}
+.composer-text p{margin:0 0 6px}
+.composer-text p:last-child{margin:0}
+.composer-text .ProseMirror{min-height:0}
+.composer-text .ProseMirror > :last-child{margin-bottom:0}
+.card-b > :last-child{margin-bottom:0}
+.composer-ph{color:var(--t4)}
+.send{width:30px;height:30px;flex:none;display:grid;place-items:center;border:0;border-radius:50%;background:var(--ink);color:#fff;cursor:pointer;transition:background .15s,color .15s}
+.send .i{width:16px;height:16px}
+.send:disabled{background:var(--hover);color:var(--t4);cursor:default}
+.send:focus-visible{outline:2px solid #8e8e98;outline-offset:2px}
+
+.menu.mmention:not(.msheet){width:420px}
+.menu.mmention{max-width:calc(100vw - 16px)}
+@media (max-width:760px){.menu.mmention .mi{height:44px;font-size:15px}}
+/* ── what the editor and the static text both can say ── */
+.mention.issue-ref{max-width:100%;gap:6px;align-items:baseline;vertical-align:baseline;border:1px solid var(--line);border-radius:7px;padding:0 7px 0 5px;margin:0 1px;line-height:18px;background:var(--bg)}
+.mention.issue-ref:hover{background:var(--hover)}
+.issue-ref .st{align-self:center}
+.issue-ref-key{color:var(--t3);font-weight:500}
+.issue-ref-title{min-width:0;max-width:28ch;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--t2)}
+:is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"],.md-tasks{list-style:none;padding-left:2px}
+:is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"] li,.md-tasks li{display:flex;align-items:flex-start;gap:8px}
+:is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"] li > label,.md-tasks li > input{flex:none;margin-top:5px;user-select:none}
+:is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"] li > div{flex:1;min-width:0}
+:is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"] input,.md-tasks input{width:14px;height:14px;margin:0;accent-color:var(--ink);cursor:pointer}
+.md-tasks input{cursor:default}
+:is(.ed-desc,.ed-comment) .ProseMirror li[data-checked="true"] > div,.md-tasks li[data-checked="true"] > span{color:var(--t3);text-decoration:line-through;text-decoration-color:var(--line2)}
+:is(.ed-desc,.ed-comment) .ProseMirror hr,.md-hr{border:0;border-top:1px solid var(--line2);margin:14px 0}
+:is(.ed-desc,.ed-comment) .ProseMirror pre,.md-pre{position:relative}
+:is(.ed-desc,.ed-comment) .ProseMirror pre[data-language]::after,.md-pre[data-lang]::after{content:attr(data-language);position:absolute;top:6px;right:10px;font:11px var(--font);color:var(--t3);pointer-events:none}
+.md-pre[data-lang]::after{content:attr(data-lang)}
+
+@media (max-width:760px){
+  /* Same order as on a desktop; the rail's properties are the chips under the title. */
+  .mprops{margin:0 0 14px}
+  .composer{position:sticky;bottom:0;z-index:5;margin:12px -16px -32px;padding:10px 16px 12px;background:linear-gradient(rgba(255,255,255,0),#fff 14px)}
+  .composer-box > .av{display:none}
+  .composer-box{min-height:44px;border-radius:22px;padding-left:16px}
+  .send{width:36px;height:36px}
+  .composer-text{font-size:16px}
+  .copy-btn{display:none!important}
+}
+@media (prefers-reduced-motion:reduce){.composer-box,.send{transition:none}}
+.crumb-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:760px){.crumb .crumb-proj{max-width:42vw}.issue-ref-title{max-width:18ch}}

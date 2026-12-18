@@ -25,10 +25,15 @@ const ERRORS: &str = "Errors come back as tool errors whose text is JSON: `{\"er
 Codes: `unauthenticated`, `human_only`, `forbidden`, `not_found`, `invalid` (also a bad or unknown argument: fix the call), `unprocessable`, `conflict`, \
 `claimed` (someone else holds the claim; the error has `holder`), `owned` (the issue is assigned to another agent), `too_large`, `internal`.";
 
-const GUIDE: [Line; 15] = [
+const GUIDE: [Line; 19] = [
     line(
         &["get_workspace"],
         "Start with `get_workspace`: `me` is your member id (others mention you as `@{me}`), and it lists projects, members and labels. Add `project` to get its epics.",
+    ),
+    line(
+        &["get_workspace", "update_project"],
+        "Every member has a personal project (`owner_id` is set, the name is the member's first name). Only its owner and the agents the owner invited (`agents`) can see it or anything in it; to anyone else it does not exist (`not_found`). \
+If you own one, `update_project` with `invite` or `remove` (agent member ids) controls who gets in. It cannot be deleted. Only you or an invited agent can be assigned issues in it.",
     ),
     line(
         &["get_feed"],
@@ -48,6 +53,16 @@ Every event has `seq`, `at`, `actor`, `kind`, `issue_key` and `payload`. Kinds: 
     line(
         &["get_issue"],
         "Read an issue with `get_issue` before you work on it: its comments, its requests with their answers, and its history.",
+    ),
+    line(
+        &["get_issue"],
+        "`get_issue` also gives the links: `parent`, `sub_issues`, `blocks`, `blocked_by`, `related`, `duplicate_of`, and `mentioned_in` (issues whose text names this key). \
+`blocked: true` means a blocker is not Done or Canceled: do not start an issue that is blocked.",
+    ),
+    line(
+        &["update_issue"],
+        "Link issues with `update_issue`, which answers with the issue and its links: `add_links` and `remove_links` take `{relation, key}` (blocks, blocked_by, relates, duplicate_of, parent, sub_issue) inside one project, with one level of sub-issues and no cycles; `create_issue` takes `parent` to make a sub-issue in one call. \
+`duplicate_of` cancels the issue. Closing a parent with `close_sub_issues: true` closes its open sub-issues too, but not an agent's. `list_issues` takes `blocked` and `parent`: the issues you may start are `{status: \"todo\", blocked: false}`.",
     ),
     line(
         &["get_issue"],
@@ -88,6 +103,10 @@ approval: `approve` or `reject` (+ optional `note`). choice: `choose` (`index` i
     line(
         &["resolve_request"],
         "If the human answered elsewhere (in chat, on a call), record it with `resolve_request` (`answered_elsewhere`, their `answer` and a `note` on where); if you no longer need it, `withdrawn`. Only for requests you asked, while pending.",
+    ),
+    line(
+        &["update_issue"],
+        "Link the PR when you open one: `update_issue` with `pull_requests: {add: [url]}` (`remove` unlinks). Links are kept as text, nothing is fetched; `get_issue` returns them.",
     ),
     line(
         &["create_issue", "get_workspace"],

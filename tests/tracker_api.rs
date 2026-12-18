@@ -221,7 +221,8 @@ async fn projects_epics_and_labels_can_be_created_and_listed() {
     assert_eq!(labels, json!(["Bug"]));
 
     let (_, projects) = c.get("/api/projects").await;
-    assert_eq!(projects.as_array().unwrap().len(), 1);
+    // The new project, and the personal one of whoever created it.
+    assert_eq!(projects.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -597,7 +598,8 @@ async fn the_snapshot_holds_the_whole_replica_and_the_seq_it_is_at() {
     assert!(feed["next"].as_i64().unwrap() >= snapshot["seq"].as_i64().unwrap());
     for (field, len) in [
         ("members", 1),
-        ("projects", 1),
+        // The project, and the personal one of each of the members.
+        ("projects", 2),
         ("issues", 1),
         ("comments", 1),
         ("epics", 0),
@@ -705,7 +707,8 @@ async fn a_human_deletes_a_project_with_everything_in_it_and_its_key_is_never_re
         StatusCode::NOT_FOUND
     );
     let (_, snapshot) = ana.get("/api/snapshot").await;
-    assert_eq!(snapshot["projects"].as_array().unwrap().len(), 1);
+    // The project that is left, and Ana's personal one.
+    assert_eq!(snapshot["projects"].as_array().unwrap().len(), 2);
     assert_eq!(snapshot["issues"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["issues"][0]["key"], keeper);
     assert!(snapshot["comments"].as_array().unwrap().is_empty());
@@ -802,9 +805,10 @@ async fn an_agent_cannot_delete_a_project() {
     let (status, body) = agent.call("DELETE", "/api/projects/ZIR", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(error_code(&body), "human_only");
+    // The shared project and the agent's own personal one; Ana's stays hidden.
     assert_eq!(
         agent.get("/api/projects").await.1.as_array().unwrap().len(),
-        1
+        2
     );
 }
 
@@ -1041,4 +1045,139 @@ async fn saves_made_while_typing_read_as_one_edit_in_the_history_and_the_feed() 
         .collect();
     assert_eq!(described.len(), 1);
     assert_eq!(described[0]["payload"]["description"]["to"], "Hey");
+}
+
+#[tokio::test]
+async fn links_are_named_through_update_and_read_back_on_both_issues() {
+    let c = Client::app();
+    let zir = c.project("ZIR").await;
+    let (a, b, sub) = (
+        c.issue(&zir, "A", "todo").await,
+        c.issue(&zir, "B", "todo").await,
+        c.issue(&zir, "Sub", "todo").await,
+    );
+    let (status, body) = c
+        .patch(
+            &format!("/api/issues/{a}"),
+            json!({"add_links": [
+                {"relation": "blocks", "key": b},
+                {"relation": "sub_issue", "key": sub},
+            ]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, blocker) = c.get(&format!("/api/issues/{a}")).await;
+    assert_eq!(blocker["blocks"][0]["key"], json!(b));
+    assert_eq!(blocker["sub_issues"][0]["key"], json!(sub));
+    assert_eq!(blocker["blocked"], json!(false));
+    let (_, blocked) = c.get(&format!("/api/issues/{b}")).await;
+    assert_eq!(blocked["blocked_by"][0]["key"], json!(a));
+    assert_eq!(blocked["blocked"], json!(true));
+    let (_, child) = c.get(&format!("/api/issues/{sub}")).await;
+    assert_eq!(child["parent"]["key"], json!(a));
+
+    let (status, body) = c
+        .patch(
+            &format!("/api/issues/{b}"),
+            json!({"add_links": [{"relation": "blocks", "key": a}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[tokio::test]
+async fn an_update_answers_with_the_links_it_leaves() {
+    let c = Client::app();
+    let zir = c.project("ZIR").await;
+    let (a, b) = (
+        c.issue(&zir, "A", "todo").await,
+        c.issue(&zir, "B", "todo").await,
+    );
+    let (_, body) = c
+        .patch(
+            &format!("/api/issues/{b}"),
+            json!({"add_links": [{"relation": "blocked_by", "key": a}]}),
+        )
+        .await;
+    assert_eq!(body["blocked"], true, "{body}");
+    assert_eq!(body["blocked_by"][0]["key"], a.as_str(), "{body}");
+    let (_, plain) = c
+        .patch(&format!("/api/issues/{a}"), json!({"title": "A2"}))
+        .await;
+    assert_eq!(plain["blocks"][0]["key"], b.as_str(), "{plain}");
+}
+
+#[tokio::test]
+async fn the_list_filters_on_blocked_and_on_parent() {
+    let c = Client::app();
+    let zir = c.project("ZIR").await;
+    let (a, b, sub, loose) = (
+        c.issue(&zir, "A", "todo").await,
+        c.issue(&zir, "B", "todo").await,
+        c.issue(&zir, "Sub", "todo").await,
+        c.issue(&zir, "Loose", "todo").await,
+    );
+    c.patch(
+        &format!("/api/issues/{a}"),
+        json!({"add_links": [{"relation": "blocks", "key": b}, {"relation": "sub_issue", "key": sub}]}),
+    )
+    .await;
+    let keys = |body: Value| -> Vec<String> {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let list = |query: String| {
+        let c = &c;
+        async move { keys(c.get(&format!("/api/issues?project=ZIR&{query}")).await.1) }
+    };
+    assert_eq!(list("blocked=true".into()).await, vec![b.clone()]);
+    assert!(!list("blocked=false".into()).await.contains(&b));
+    assert_eq!(list(format!("parent={a}")).await, vec![sub]);
+
+    c.patch(&format!("/api/issues/{a}"), json!({"status": "canceled"}))
+        .await;
+    assert!(
+        list("blocked=true".into()).await.is_empty(),
+        "canceled finishes a blocker"
+    );
+    assert!(list("blocked=false".into()).await.contains(&loose));
+}
+
+#[tokio::test]
+async fn an_issue_says_where_it_is_mentioned() {
+    let c = Client::app();
+    let zir = c.project("ZIR").await;
+    let (a, b, d) = (
+        c.issue(&zir, "A", "todo").await,
+        c.issue(&zir, "B", "todo").await,
+        c.issue(&zir, "D", "todo").await,
+    );
+    c.patch(
+        &format!("/api/issues/{b}"),
+        json!({"description": format!("after {a}")}),
+    )
+    .await;
+    c.post(
+        &format!("/api/issues/{d}/comments"),
+        json!({"body": format!("see {a}")}),
+    )
+    .await;
+    let (_, body) = c.get(&format!("/api/issues/{a}")).await;
+    let from: Vec<&str> = body["mentioned_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(from.len(), 2);
+    assert!(from.contains(&b.as_str()) && from.contains(&d.as_str()));
+    assert!(body["mentioned_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["title"] == json!("D") && m["comment_id"].is_string()));
 }

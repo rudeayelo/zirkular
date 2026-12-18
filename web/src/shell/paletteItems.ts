@@ -4,7 +4,7 @@ import { issuesOf } from '../replica/select'
 export const PALETTE_ISSUES = 6
 export const PALETTE_ISSUES_SEARCHING = 12
 
-export type Command = { id: 'inbox' | 'my' | 'projects' | 'members' | 'new-issue' | 'new-project' | 'connect' | 'delete-issue' | 'unclaimed' | 'edit-title' | 'edit-description' | 'create-epic'; label: string; icon: string; to?: string; hint?: string }
+export type Command = { id: 'inbox' | 'my' | 'projects' | 'members' | 'new-issue' | 'new-project' | 'connect' | 'delete-issue' | 'edit-title' | 'edit-description' | 'create-epic' | 'add-sub-issue'; label: string; icon: string; to?: string; hint?: string }
 
 const COMMANDS: Command[] = [
   { id: 'inbox', label: 'Go to Inbox', icon: 'inbox', to: '/inbox', hint: 'G I' },
@@ -16,27 +16,25 @@ const COMMANDS: Command[] = [
   { id: 'connect', label: 'Connect an agent', icon: 'plug' },
 ]
 
-const UNCLAIMED_ON: Command = { id: 'unclaimed', label: 'Show unclaimed', icon: 'user-round-x' }
-const UNCLAIMED_OFF: Command = { id: 'unclaimed', label: 'Show claimed too', icon: 'user-round-x' }
-
 const EDIT_ISSUE: Command[] = [
   { id: 'edit-title', label: 'Edit title', icon: 'pencil', hint: 'T' },
   { id: 'edit-description', label: 'Edit description', icon: 'pencil', hint: 'D' },
 ]
 const CREATE_EPIC: Command = { id: 'create-epic', label: 'Create epic', icon: 'layers' }
 
+const ADD_SUB_ISSUE: Command = { id: 'add-sub-issue', label: 'Add sub-issue', icon: 'plus' }
+
 const DELETE_ISSUE: Command = { id: 'delete-issue', label: 'Delete issue', icon: 'trash-2', hint: '⌘⌫' }
 
 /**
  * What the palette lists for a query: commands, issues (latest first), and people when searching.
- * "Delete issue" and the edit commands are offered only while an issue is open (`openIssue`),
+ * "Delete issue", "Add sub-issue" and the edit commands are offered only while an issue is open (`openIssue`),
  * "Create epic" only inside a project (`projectId`).
  */
-export function paletteResults(r: Replica, query: string, openIssue?: string | null, unclaimedOnly = false, projectId?: string | null) {
+export function paletteResults(r: Replica, query: string, openIssue?: string | null, projectId?: string | null) {
   const q = query.toLowerCase().trim()
-  const all = [...COMMANDS, unclaimedOnly ? UNCLAIMED_OFF : UNCLAIMED_ON]
-  const issueOpen = !!openIssue && !!r.issues[openIssue]
-  const offered = [...all, ...(projectId ? [CREATE_EPIC] : []), ...(issueOpen ? [...EDIT_ISSUE, DELETE_ISSUE] : [])]
+    const issueOpen = !!openIssue && !!r.issues[openIssue]
+  const offered = [...COMMANDS, ...(projectId ? [CREATE_EPIC] : []), ...(issueOpen ? [...EDIT_ISSUE, ADD_SUB_ISSUE, DELETE_ISSUE] : [])]
   const commands = offered.filter((c) => !q || c.label.toLowerCase().includes(q))
   const issues = issuesOf(r)
     .filter((i) => !q || i.key.toLowerCase().includes(q) || i.title.toLowerCase().includes(q))

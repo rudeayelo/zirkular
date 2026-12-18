@@ -2,12 +2,14 @@ import { api, ApiError, type IssuePatch } from '../api'
 import { useSession } from '../session'
 import { showToast } from '../ui/toast'
 import { commit, commitAfter, localEvent, receiveEvents, useReplica } from './store'
+import { standingHandler } from './standing'
 import { projectIssues } from './select'
 import { planMove, type Drop } from './move'
 import { KIND } from './reducer'
 import { lockOwner, mayMoveTo, ownedMessage } from './ownership'
 import type { AnswerKind, Issue, Replica, Status } from './types'
 import type { NewIssue } from '../api'
+import { changePullRequests } from '../views/pullRequests/links'
 
 const me = () => useSession.getState().member!.id
 const view = () => useReplica.getState().view
@@ -21,6 +23,10 @@ function delta(issue: Issue, p: IssuePatch) {
   if (p.assignee_id !== undefined) d.assignee = { from: issue.assignee_id, to: p.assignee_id }
   if (p.epic_id !== undefined) d.epic = { from: issue.epic_id, to: p.epic_id }
   if (p.labels !== undefined) d.labels = { from: issue.labels, to: p.labels }
+  if (p.pull_requests) {
+    const to = changePullRequests(issue.pull_requests, p.pull_requests.add ?? [], p.pull_requests.remove ?? [])
+    if (to) d.pull_requests = { from: issue.pull_requests, to }
+  }
   return d
 }
 
@@ -31,10 +37,17 @@ function refusedAsOwned(issue: Issue, status: Status | undefined): boolean {
   return true
 }
 
+/**
+ * A seam: a feature may take a status change over to ask first (closing a parent with open sub-issues).
+ * Returns true when it did, and then nothing is sent from here.
+ */
+export const statusGate: { current: ((key: string, status: Status) => boolean) | null } = { current: null }
+
 export async function updateIssue(key: string, p: IssuePatch): Promise<boolean> {
   const issue = view().issues[key]
   if (!issue) return false
   if (refusedAsOwned(issue, p.status)) return false
+  if (p.status && statusGate.current?.(key, p.status)) return false
   const d = delta(issue, p)
   // Only what really changes goes out, like the server's own no-op rule.
   for (const f of Object.keys(d)) if (JSON.stringify(d[f]!.from) === JSON.stringify(d[f]!.to)) delete d[f]
@@ -200,6 +213,7 @@ export async function moveIssue(key: string, drop: Drop): Promise<boolean> {
   const plan = issue && planMove(view(), key, drop)
   if (!issue || !plan) return false
   if (refusedAsOwned(issue, plan.move?.status)) return false
+  if (plan.move?.status && statusGate.current?.(key, plan.move.status)) return false
   const local = []
   const changes = delta(issue, { ...plan.patch, ...(plan.move?.status ? { status: plan.move.status } : {}) })
   if (Object.keys(changes).length) local.push(localEvent(me(), KIND.issueUpdated, key, changes))
@@ -217,6 +231,8 @@ export async function moveIssue(key: string, drop: Drop): Promise<boolean> {
 
 /** Create an issue. Resolves to its key once the server has made it, or `null` after a toast. */
 export async function createIssue(input: NewIssue): Promise<string | null> {
+  const standing = standingHandler()
+  if (standing?.ownsProject(input.project_id)) return standing.createIssue(input)
   try {
     for (const name of input.labels ?? []) {
       if (view().labels.includes(name)) continue
@@ -255,8 +271,25 @@ export async function renameProject(id: string, name: string): Promise<boolean> 
   )
 }
 
+/** Let an agent into a personal project. Only its owner can; the server says so otherwise and the change is undone. */
+export const inviteAgent = (projectId: string, member: string) => changeAgent(projectId, member, true)
+
+export const removeAgent = (projectId: string, member: string) => changeAgent(projectId, member, false)
+
+async function changeAgent(projectId: string, member: string, invite: boolean): Promise<boolean> {
+  const project = view().projects[projectId]
+  if (!project) return false
+  if ((project.agents ?? []).includes(member) === invite) return true
+  const kind = invite ? KIND.projectAgentInvited : KIND.projectAgentRemoved
+  return commit([localEvent(me(), kind, null, { id: projectId, member })], () =>
+    api.updateProjectAgents(projectId, invite ? { invite: [member] } : { remove: [member] }),
+  )
+}
+
 /** Make an epic. Resolves to its id once the server has made it, or `null` after a toast. */
 export async function createEpic(projectId: string, name: string, description = ''): Promise<string | null> {
+  const standing = standingHandler()
+  if (standing?.ownsProject(projectId)) return standing.createEpic(projectId, name.trim(), description.trim())
   try {
     const { epic, events } = await api.createEpic(projectId, { name: name.trim(), description: description.trim() })
     receiveEvents(events)

@@ -4,35 +4,56 @@ import { useShallow } from 'zustand/react/shallow'
 import { togglePause } from '../replica/actions'
 import { pauseOffered, pendingOnIssue, STATUS_LABEL } from '../replica/select'
 import { loadHistory, useReplica } from '../replica/store'
-import type { Issue as IssueT, LogEvent } from '../replica/types'
+import type { Issue as IssueT, LinkKind, LogEvent } from '../replica/types'
 import { Sep, Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
 import { copyText } from '../ui/clipboard'
 import { Icon, StatusIcon } from '../ui/icons'
 import { openMenu } from '../ui/menu'
-import { Av, AvById, AvLink, Mention, NameLink, useMember } from '../ui/people'
+import { Av, AvLink, Mention, NameLink, useMember } from '../ui/people'
 import { Rich } from '../ui/rich'
-import { isMobile, useUi } from '../ui/state'
+import { isMobile, usePhone, useUi } from '../ui/state'
 import { abs, rel, relLong, useNow } from '../ui/time'
+import { orderedActivity } from './activityOrder'
 import { showToast } from '../ui/toast'
 import { MenuButton } from './IssueRow'
-import { ClaimLine } from './Claim'
 import { NotFound } from './NotFound'
 import { Composer } from './Composer'
 import { ReqCard, ASKS } from './requests'
 import { removeIssue } from './removeIssue'
 import { activityItems, type ActivityItem } from './activity'
+import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
+import { isPersonal } from '../replica/personal'
+import { openPasteRow, PullRequestsRail } from './pullRequests/PullRequests'
+import { describePullRequest } from './pullRequests/links'
+import { mentionsOf } from '../replica/relations'
+import { MentionLine } from './issue/MentionLine'
+import { addRelation, RelationsRail } from './issue/RelationsRail'
+import { RelationsTop } from './issue/RelationsTop'
+import { SubIssues } from './issue/SubIssues'
 
-const MORE_COPY = 'copy-link'
+const MORE_COPY_LINK = 'copy-link'
+const MORE_COPY_KEY = 'copy-key'
 const MORE_PAUSE = 'pause'
+const MORE_ADD_RELATION = 'add-relation'
+const MORE_LINK_PR = 'link-pr'
 const MORE_DELETE = 'delete'
-const PAUSE_TIP = 'Agents get issue.paused in their feed and stop working on it.'
-const RESUME_TIP = 'Agents get issue.resumed in their feed when you resume.'
 
 const Time = ({ at }: { at: number }) => <span className="t" data-tip={abs(at)}>· {rel(at)}</span>
+
+/** The link was written from this issue's side: `to` is the other one. */
+function linkVerb(kind: LinkKind, removed: boolean): string {
+  const verbs: Record<LinkKind, [string, string]> = {
+    blocks: ['marked it as blocking', 'no longer blocks'],
+    relates: ['related it to', 'unrelated it from'],
+    duplicate_of: ['marked it a duplicate of', 'removed the duplicate mark of'],
+    parent: ['made it a sub-issue of', 'removed it from'],
+  }
+  return verbs[kind][removed ? 1 : 0]
+}
 
 function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
   const { ev, change } = item
@@ -42,7 +63,7 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
   })
   const who = <NameLink id={ev.actor} />
   const [showPrevious, setShowPrevious] = useState(false)
-  let lead = <AvLink id={ev.actor} />
+  let lead = <AvLink id={ev.actor} size="s16" />
   let body: React.ReactNode
   switch (change.t) {
     case 'created':
@@ -97,6 +118,25 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
         </>
       )
       break
+    case 'pr': {
+      const pr = describePullRequest(change.url)
+      body = (
+        <>
+          {who} {change.removed ? 'unlinked' : 'linked'} PR{' '}
+          <a className="pr-ev" href={pr.url} target="_blank" rel="noopener noreferrer">
+            {pr.label}
+          </a>
+        </>
+      )
+      break
+    }
+    case 'link':
+      body = (
+        <>
+          {who} {linkVerb(change.kind, change.removed)} <Link to={path.issue(change.to)} className="pr-ev">{change.to}</Link>
+        </>
+      )
+      break
     case 'title':
       body = (
         <>
@@ -115,7 +155,6 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
       )
       break
     case 'claimed':
-      lead = <AvLink id={ev.actor} />
       body = (
         <>
           {who} claimed this{change.label ? ` · ${change.label}` : ''}
@@ -157,7 +196,7 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
 function CommentCard({ ev }: { ev: LogEvent }) {
   return (
     <div className="block">
-      <AvLink id={ev.actor} />
+      <AvLink id={ev.actor} size="s28" />
       <div className="card">
         <div className="card-h">
           <NameLink id={ev.actor} />
@@ -223,6 +262,8 @@ export function Issue() {
   const epic = useReplica((s) => (issue?.epic_id ? s.view.epics[issue.epic_id] : undefined))
   const assignee = useMember(issue?.assignee_id)
   const canPause = useReplica((s) => pauseOffered(s.view, key))
+  const replica = useReplica((s) => s.view)
+  const phone = usePhone()
   const tlOrder = useUi((s) => s.tlOrder)
   const toggleOrder = useUi((s) => s.toggleTlOrder)
   useNow()
@@ -233,22 +274,20 @@ export function Issue() {
   if (!issue || !project) return <NotFound />
 
   const newest = tlOrder === 'newest'
-  const items = activityItems(history ?? [], tlOrder)
-  const created = (history ?? [])[0]?.at ?? issue.created_at
+  const orderLabel = newest ? 'Newest first' : 'Oldest first'
+  const items = orderedActivity(activityItems(history ?? []), mentionsOf(replica, key), tlOrder)
+  const composer = <Composer issueKey={issue.key} />
   const back = epic ? path.project(project.id, epic.id) : path.project(project.id)
   const paused = !!issue.paused_by
-  const labelChips = issue.labels.map((l) => (
-    <MenuButton key={l} kind="labels" issueKey={issue.key} className="chip">
-      <span className="dot" />
-      {l}
-    </MenuButton>
-  ))
   const pause = () => void togglePause(issue.key)
   const remove = () => removeIssue(issue.key, navigate)
+  const projectIcon = <Icon name={isPersonal(project) ? 'lock' : 'box'} size="sm" />
+  // `[project icon] Project › Epic › ZIR-26 Title ⋯`. A phone has no room for the epic and the title.
   const crumbs = (
     <>
-      <Link className="crumb-project" to={path.project(project.id)}>
-        {project.name}
+      <Link className="crumb-proj" to={path.project(project.id)}>
+        {projectIcon}
+        <span className="crumb-name">{project.name}</span>
       </Link>
       <Sep />
       <span className="show-m crumb-dot">·</span>
@@ -263,42 +302,62 @@ export function Issue() {
       <b className="key" style={{ color: 'var(--t1)' }}>
         {issue.key}
       </b>
+      <span className="crumb-title hide-m">{issue.title}</span>
+      <button
+        type="button"
+        className="icon-btn ghost crumb-more"
+        onClick={(e) => openMore(e.currentTarget)}
+        data-tip="More"
+        aria-label="More"
+        aria-haspopup="menu"
+      >
+        <Icon name="ellipsis" />
+      </button>
     </>
   )
-  const copyLink = () => {
-    void copyText(window.location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed', ok ? 'link' : 'x'))
-  }
-  // Copy link, Delete, and on a phone Pause live here, away from the properties.
+  const copy = (text: string, done: string) =>
+    void copyText(text).then((ok) => showToast(ok ? done : 'Copy failed', ok ? 'link' : 'x'))
+  const copyLink = () => copy(window.location.href, 'Link copied')
+  const copyKey = () => copy(issue.key, 'Key copied')
+  // Copy actions, Pause and Delete. A phone has no rail, so its sheet also holds the two links the rail would show when empty.
   const openMore = (anchor: Element) => {
     const phone = isMobile()
     openMenu(anchor, {
       sig: 'issue-more',
       kind: 'pick',
-      title: issue.key,
+      title: `${issue.key} ${issue.title}`,
       search: false,
       items: [
-        { id: MORE_COPY, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
-        ...(phone && canPause
-          ? [{ id: MORE_PAUSE, label: paused ? 'Resume issue' : 'Pause issue', lead: <Icon name={paused ? 'play' : 'pause'} size="sm" /> }]
+        { id: MORE_COPY_LINK, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
+        { id: MORE_COPY_KEY, label: 'Copy key', lead: <Icon name="hash" size="sm" /> },
+        ...(phone
+          ? [
+              { id: MORE_ADD_RELATION, label: 'Add relation', lead: <Icon name="plus" size="sm" /> },
+              { id: MORE_LINK_PR, label: 'Link pull request', lead: <Icon name="plus" size="sm" /> },
+            ]
+          : []),
+        ...(canPause
+          ? [{ id: MORE_PAUSE, label: paused ? 'Resume issue' : 'Pause issue', lead: <Icon name={paused ? 'play' : 'pause'} size="sm" />, hint: phone ? undefined : 'P' }]
           : []),
         { id: MORE_DELETE, label: 'Delete issue', lead: <Icon name="trash-2" size="sm" />, hint: phone ? undefined : '⌘⌫' },
       ],
       selected: () => [],
       onPick: (id) => {
-        if (id === MORE_COPY) copyLink()
+        if (id === MORE_COPY_LINK) copyLink()
+        else if (id === MORE_COPY_KEY) copyKey()
+        // The picker closes itself after this returns, so a second one waits a beat.
+        else if (id === MORE_ADD_RELATION) setTimeout(() => addRelation(anchor, issue.key))
+        else if (id === MORE_LINK_PR) openPasteRow(issue.key)
         else if (id === MORE_PAUSE) pause()
         else if (id === MORE_DELETE) remove()
       },
     })
   }
-  const prop = (label: string, node: React.ReactNode) => (
-    <div className="prop">
-      <span className="prop-l">{label}</span>
-      {node}
-    </div>
+  const copyButton = (icon: string, label: string, onClick: () => void) => (
+    <button type="button" className="icon-btn ghost hide-m copy-btn" onClick={onClick} data-tip={label} aria-label={label}>
+      <Icon name={icon} />
+    </button>
   )
-  const orderLabel = newest ? 'Newest first' : 'Oldest first'
-  const composer = <Composer issueKey={issue.key} />
 
   return (
     <>
@@ -306,9 +365,10 @@ export function Issue() {
         crumbs={crumbs}
         back={back}
         right={
-          <button className="icon-btn more" onClick={(e) => openMore(e.currentTarget)} title="More" aria-label="More" aria-haspopup="menu">
-            <Icon name="ellipsis" />
-          </button>
+          <>
+            {copyButton('link', 'Copy link', copyLink)}
+            {copyButton('hash', 'Copy key', copyKey)}
+          </>
         }
       />
       <div className="content">
@@ -316,6 +376,7 @@ export function Issue() {
           <div className="issue-main">
             <div className="issue-inner">
               <Banners issue={issue} me={me} />
+              <RelationsTop issueKey={issue.key} />
               <TitleEdit key={`title-${issue.key}`} issue={issue} />
               <div className="mprops">
                 <MenuButton kind="status" issueKey={issue.key} className="chip">
@@ -330,13 +391,20 @@ export function Issue() {
                   <Icon name="layers" />
                   {epic ? epic.name : 'Epic'}
                 </MenuButton>
-                {labelChips}
+                <LabelChips issue={issue} />
                 <MenuButton kind="labels" issueKey={issue.key} className="chip">
                   <Icon name="plus" />
                   Label
                 </MenuButton>
               </div>
               <DescriptionEdit key={`description-${issue.key}`} issue={issue} />
+              <SubIssues issueKey={issue.key} />
+              {phone && (
+                <div className="rl-mobile">
+                  <RelationsRail issueKey={issue.key} hideEmpty />
+                  <PullRequestsRail issueKey={issue.key} place="phone" />
+                </div>
+              )}
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
@@ -353,7 +421,9 @@ export function Issue() {
                 {newest && composer}
                 <div className={'tl-list' + (newest ? ' newest' : '')}>
                   {items.map((item, k) =>
-                    item.kind === 'comment' ? (
+                    item.kind === 'mention' ? (
+                      <MentionLine key={`m-${item.mention.from}`} mention={item.mention} />
+                    ) : item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
                     ) : item.kind === 'request' ? (
                       <ReqCard key={item.requestId} id={item.requestId} me={me} />
@@ -366,78 +436,14 @@ export function Issue() {
               </section>
             </div>
           </div>
-          <aside className="props" aria-label="Properties">
-            {prop(
-              'Status',
-              <MenuButton kind="status" issueKey={issue.key} className="pick" title="Change status (S)">
-                <StatusIcon status={issue.status} />
-                <span>{STATUS_LABEL[issue.status]}</span>
-              </MenuButton>,
-            )}
-            {prop(
-              'Assignee',
-              <MenuButton
-                kind="assignee"
-                issueKey={issue.key}
-                className={'pick' + (assignee ? '' : ' muted')}
-                title="Change assignee (A)"
-              >
-                <AvById id={issue.assignee_id} />
-                <span>{assignee ? assignee.name : 'No assignee'}</span>
-              </MenuButton>,
-            )}
-            <ClaimLine issue={issue} />
-            {prop(
-              'Project',
-              <Link className="pick" to={path.project(project.id)}>
-                <Icon name="box" size="sm" />
-                <span>{project.name}</span>
-              </Link>,
-            )}
-            {prop(
-              'Epic',
-              <MenuButton kind="epic" issueKey={issue.key} className={'pick' + (epic ? '' : ' muted')} title="Change epic (E)">
-                <Icon name="layers" size="sm" />
-                <span>{epic ? epic.name : 'No epic'}</span>
-              </MenuButton>,
-            )}
-            <div className="prop" style={{ alignItems: 'start' }}>
-              <span className="prop-l" style={{ paddingTop: 8 }}>
-                Labels
-              </span>
-              <div className="labels">
-                {labelChips}
-                <MenuButton kind="labels" issueKey={issue.key} className="chip add-chip on" title="Add label (L)">
-                  <Icon name="plus" />
-                  {issue.labels.length ? '' : 'Add label'}
-                </MenuButton>
-              </div>
-            </div>
-            <hr />
-            {canPause && (
+          <Rail issue={issue}>
+            {!phone && (
               <>
-                <button className="pick" onClick={pause} data-tip={paused ? RESUME_TIP : PAUSE_TIP}>
-                  <Icon name={paused ? 'play' : 'pause'} size="sm" />
-                  <span>{paused ? 'Resume issue' : 'Pause issue'}</span>
-                  <kbd style={{ marginLeft: 'auto' }}>P</kbd>
-                </button>
-                <hr />
+                <RelationsRail issueKey={issue.key} />
+                <PullRequestsRail issueKey={issue.key} place="rail" />
               </>
             )}
-            {prop(
-              'Created',
-              <span className="pick static" data-tip={abs(created)}>
-                <Mention id={issue.creator_id} />
-                <span className="muted">{rel(created)} ago</span>
-              </span>,
-            )}
-            {prop(
-              'Updated',
-              <span className="pick static num" data-tip={abs(issue.updated_at)}>
-                <span>{relLong(issue.updated_at)}</span>
-              </span>,
-            )}
-          </aside>
+          </Rail>
         </div>
       </div>
     </>

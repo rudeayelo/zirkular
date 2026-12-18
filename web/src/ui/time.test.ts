@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { expiresIn, rel, relLong, subscribeClock } from './time'
+import { expiresIn, rel, relLong, shortDate, subscribeClock } from './time'
 
 const NOW = 10_000_000_000
 const ago = (ms: number) => NOW - ms
@@ -61,4 +61,15 @@ describe('the shared clock', () => {
     expect(vi.getTimerCount()).toBe(0)
     vi.useRealTimers()
   })
+})
+
+describe('shortDate', () => {
+  const now = new Date(2026, 11, 18, 15, 30).getTime()
+  it('reads the time of day for today', () => expect(shortDate(new Date(2026, 11, 18, 9, 5).getTime(), now)).toBe('09:05'))
+  it('reads a short absolute date for another day this year', () => {
+    expect(shortDate(new Date(2026, 11, 17, 23, 59).getTime(), now)).toBe('Dec 17')
+    expect(shortDate(new Date(2026, 0, 2, 8).getTime(), now)).toBe('Jan 2')
+  })
+  it('adds the year for another year', () => expect(shortDate(new Date(2025, 11, 18, 8).getTime(), now)).toBe('Dec 18, 2025'))
+  it('treats a clock that runs ahead as today', () => expect(shortDate(new Date(2026, 11, 18, 16, 0).getTime(), now)).toBe('16:00'))
 })

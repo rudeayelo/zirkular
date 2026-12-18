@@ -7,24 +7,29 @@ export type Inline =
   | { t: 'code'; text: string }
   | { t: 'link'; href: string; children: Inline[] }
   | { t: 'mention'; id: string }
+  | { t: 'issue'; key: string }
 
 export type Block =
   | { t: 'p'; children: Inline[] }
   | { t: 'h'; level: number; children: Inline[] }
   | { t: 'ul' | 'ol'; items: Inline[][] }
   | { t: 'quote'; children: Inline[] }
-  | { t: 'pre'; text: string }
+  | { t: 'tasks'; items: { checked: boolean; children: Inline[] }[] }
+  | { t: 'pre'; text: string; lang?: string }
+  | { t: 'hr' }
 
 const SAFE_HREF = /^(https?:\/\/|mailto:|\/)/i
 const FENCE = '```'
 const BULLET = /^\s*[-*]\s+(.*)$/
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/
+const TASK = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/
 const HEADING = /^(#{1,4})\s+(.*)$/
 const QUOTE = /^>\s?(.*)$/
 
 // One alternative per inline form; the first that matches at the earliest position wins.
 const INLINE =
-  /@\{(\w+)\}|`([^`\n]+)`|\*\*(.+?)\*\*|(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])|\[([^\]\n]+)\]\(([^)\s]+)\)/
+  /@\{(\w+)\}|`([^`\n]+)`|\*\*(.+?)\*\*|(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])|\[([^\]\n]+)\]\(([^)\s]+)\)|(?<![\w-])([A-Z][A-Z0-9]{1,9}-\d+)(?![\w-])/
 
 export function parseInline(src: string): Inline[] {
   const out: Inline[] = []
@@ -37,13 +42,17 @@ export function parseInline(src: string): Inline[] {
     else if (m[2] !== undefined) out.push({ t: 'code', text: m[2] })
     else if (m[3] !== undefined) out.push({ t: 'strong', children: parseInline(m[3]) })
     else if (m[4] !== undefined) out.push({ t: 'em', children: parseInline(m[4]) })
-    else if (SAFE_HREF.test(m[6]!)) out.push({ t: 'link', href: m[6]!, children: parseInline(m[5]!) })
+    else if (m[7] !== undefined) out.push({ t: 'issue', key: m[7] })
+    else if (SAFE_HREF.test(m[6]!)) out.push({ t: 'link', href: m[6]!, children: unissue(parseInline(m[5]!)) })
     else out.push({ t: 'text', text: m[0] })
     rest = rest.slice(m.index + m[0].length)
   }
   if (rest) out.push({ t: 'text', text: rest })
   return merge(out)
 }
+
+/** A link's label is not a place for another link: a key in it stays text. */
+const unissue = (parts: Inline[]): Inline[] => merge(parts.map((p): Inline => (p.t === 'issue' ? { t: 'text', text: p.key } : p)))
 
 /** Neighbouring plain text runs read as one. */
 function merge(parts: Inline[]): Inline[] {
@@ -74,19 +83,36 @@ export function parseMarkdown(src: string): Block[] {
     const line = input[k]!
     if (line.trim().startsWith(FENCE)) {
       flush()
+      const lang = line.trim().slice(FENCE.length).trim().split(/\s+/)[0]
       const body: string[] = []
       for (k++; k < input.length && !input[k]!.trim().startsWith(FENCE); k++) body.push(input[k]!)
-      blocks.push({ t: 'pre', text: body.join('\n') })
+      blocks.push(lang ? { t: 'pre', text: body.join('\n'), lang } : { t: 'pre', text: body.join('\n') })
       continue
     }
     if (!line.trim()) {
       flush()
       continue
     }
+    if (RULE.test(line)) {
+      flush()
+      blocks.push({ t: 'hr' })
+      continue
+    }
     const heading = HEADING.exec(line)
     if (heading) {
       flush()
       blocks.push({ t: 'h', level: heading[1]!.length, children: parseInline(heading[2]!) })
+      continue
+    }
+    if (TASK.test(line)) {
+      flush()
+      const items: { checked: boolean; children: Inline[] }[] = []
+      for (; k < input.length && TASK.test(input[k]!); k++) {
+        const t = TASK.exec(input[k]!)!
+        items.push({ checked: t[1] !== ' ', children: parseInline(t[2]!) })
+      }
+      k--
+      blocks.push({ t: 'tasks', items })
       continue
     }
     const list = BULLET.test(line) ? { t: 'ul' as const, re: BULLET } : NUMBERED.test(line) ? { t: 'ol' as const, re: NUMBERED } : null

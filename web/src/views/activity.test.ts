@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LogEvent } from '../replica/types'
-import { activityItems } from './activity'
+import { activityItems, withMentions, type ActivityItem } from './activity'
 
 let seq = 0
 const ev = (kind: string, payload: object, actor = 'u1'): LogEvent => ({
@@ -15,14 +15,12 @@ const ev = (kind: string, payload: object, actor = 'u1'): LogEvent => ({
 describe('activityItems', () => {
   it('turns one update into one line per change, in write order', () => {
     const items = activityItems(
-      [ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' } })],
-      'oldest',
-    )
+      [ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' } })])
     expect(items.map((i) => i.kind === 'line' && i.change.t)).toEqual(['status', 'assign'])
   })
 
   it('says which labels were added and which removed', () => {
-    const items = activityItems([ev('issue.updated', { labels: { from: ['a', 'b'], to: ['b', 'c'] } })], 'oldest')
+    const items = activityItems([ev('issue.updated', { labels: { from: ['a', 'b'], to: ['b', 'c'] } })])
     expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([
       { t: 'label', label: 'c', removed: false },
       { t: 'label', label: 'a', removed: true },
@@ -35,39 +33,24 @@ describe('activityItems', () => {
         ev('comment.created', { id: 'c1', body: 'hi', mentions: [] }),
         ev('request.created', { id: 'r1', to: 'u1', type: 'approval', title: 't', body: '', options: [] }),
         ev('request.answered', { id: 'r1', kind: 'approve' }),
-      ],
-      'oldest',
-    )
+      ])
     expect(items.map((i) => i.kind)).toEqual(['comment', 'request'])
   })
 
   it('reads paused and resumed as lines', () => {
-    const items = activityItems([ev('issue.paused', {}), ev('issue.resumed', {})], 'oldest')
+    const items = activityItems([ev('issue.paused', {}), ev('issue.resumed', {})])
     expect(items.map((i) => i.kind === 'line' && i.change.t)).toEqual(['paused', 'resumed'])
   })
 
-  it('reverses everything, changes inside one update included, when newest comes first', () => {
-    const events = [
-      ev('issue.created', { title: 'x' }),
-      ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' } }),
-    ]
-    const labels = (order: 'newest' | 'oldest') =>
-      activityItems(events, order).map((i) => (i.kind === 'line' ? i.change.t : i.kind))
-    expect(labels('oldest')).toEqual(['created', 'status', 'assign'])
-    expect(labels('newest')).toEqual(['assign', 'status', 'created'])
-  })
-
   it('ignores events that are not activity', () => {
-    expect(activityItems([ev('issue.ranked', { rank: 'V' })], 'oldest')).toEqual([])
+    expect(activityItems([ev('issue.ranked', { rank: 'V' })])).toEqual([])
   })
 })
 
 describe('text edits in the activity', () => {
   it('keeps the text a title or description had before the edit', () => {
     const items = activityItems(
-      [ev('issue.updated', { title: { from: 'Old', to: 'New' }, description: { from: 'Was', to: 'Is' } })],
-      'oldest',
-    )
+      [ev('issue.updated', { title: { from: 'Old', to: 'New' }, description: { from: 'Was', to: 'Is' } })])
     expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([
       { t: 'title', from: 'Old' },
       { t: 'description', from: 'Was' },
@@ -79,9 +62,7 @@ describe('text edits in the activity', () => {
       [
         ev('issue.updated', { description: { from: 'Was', to: 'Wa' } }),
         ev('issue.updated', { description: { from: 'Wa', to: 'Is' } }),
-      ],
-      'oldest',
-    )
+      ])
     expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([{ t: 'description', from: 'Was' }])
   })
 })
@@ -90,7 +71,7 @@ describe('claims in the activity', () => {
   const claimed = (member: string, session: string, label: string | null = null) =>
     ev('issue.claimed', { member, session, label, expires_at: 0 }, member)
   const changes = (events: LogEvent[]) =>
-    activityItems(events, 'oldest').map((i) => (i.kind === 'line' ? i.change : i.kind))
+    activityItems(events).map((i) => (i.kind === 'line' ? i.change : i.kind))
 
   it('shows the first claim and a release, and hides renewals by the same session', () => {
     expect(
@@ -113,6 +94,34 @@ describe('claims in the activity', () => {
       { t: 'claimed', session: 's2', label: null },
       { t: 'released' },
       { t: 'claimed', session: 's2', label: null },
+    ])
+  })
+})
+
+describe('mentions in the activity', () => {
+  const comment = (at: number): ActivityItem => ({ kind: 'comment', ev: { seq: at, at, actor: 'u1', kind: 'comment.created', issue_key: 'ZIR-1', payload: { id: `c${at}`, body: '' } } })
+  const mention = (at: number, from = 'ZIR-3') => ({ from, to: 'ZIR-1', comment_id: null, actor: 'u2', at })
+
+  it('puts each mention among the events at the time it was written', () => {
+    const merged = withMentions([comment(10), comment(90)], [mention(50)])
+    expect(merged.map((i) => i.kind)).toEqual(['comment', 'mention', 'comment'])
+  })
+
+  it('puts a mention after everything older, and keeps the ones at the end last', () => {
+    expect(withMentions([comment(10)], [mention(50), mention(60, 'ZIR-4')]).map((i) => i.kind)).toEqual(['comment', 'mention', 'mention'])
+  })
+})
+
+describe('link lines', () => {
+  const link = (kind: string, removed = false) => ev(removed ? 'issue.unlinked' : 'issue.linked', { kind, from: 'ZIR-1', to: 'ZIR-2' })
+
+  it('has one line for a link added and one for a link removed, relations and sub-issues alike', () => {
+    const items = activityItems([link('blocks'), link('parent'), link('relates', true), link('duplicate_of', true)])
+    expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([
+      { t: 'link', kind: 'blocks', to: 'ZIR-2', removed: false },
+      { t: 'link', kind: 'parent', to: 'ZIR-2', removed: false },
+      { t: 'link', kind: 'relates', to: 'ZIR-2', removed: true },
+      { t: 'link', kind: 'duplicate_of', to: 'ZIR-2', removed: true },
     ])
   })
 })

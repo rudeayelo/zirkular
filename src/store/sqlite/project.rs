@@ -2,29 +2,38 @@
 
 use rusqlite::{params, Connection};
 
+use super::links;
 use crate::error::{Error, Result};
 use crate::events::{
     self, Change, CommentCreated, EpicCreated, EpicDeleted, EpicUpdated, IssueClaimed,
     IssueCreated, IssueRanked, IssueUpdated, LabelCreated, MemberJoined, MemberRevoked,
-    MemberUpdated, ProjectCreated, ProjectDeleted, ProjectUpdated, RequestAnswered, RequestCreated,
-    RequestResolved, ResolveOutcome, TextSettled,
+    MemberUpdated, ProjectAgent, ProjectCreated, ProjectDeleted, ProjectUpdated, RequestAnswered,
+    RequestCreated, RequestResolved, ResolveOutcome, TextSettled,
 };
 use crate::model::{Answer, AnswerVia, Event, RequestState, Withdrawal};
 
 /// Projection tables, children before parents, so they can be cleared in order.
 pub const PROJECTION_TABLES: &[&str] = &[
+    "issue_links",
+    "issue_mentions",
     "involvement",
     "requests",
     "comments",
     "issue_labels",
+    "issue_pull_requests",
     "issues",
     "labels",
     "epics",
+    "project_agents",
     "projects",
     "members",
 ];
 
 pub fn project(conn: &Connection, event: &Event) -> Result<()> {
+    if links::project(conn, event)? {
+        return Ok(());
+    }
+    links::index_text(conn, event)?;
     match event.kind.as_str() {
         events::MEMBER_JOINED => {
             let p: MemberJoined = serde_json::from_value(event.payload.clone())?;
@@ -69,8 +78,23 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         events::PROJECT_CREATED => {
             let p: ProjectCreated = serde_json::from_value(event.payload.clone())?;
             conn.execute(
-                "INSERT INTO projects (id, key, name, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![p.id, p.key, p.name, event.at],
+                "INSERT INTO projects (id, key, name, created_at, owner_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![p.id, p.key, p.name, event.at, p.owner_id],
+            )?;
+        }
+        events::PROJECT_AGENT_INVITED => {
+            let p: ProjectAgent = serde_json::from_value(event.payload.clone())?;
+            conn.execute(
+                "INSERT OR IGNORE INTO project_agents (project_id, member_id, position)
+                 VALUES (?1, ?2, ?3)",
+                params![p.id, p.member, event.seq],
+            )?;
+        }
+        events::PROJECT_AGENT_REMOVED => {
+            let p: ProjectAgent = serde_json::from_value(event.payload.clone())?;
+            conn.execute(
+                "DELETE FROM project_agents WHERE project_id = ?1 AND member_id = ?2",
+                params![p.id, p.member],
             )?;
         }
         events::PROJECT_UPDATED => {
@@ -86,7 +110,13 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         // stays, for the same reason.
         events::PROJECT_DELETED => {
             let p: ProjectDeleted = serde_json::from_value(event.payload.clone())?;
-            for table in ["requests", "comments", "issue_labels"] {
+            links::forget_project(conn, &p.id)?;
+            for table in [
+                "requests",
+                "comments",
+                "issue_labels",
+                "issue_pull_requests",
+            ] {
                 conn.execute(
                     &format!(
                         "DELETE FROM {table} WHERE issue_key IN
@@ -214,7 +244,13 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         // was involved. The number stays taken in `projects.next_number`.
         events::ISSUE_DELETED => {
             let key = issue_key(event)?;
-            for table in ["requests", "comments", "issue_labels"] {
+            links::forget_issue(conn, key)?;
+            for table in [
+                "requests",
+                "comments",
+                "issue_labels",
+                "issue_pull_requests",
+            ] {
                 conn.execute(
                     &format!("DELETE FROM {table} WHERE issue_key = ?1"),
                     params![key],
@@ -405,6 +441,9 @@ fn project_issue_updated(
     if let Some(d) = &p.labels {
         set_labels(conn, key, &d.to)?;
     }
+    if let Some(d) = &p.pull_requests {
+        set_pull_requests(conn, key, &d.to)?;
+    }
     if let Some(d) = &p.assignee {
         conn.execute(
             "UPDATE issues SET assignee_id = ?1 WHERE key = ?2",
@@ -426,6 +465,20 @@ fn set_labels(conn: &Connection, key: &str, labels: &[String]) -> Result<()> {
         conn.execute(
             "INSERT INTO issue_labels (issue_key, label) VALUES (?1, ?2)",
             params![key, label],
+        )?;
+    }
+    Ok(())
+}
+
+fn set_pull_requests(conn: &Connection, key: &str, urls: &[String]) -> Result<()> {
+    conn.execute(
+        "DELETE FROM issue_pull_requests WHERE issue_key = ?1",
+        [key],
+    )?;
+    for (position, url) in urls.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO issue_pull_requests (issue_key, position, url) VALUES (?1, ?2, ?3)",
+            params![key, position as i64, url],
         )?;
     }
     Ok(())

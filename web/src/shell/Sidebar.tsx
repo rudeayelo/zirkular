@@ -5,7 +5,7 @@ import { useReplica } from '../replica/store'
 import { projectEpics, sortedProjects } from '../replica/select'
 import { pendingRowCount } from '../views/requestGroups'
 import { useSession } from '../session'
-import { Chevron, Icon, Mark } from '../ui/icons'
+import { Chevron, Icon } from '../ui/icons'
 import { AvById } from '../ui/people'
 import { useUi } from '../ui/state'
 import { path } from './routes'
@@ -17,6 +17,8 @@ import type { Epic, Project } from '../replica/types'
 import { useEpicUi } from './epics'
 import { EpicRenameRow, openEpicMenu } from './EpicUi'
 import { openProjectMenu, useRowMenu } from './projectMenu'
+import { personalProject } from '../replica/personal'
+import { PersonalProjectRow } from './personalProject'
 
 /** A counter that nudges whenever its number changes. */
 export function Count({ n }: { n: number }) {
@@ -46,27 +48,33 @@ export function useInboxCount() {
   return useReplica((s) => pendingRowCount(Object.values(s.view.requests), me))
 }
 
-/** The running build, quiet: short SHA at the foot of the sidebar. */
-function BuildLine() {
-  const [v, setV] = useState<{ sha: string; built_at: string } | null>(null)
+type Build = { sha: string; built_at: string }
+
+/** The running build; the user menu shows it as its last line. */
+function useBuild() {
+  const [v, setV] = useState<Build | null>(null)
   useEffect(() => {
     api.version().then(setV, () => {})
   }, [])
-  // The line keeps its height before the version arrives, so the user row does not move.
-  return (
-    <div className="build-line" title={v ? `Built ${v.built_at}` : undefined}>
-      {v?.sha ?? '\u00a0'}
-    </div>
-  )
+  return v
 }
 
 const ACCOUNT_PROFILE = 'profile'
 const ACCOUNT_SIGN_OUT = 'sign-out'
+const ACCOUNT_BUILD = 'build'
+const WORKSPACE_NAME = 'Zirkular'
+const WS_MEMBERS = 'members'
+const WS_INVITE = 'invite'
+const WS_CONNECT = 'connect'
+const WS_NEW_PROJECT = 'new-project'
+const SECTION_PROJECTS = 'projects'
+const SECTION_WORKSPACE = 'workspace'
 
-/** The user row opens a small menu: Profile, Sign out. */
+/** The user row opens a small menu: Profile, Sign out, and the running build. */
 function AccountButton({ active }: { active: boolean }) {
   const me = useSession((s) => s.member!)
   const navigate = useNavigate()
+  const build = useBuild()
   const open = (anchor: Element) =>
     openMenu(anchor, {
       sig: 'account',
@@ -76,6 +84,9 @@ function AccountButton({ active }: { active: boolean }) {
       items: [
         { id: ACCOUNT_PROFILE, label: 'Profile', lead: <Icon name="user-round" size="sm" /> },
         { id: ACCOUNT_SIGN_OUT, label: 'Sign out', lead: <Icon name="log-out" size="sm" /> },
+        ...(build
+          ? [{ id: ACCOUNT_BUILD, label: `Build ${build.sha}`, group: 'Version', disabled: true, reason: `Built ${build.built_at}` }]
+          : []),
       ],
       selected: () => [],
       onPick: (id) => {
@@ -94,33 +105,81 @@ function AccountButton({ active }: { active: boolean }) {
   )
 }
 
+/** The workspace name with its initials chip; it opens the workspace menu. */
+function WorkspaceButton() {
+  const navigate = useNavigate()
+  const open = (anchor: Element) =>
+    openMenu(anchor, {
+      sig: 'workspace',
+      kind: 'pick',
+      title: WORKSPACE_NAME,
+      search: false,
+      items: [
+        { id: WS_MEMBERS, label: 'Members', lead: <Icon name="users" size="sm" /> },
+        { id: WS_INVITE, label: 'Invite a human', lead: <Icon name="plus" size="sm" /> },
+        { id: WS_CONNECT, label: 'Connect an agent', lead: <Icon name="plug" size="sm" /> },
+        { id: WS_NEW_PROJECT, label: 'New project', lead: <Icon name="box" size="sm" /> },
+      ],
+      selected: () => [],
+      onPick: (id) => {
+        const ui = useUi.getState()
+        if (id === WS_MEMBERS) void navigate(path.members)
+        else if (id === WS_INVITE) ui.setInvite(true)
+        else if (id === WS_CONNECT) ui.setConnect(true)
+        else ui.setNewProject(true)
+      },
+    })
+  return (
+    <button className="ws-btn" aria-haspopup="menu" onClick={(e) => open(e.currentTarget)}>
+      <span className="ws-chip" aria-hidden="true">
+        {WORKSPACE_NAME.slice(0, 1)}
+      </span>
+      <span className="ws-name">{WORKSPACE_NAME}</span>
+      <Icon name="chevron-down" size="sm" />
+    </button>
+  )
+}
+
+/** A section header that folds its section: the caret turns up while folded. */
+function SectionToggle({ id, children }: { id: string; children: React.ReactNode }) {
+  const closed = useUi((s) => !!s.sectionsClosed[id])
+  return (
+    <>
+      {children}
+      <button
+        className="sec-fold"
+        aria-expanded={!closed}
+        aria-label={(closed ? 'Expand ' : 'Collapse ') + id}
+        onClick={() => useUi.getState().toggleSection(id)}
+      >
+        <Icon name="chevron-down" size="sm" className={'sec-caret' + (closed ? ' closed' : '')} />
+      </button>
+    </>
+  )
+}
+
 export function Sidebar() {
   const me = useSession((s) => s.member!)
   const view = useReplica((s) => s.view)
   const { pathname } = useLocation()
-  const { projOpen, toggleProject, setPalette } = useUi()
+  const { projOpen, toggleProject, setPalette, sectionsClosed } = useUi()
   const inbox = useInboxCount()
   const on = (p: string, end = false) => !!matchPath({ path: p, end }, pathname)
+  const personal = personalProject(view.projects, me.id)
+  const shared = sortedProjects(view).filter((p) => p.id !== personal?.id)
   const cls = (active: boolean, extra = '') => `nav-item${extra}${active ? ' on' : ''}`
 
   return (
     <aside className="side" aria-label="Navigation">
       <div className="ws">
-        <span className="mark">
-          <Mark />
-        </span>
-        <span className="ws-name">Zirkular</span>
-        <button className="icon-btn" onClick={() => requestNewIssue()} title="New issue (C)" aria-label="New issue">
-          <Icon name="plus" />
+        <WorkspaceButton />
+        <button className="icon-btn ghost" onClick={() => setPalette(true)} data-tip="Search  ⌘K" aria-label="Search">
+          <Icon name="search" />
+        </button>
+        <button className="icon-btn ghost" onClick={() => requestNewIssue()} data-tip="New issue  C" aria-label="New issue">
+          <Icon name="square-pen" />
         </button>
       </div>
-      <button className="nav-item" onClick={() => setPalette(true)}>
-        <Icon name="search" />
-        <span>Search</span>
-        <span className="end">
-          <kbd>⌘K</kbd>
-        </span>
-      </button>
       <Link className={cls(on('/inbox'))} to={path.inbox()}>
         <Icon name="inbox" />
         <span>Inbox</span>
@@ -133,9 +192,11 @@ export function Sidebar() {
         <span>My issues</span>
       </Link>
       <div className="side-sec">
-        <Link className={'side-sec-link' + (on(path.projects, true) ? ' on' : '')} to={path.projects}>
-          Projects
-        </Link>
+        <SectionToggle id={SECTION_PROJECTS}>
+          <Link className={'side-sec-link' + (on(path.projects, true) ? ' on' : '')} to={path.projects}>
+            Projects
+          </Link>
+        </SectionToggle>
         <button
           className="icon-btn sec-add"
           onClick={() => useUi.getState().setNewProject(true)}
@@ -145,27 +206,58 @@ export function Sidebar() {
           <Icon name="plus" size="sm" />
         </button>
       </div>
-      {sortedProjects(view).map((p, k) => {
-        // Like the prototype: the first project starts open.
-        const open = projOpen[p.id] ?? k === 0
-        return (
-          <div key={p.id} style={{ display: 'contents' }}>
-            <ProjectRow project={p} open={open} active={on(path.project(p.id), true)} onToggle={() => toggleProject(p.id)} />
-            {open &&
-              projectEpics(view, p.id).map((e) => <EpicRow key={e.id} epic={e} active={on(path.project(p.id, e.id), true)} />)}
-          </div>
-        )
-      })}
-      <div className="side-sec">Workspace</div>
-      <NavLink className={cls(on('/members') || (on('/member/:id') && !on(path.member(me.id))))} to={path.members}>
-        <Icon name="users" />
-        <span>Members</span>
-      </NavLink>
+      {!sectionsClosed[SECTION_PROJECTS] && (
+        <>
+          {personal && (
+            <>
+              <PersonalGroup project={personal} />
+              {shared.length > 0 && <div className="side-div" role="separator" />}
+            </>
+          )}
+          {shared.map((p, k) => {
+            // Until the user folds one: the project on screen is open, or the first when none is.
+            const current = on(path.project(p.id), true)
+            const open = projOpen[p.id] ?? (current || (k === 0 && !shared.some((q) => on(path.project(q.id), true))))
+            return (
+              <div key={p.id} style={{ display: 'contents' }}>
+                <ProjectRow project={p} open={open} active={current} onToggle={() => toggleProject(p.id, open)} />
+                {open &&
+                  projectEpics(view, p.id).map((e) => <EpicRow key={e.id} epic={e} active={on(path.project(p.id, e.id), true)} />)}
+              </div>
+            )
+          })}
+        </>
+      )}
+      <div className="side-sec">
+        <SectionToggle id={SECTION_WORKSPACE}>Workspace</SectionToggle>
+      </div>
+      {!sectionsClosed[SECTION_WORKSPACE] && (
+        <NavLink className={cls(on('/members') || (on('/member/:id') && !on(path.member(me.id))))} to={path.members}>
+          <Icon name="users" />
+          <span>Members</span>
+        </NavLink>
+      )}
       <div className="side-foot">
         <AccountButton active={on(path.member(me.id))} />
-        <BuildLine />
       </div>
     </aside>
+  )
+}
+
+/** The personal project and its epics, ahead of the shared projects. Open by default, since it is the first place the owner works. */
+function PersonalGroup({ project }: { project: Project }) {
+  const view = useReplica((s) => s.view)
+  const { pathname } = useLocation()
+  const { projOpen, toggleProject } = useUi()
+  const open = projOpen[project.id] ?? true
+  return (
+    <>
+      <PersonalProjectRow project={project} open={open} onToggle={() => toggleProject(project.id, open)} />
+      {open &&
+        projectEpics(view, project.id).map((e) => (
+          <EpicRow key={e.id} epic={e} active={!!matchPath({ path: path.project(project.id, e.id), end: true }, pathname)} />
+        ))}
+    </>
   )
 }
 

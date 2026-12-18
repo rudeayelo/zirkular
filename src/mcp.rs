@@ -121,6 +121,12 @@ struct ListIssuesArgs {
     /// `true`: someone handles it now. `false`: free (no claim, or a stale one).
     #[serde(skip_serializing_if = "Option::is_none")]
     claimed: Option<bool>,
+    /// `true`: some blocker is still open. `false`: none is. Done and canceled issues count as not blocked: add `status` for open work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<bool>,
+    /// An issue key: only its sub-issues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
     /// Most issues to return, 1 to 500 (default 100). `total` says how many match.
     #[serde(skip_serializing)]
     limit: Option<usize>,
@@ -144,7 +150,11 @@ struct UpdateProjectArgs {
     /// Project id or key.
     project: String,
     /// The new name.
-    name: String,
+    name: Option<String>,
+    /// Agents (member ids) to let into a personal project. Owner only.
+    invite: Option<Vec<String>>,
+    /// Agents (member ids) to take out of a personal project. Owner only.
+    remove: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -216,6 +226,9 @@ struct CreateIssueArgs {
     /// Names of labels that exist already.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<Vec<String>>,
+    /// Key of the parent issue, in the same project: the new issue is its sub-issue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -251,6 +264,52 @@ struct UpdateIssueArgs {
     /// The complete new set of label names; replaces the old set.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<Vec<String>>,
+    /// Pull request URLs to link (`add`) or unlink (`remove`). Link the PR when you open one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_requests: Option<PullRequestChanges>,
+    /// Links to add. A link already there changes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    add_links: Option<Vec<LinkArg>>,
+    /// Links to remove.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remove_links: Option<Vec<LinkArg>>,
+    /// With a `status` of done or canceled: close the open sub-issues too (an agent's stay open).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    close_sub_issues: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct PullRequestChanges {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    add: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    remove: Vec<String>,
+}
+
+/// A relation from the issue you update to `key`.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RelationArg {
+    /// The issue you update blocks `key`.
+    Blocks,
+    /// The issue you update waits for `key`.
+    BlockedBy,
+    Relates,
+    /// The updated issue is a duplicate of `key` and is canceled.
+    DuplicateOf,
+    /// `key` is the parent of the updated issue.
+    Parent,
+    /// `key` is a sub-issue of the updated issue.
+    SubIssue,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LinkArg {
+    /// Relation from the issue you update to `key`: `blocked_by` = this issue waits for `key`; `blocks` = `key` waits for this issue; `parent` = `key` is this issue's parent; `sub_issue` = `key` is its sub-issue.
+    relation: RelationArg,
+    /// The other issue, in the same project.
+    key: String,
 }
 
 /// Absent stays `None`; a present `null` becomes `Some(None)`.
@@ -354,7 +413,7 @@ struct ConnectArgs {
 #[tool_router]
 impl Zirkular {
     #[tool(
-        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Use it to find ids for `assignee_id`, `ask_human.to` and `@{id}` mentions.",
+        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Personal projects show `owner_id` and `agents`. Ids for `assignee_id`, `ask_human.to`, `@{id}`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_workspace(
@@ -408,7 +467,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Rename a project (id or key). Its key stays the same.",
+        description = "Rename a project (id or key); its key stays the same. In a personal project you own, `invite` or `remove` agents by member id: only you and the agents you invite can see it.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -422,7 +481,11 @@ impl Zirkular {
         Parameters(args): Parameters<UpdateProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = format!("/api/projects/{}", segment(&args.project));
-        let body = json!({"name": args.name});
+        let body = json!({
+            "name": args.name,
+            "invite": args.invite.unwrap_or_default(),
+            "remove": args.remove.unwrap_or_default(),
+        });
         self.rest(&ctx, Method::PATCH, path, Some(body)).await
     }
 
@@ -523,7 +586,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "One issue with its `comments`, its `requests` (with their answers) and its `history`. `paused: true` means stop. Read it before you work.",
+        description = "One issue with its `comments`, `requests` (with answers), `history` and links. `paused: true` means stop. Read it before you work.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_issue(
@@ -564,7 +627,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. To change status and position together use `move_issue`.",
+        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. `pull_requests` adds or removes PR links by URL. To change status and position together use `move_issue`.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

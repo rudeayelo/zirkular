@@ -1,20 +1,25 @@
 mod feed;
+mod links;
 mod project;
 mod read;
+mod scope;
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 
-use super::{Feed, IssueFilter, RequestFilter, Snapshot};
+use super::{Feed, Hidden, IssueFilter, RequestFilter, Snapshot};
 use super::{Health, Store, Tx};
 use crate::error::Result;
 use crate::events;
 use crate::model::{
-    Code, CodeKind, Comment, Effect, Epic, Event, Issue, Kind, LaneEntry, Member, NewEvent,
-    Project, Request, Status,
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry, Member,
+    Mention, NewEvent, Project, Request, Status,
 };
+
+/// The migration after which every member has a personal project.
+const PERSONAL_PROJECTS: i64 = 8;
 
 /// Versioned, embedded migrations. Append new files; never edit applied ones.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -25,7 +30,14 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("migrations/0005_claims.sql")),
     (6, include_str!("migrations/0006_epic_description.sql")),
     (7, include_str!("migrations/0007_request_withdrawn.sql")),
+    (8, include_str!("migrations/0008_personal.sql")),
+    (9, include_str!("migrations/0009_issue_links.sql")),
+    (10, include_str!("migrations/0010_pull_requests.sql")),
 ];
+
+/// The migration that added the mention index: a database from before it has
+/// text that names issues, so the index is built from the log once.
+const MENTION_INDEX_VERSION: i64 = 9;
 
 const MEMBER_COLUMNS: &str = "id, kind, name, short, avatar, email, role, created_at, revoked_at";
 const EVENT_COLUMNS: &str = "seq, at, actor, kind, issue_key, payload";
@@ -74,6 +86,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        if *version == PERSONAL_PROJECTS {
+            scope::backfill_personal_projects(&tx, crate::now_ms())?;
+        }
+        if *version == MENTION_INDEX_VERSION {
+            links::backfill_mentions(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             params![version, crate::now_ms()],
@@ -113,6 +131,31 @@ fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
 fn find_member(conn: &Connection, where_clause: &str, arg: &str) -> Result<Option<Member>> {
     let sql = format!("SELECT {MEMBER_COLUMNS} FROM members WHERE {where_clause}");
     Ok(conn.query_row(&sql, [arg], member_from_row).optional()?)
+}
+
+/// Write an event to the log, stamped with the personal project it belongs to.
+fn append_event(conn: &Connection, e: NewEvent) -> Result<Event> {
+    let scope = scope::scope_of(conn, &e.kind, e.issue_key.as_deref(), &e.payload)?;
+    conn.execute(
+        "INSERT INTO events (at, actor, kind, issue_key, payload, scope)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            e.at,
+            e.actor,
+            e.kind,
+            e.issue_key,
+            serde_json::to_string(&e.payload)?,
+            scope
+        ],
+    )?;
+    Ok(Event {
+        seq: conn.last_insert_rowid(),
+        at: e.at,
+        actor: e.actor,
+        kind: e.kind,
+        issue_key: e.issue_key,
+        payload: e.payload,
+    })
 }
 
 struct SqliteTx<'a>(rusqlite::Transaction<'a>);
@@ -170,6 +213,14 @@ impl Tx for SqliteTx<'_> {
         read::issue(&self.0, key)
     }
 
+    fn issues_where(&mut self, filter: &IssueFilter) -> Result<Vec<Issue>> {
+        read::issues(&self.0, filter)
+    }
+
+    fn issue_links(&mut self, key: &str) -> Result<Vec<IssueLink>> {
+        links::links_of(&self.0, key)
+    }
+
     fn request(&mut self, id: &str) -> Result<Option<Request>> {
         read::request(&self.0, id)
     }
@@ -194,24 +245,15 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn append(&mut self, e: NewEvent) -> Result<Event> {
-        self.0.execute(
-            "INSERT INTO events (at, actor, kind, issue_key, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                e.at,
-                e.actor,
-                e.kind,
-                e.issue_key,
-                serde_json::to_string(&e.payload)?
-            ],
-        )?;
-        Ok(Event {
-            seq: self.0.last_insert_rowid(),
-            at: e.at,
-            actor: e.actor,
-            kind: e.kind,
-            issue_key: e.issue_key,
-            payload: e.payload,
-        })
+        append_event(&self.0, e)
+    }
+
+    fn hidden_from(&mut self, viewer: &str) -> Result<Hidden> {
+        scope::hidden_from(&self.0, viewer)
+    }
+
+    fn event_scope(&mut self, e: &NewEvent) -> Result<Option<String>> {
+        scope::scope_of(&self.0, &e.kind, e.issue_key.as_deref(), &e.payload)
     }
 
     fn project(&mut self, event: &Event) -> Result<()> {
@@ -350,6 +392,14 @@ impl Store for SqliteStore {
         read::issue(&self.conn(), key)
     }
 
+    fn issue_links(&self, key: &str) -> Result<Vec<IssueLink>> {
+        links::links_of(&self.conn(), key)
+    }
+
+    fn issue_mentions(&self, key: &str) -> Result<Vec<Mention>> {
+        links::mentions_of(&self.conn(), key)
+    }
+
     fn issues(&self, filter: &IssueFilter) -> Result<Vec<Issue>> {
         read::issues(&self.conn(), filter)
     }
@@ -392,6 +442,23 @@ impl Store for SqliteStore {
 
     fn snapshot(&self) -> Result<Snapshot> {
         feed::snapshot(&self.conn())
+    }
+
+    fn snapshot_for(&self, viewer: &str) -> Result<Snapshot> {
+        scope::snapshot_for(&self.conn(), viewer)
+    }
+
+    fn hidden_from(&self, viewer: &str) -> Result<Hidden> {
+        scope::hidden_from(&self.conn(), viewer)
+    }
+
+    fn events_after_for(
+        &self,
+        viewer: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<(Vec<Event>, i64)> {
+        scope::events_after_for(&self.conn(), viewer, after, limit)
     }
 
     fn login_candidate(&self, email: &str) -> Result<Option<(Member, String)>> {

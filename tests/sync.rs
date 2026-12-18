@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use tower::ServiceExt;
 use zirkular::apply::apply;
 use zirkular::auth;
-use zirkular::model::{Actor, Command};
+use zirkular::model::{Actor, Command, IssuePatch, LinkRef, Relation};
 use zirkular::server::{router_with, AppState};
 use zirkular::store::{SqliteStore, Store};
 
@@ -128,15 +128,15 @@ impl Sse {
     }
 }
 
-fn project(key: &str) -> Value {
+fn project_json(key: &str) -> Value {
     json!({"key": key, "name": key})
 }
 
 #[tokio::test]
 async fn it_replays_the_log_after_a_seq_then_streams_live_events() {
     let server = Server::start().await;
-    server.write(project("AA")).await;
-    server.write(project("BB")).await;
+    server.write(project_json("AA")).await;
+    server.write(project_json("BB")).await;
     let head = server.store.head_seq().unwrap();
 
     let mut sse = server
@@ -147,7 +147,7 @@ async fn it_replays_the_log_after_a_seq_then_streams_live_events() {
     assert_eq!(replayed[0].1["kind"], "project.created");
     assert_eq!(replayed[0].1["seq"], json!(head));
 
-    server.write(project("CC")).await;
+    server.write(project_json("CC")).await;
     let all = sse.messages_until(2).await;
     assert_eq!(all[1].0, head + 1);
     assert_eq!(all[1].1["payload"]["key"], "CC");
@@ -157,8 +157,8 @@ async fn it_replays_the_log_after_a_seq_then_streams_live_events() {
 #[tokio::test]
 async fn it_starts_after_the_last_event_id_when_there_is_no_after() {
     let server = Server::start().await;
-    server.write(project("AA")).await;
-    server.write(project("BB")).await;
+    server.write(project_json("AA")).await;
+    server.write(project_json("BB")).await;
     let head = server.store.head_seq().unwrap();
 
     let mut sse = server
@@ -171,11 +171,92 @@ async fn it_starts_after_the_last_event_id_when_there_is_no_after() {
 async fn every_event_is_one_message_in_order_even_for_one_command() {
     let server = Server::start().await;
     let mut sse = server.open("/api/sync?after=0", "").await;
-    server.write(project("AA")).await;
-    server.write(project("BB")).await;
-    let seqs: Vec<_> = sse.messages_until(3).await.iter().map(|m| m.0).collect();
-    assert_eq!(seqs, vec![1, 2, 3]); // the agent joining, then both projects
+    server.write(project_json("AA")).await;
+    server.write(project_json("BB")).await;
+    let messages = sse.messages_until(4).await;
+    let seqs: Vec<_> = messages.iter().map(|m| m.0).take(4).collect();
+    // the agent joining, its personal project, the first project, the second project
+    assert_eq!(seqs, vec![1, 2, 3, 4]);
     assert_eq!(sse.messages()[0].1["actor"], json!("system"));
+}
+
+#[tokio::test]
+async fn a_stream_carries_nothing_of_a_personal_project_of_someone_else_and_goes_on_past_it() {
+    let server = Server::start().await;
+    let ana = apply(
+        &*server.store,
+        &Actor::System,
+        Command::JoinHuman {
+            name: "Ana".into(),
+            email: "ana@example.com".into(),
+            role: None,
+            password_hash: "x".into(),
+        },
+    )
+    .unwrap()[0]
+        .payload["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let project = server
+        .store
+        .projects()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.owner_id.as_deref() == Some(&ana))
+        .unwrap();
+    let create = |title: &str| {
+        let events = apply(
+            &*server.store,
+            &Actor::Member(ana.clone()),
+            Command::CreateIssue(zirkular::model::IssueDraft {
+                project_id: project.id.clone(),
+                title: title.into(),
+                description: None,
+                status: None,
+                assignee_id: None,
+                epic_id: None,
+                labels: vec![],
+                parent: None,
+            }),
+        )
+        .unwrap();
+        events[0].issue_key.clone().unwrap()
+    };
+    let first = create("Secret plan");
+    let second = create("Second step");
+    // A link and a mention inside the personal project are as hidden as the issues.
+    let patch = IssuePatch {
+        description: Some(format!("After {first}")),
+        add_links: vec![LinkRef {
+            relation: Relation::Blocks,
+            key: second.clone(),
+        }],
+        ..IssuePatch::default()
+    };
+    apply(
+        &*server.store,
+        &Actor::Member(ana),
+        Command::UpdateIssue { key: first, patch },
+    )
+    .unwrap();
+
+    let mut sse = server.open("/api/sync?after=0", "").await;
+    server.write(project_json("SH")).await;
+    let head = server.store.head_seq().unwrap();
+    let mut seen = sse.messages_until(1).await;
+    while seen.last().map(|m| m.0) != Some(head) {
+        sse.fill().await;
+        seen = sse.messages();
+    }
+    assert!(
+        seen.iter().all(|(_, e)| e["issue_key"].is_null()),
+        "{:?}",
+        sse.text
+    );
+    assert!(!sse.text.contains("Secret plan"));
+    assert!(!sse.text.contains("ANA"));
+    assert!(seen.iter().any(|(_, e)| e["payload"]["key"] == "SH"));
 }
 
 #[tokio::test]

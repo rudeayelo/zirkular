@@ -67,6 +67,13 @@ pub struct Project {
     /// The number the next issue gets. Only grows, so keys are never reused.
     pub next_number: i64,
     pub created_at: i64,
+    /// Set on a personal project: its owner, who alone and with the agents
+    /// invited to it can see the project and everything in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<MemberId>,
+    /// The agents invited to a personal project, in the order they came.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<MemberId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -128,6 +135,8 @@ pub struct Issue {
     pub assignee_id: Option<MemberId>,
     /// Sorted by `sorted_labels`.
     pub labels: Vec<String>,
+    /// Normalised links (`pull_request::normalize`), in the order they were added.
+    pub pull_requests: Vec<String>,
     /// Fractional index string; orders issues within one status of a project.
     pub rank: String,
     pub creator_id: String,
@@ -498,6 +507,87 @@ pub struct IssueDraft {
     pub assignee_id: Option<MemberId>,
     pub epic_id: Option<EpicId>,
     pub labels: Vec<String>,
+    /// The key of the issue this one is a sub-issue of, in the same project.
+    pub parent: Option<String>,
+}
+
+/// How two issues are linked. `from <kind> to`: `from` blocks `to`; `from` is a
+/// sub-issue of `to` (`parent`); `from` is a duplicate of `to`; the two relate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkKind {
+    Blocks,
+    Relates,
+    DuplicateOf,
+    Parent,
+}
+
+impl LinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Blocks => "blocks",
+            LinkKind::Relates => "relates",
+            LinkKind::DuplicateOf => "duplicate_of",
+            LinkKind::Parent => "parent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<LinkKind> {
+        [
+            LinkKind::Blocks,
+            LinkKind::Relates,
+            LinkKind::DuplicateOf,
+            LinkKind::Parent,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == s)
+    }
+}
+
+/// One link between two issues of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IssueLink {
+    pub kind: LinkKind,
+    pub from: IssueKey,
+    pub to: IssueKey,
+}
+
+/// A link as one issue names it: what the other issue is to this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    /// This issue blocks the other.
+    Blocks,
+    /// The other issue blocks this one.
+    BlockedBy,
+    Relates,
+    /// This issue is a duplicate of the other.
+    DuplicateOf,
+    /// The other issue is this one's parent.
+    Parent,
+    /// The other issue is a sub-issue of this one.
+    SubIssue,
+}
+
+/// A link to add or remove, named from the issue being updated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRef {
+    pub relation: Relation,
+    /// The other issue.
+    pub key: IssueKey,
+}
+
+/// An issue key named in the text of another issue (its description) or in a
+/// comment of it: the backlink the target shows as "mentioned in".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    /// The issue whose text names `to`.
+    pub from: IssueKey,
+    pub to: IssueKey,
+    /// The comment that names it, or `None` for the description.
+    pub comment_id: Option<String>,
+    pub actor: MemberId,
+    pub at: i64,
 }
 
 /// Changes to an issue. `None` leaves a field alone; for the two nullable
@@ -511,6 +601,14 @@ pub struct IssuePatch {
     pub epic_id: Option<Option<EpicId>>,
     /// Replaces the whole set.
     pub labels: Option<Vec<String>>,
+    /// Pull request links to add, then to remove, as given (not yet normalised).
+    pub pull_requests_add: Vec<String>,
+    pub pull_requests_remove: Vec<String>,
+    pub add_links: Vec<LinkRef>,
+    pub remove_links: Vec<LinkRef>,
+    /// With a status of Done or Canceled: close the open sub-issues too, except
+    /// those the actor may not move (an agent's).
+    pub close_sub_issues: bool,
 }
 
 /// Who issues a command.
@@ -623,6 +721,18 @@ pub enum Command {
     UpdateProject {
         id: ProjectId,
         name: Option<String>,
+    },
+    /// The owner of a personal project lets an agent in: it sees the project
+    /// and can be assigned its issues.
+    InviteProjectAgent {
+        project_id: ProjectId,
+        member: MemberId,
+    },
+    /// The owner takes an agent out again. What it was assigned there is
+    /// unassigned and its claims are released.
+    RemoveProjectAgent {
+        project_id: ProjectId,
+        member: MemberId,
     },
     /// Remove a project and everything under it from the read model. Human-only.
     /// The log keeps it; the key is never handed out again.

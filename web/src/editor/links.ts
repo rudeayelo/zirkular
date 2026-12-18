@@ -12,3 +12,11 @@ export function typedLink(before: string): TypedLink | null {
 
 /** A pasted text that is one web address and nothing else. */
 export const isBareUrl = (text: string) => /^https?:\/\/\S+$/i.test(text.trim())
+
+const CHECKLIST_MARKER = /^\[([ xX]?)\]\s$/
+
+/** "[ ] " or "[x] " typed at the start of a bullet: the item becomes a checklist item. */
+export function checklistMarker(before: string): { checked: boolean } | null {
+  const m = CHECKLIST_MARKER.exec(before)
+  return m && { checked: m[1]!.toLowerCase() === 'x' }
+}

@@ -1,7 +1,6 @@
 import { foldTextEdits } from '../replica/coalesce'
 import { KIND } from '../replica/reducer'
-import type { LogEvent, Status } from '../replica/types'
-import type { TimelineOrder } from '../ui/state'
+import type { LinkKind, LogEvent, Mention, Status } from '../replica/types'
 
 export type Change =
   | { t: 'created' }
@@ -9,6 +8,8 @@ export type Change =
   | { t: 'assign'; to: string | null }
   | { t: 'epic'; to: string | null }
   | { t: 'label'; label: string; removed: boolean }
+  | { t: 'pr'; url: string; removed: boolean }
+  | { t: 'link'; kind: LinkKind; to: string; removed: boolean }
   | { t: 'title'; from: string }
   | { t: 'description'; from: string }
   | { t: 'paused' }
@@ -31,6 +32,7 @@ function changesOf(e: LogEvent): Change[] {
     assignee?: Pair<string | null>
     epic?: Pair<string | null>
     labels?: Pair<string[]>
+    pull_requests?: Pair<string[]>
   }
   const out: Change[] = []
   if (p.title) out.push({ t: 'title', from: p.title.from })
@@ -41,6 +43,10 @@ function changesOf(e: LogEvent): Change[] {
   if (p.labels) {
     for (const l of p.labels.to) if (!p.labels.from.includes(l)) out.push({ t: 'label', label: l, removed: false })
     for (const l of p.labels.from) if (!p.labels.to.includes(l)) out.push({ t: 'label', label: l, removed: true })
+  }
+  if (p.pull_requests) {
+    for (const url of p.pull_requests.to) if (!p.pull_requests.from.includes(url)) out.push({ t: 'pr', url, removed: false })
+    for (const url of p.pull_requests.from) if (!p.pull_requests.to.includes(url)) out.push({ t: 'pr', url, removed: true })
   }
   return out
 }
@@ -57,16 +63,21 @@ function claimChange(ev: LogEvent, previous: LogEvent | undefined): Change | nul
   return { t: 'claimed', session: p.session, label: p.label ?? null }
 }
 
-/** One entry per thing that happened, oldest first; newest first reverses the lot. */
-export function activityItems(rawHistory: LogEvent[], order: TimelineOrder): ActivityItem[] {
+/** One entry per thing that happened, oldest first. */
+export function activityItems(rawHistory: LogEvent[]): ActivityItem[] {
   const history = foldTextEdits(rawHistory)
   const claims = history.filter((e) => e.kind === KIND.issueClaimed || e.kind === KIND.issueReleased)
-  const items = history.flatMap((ev): ActivityItem[] => {
+  return history.flatMap((ev): ActivityItem[] => {
     switch (ev.kind) {
       case KIND.issueClaimed:
       case KIND.issueReleased: {
         const change = claimChange(ev, claims[claims.indexOf(ev) - 1])
         return change ? [{ kind: 'line', ev, change }] : []
+      }
+      case KIND.issueLinked:
+      case KIND.issueUnlinked: {
+        const p = ev.payload as { kind: LinkKind; to: string }
+        return [{ kind: 'line', ev, change: { t: 'link', kind: p.kind, to: p.to, removed: ev.kind === KIND.issueUnlinked } }]
       }
       case KIND.issueCreated:
         return [{ kind: 'line', ev, change: { t: 'created' } }]
@@ -84,5 +95,17 @@ export function activityItems(rawHistory: LogEvent[], order: TimelineOrder): Act
         return []
     }
   })
-  return order === 'newest' ? items.reverse() : items
+}
+
+export type MentionItem = { kind: 'mention'; mention: Mention }
+
+/** The activity with each mention of this issue placed at the time it was written. */
+export function withMentions(items: ActivityItem[], mentions: Mention[]): (ActivityItem | MentionItem)[] {
+  const timeOf = (i: ActivityItem | MentionItem) => (i.kind === 'mention' ? i.mention.at : i.ev.at)
+  const out: (ActivityItem | MentionItem)[] = [...items]
+  for (const mention of [...mentions].sort((a, b) => a.at - b.at)) {
+    const at = out.findIndex((i) => timeOf(i) > mention.at)
+    out.splice(at < 0 ? out.length : at, 0, { kind: 'mention', mention })
+  }
+  return out
 }

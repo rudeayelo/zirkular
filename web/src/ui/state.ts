@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import type { Status } from '../replica/types'
 import { GROUPINGS, type Grouping } from '../views/board/lanes'
@@ -5,12 +6,32 @@ import { GROUPINGS, type Grouping } from '../views/board/lanes'
 export const MOBILE_MAX_WIDTH = 760
 export const isMobile = () => window.innerWidth <= MOBILE_MAX_WIDTH
 
+const PHONE_QUERY = `(max-width: ${MOBILE_MAX_WIDTH}px)`
+const subscribePhone = (notify: () => void) => {
+  const q = window.matchMedia(PHONE_QUERY)
+  q.addEventListener('change', notify)
+  return () => q.removeEventListener('change', notify)
+}
+/** True on a phone-sized window, and follows it when the window is resized. */
+export const usePhone = () => useSyncExternalStore(subscribePhone, isMobile)
+
 export const TL_ORDER_KEY = 'zk-tl'
 export type TimelineOrder = 'newest' | 'oldest'
 
 export const LAYOUT_KEY = 'zk-layout'
 export const GROUP_KEY = 'zk-group'
 export type Layout = 'list' | 'board'
+
+/** Sidebar sections the user folded, by section id. */
+export const SECTIONS_CLOSED_KEY = 'zk-sections-closed'
+function storedClosedSections(): Record<string, boolean> {
+  try {
+    const v: unknown = JSON.parse(stored(SECTIONS_CLOSED_KEY, '{}'))
+    return v && typeof v === 'object' ? (v as Record<string, boolean>) : {}
+  } catch {
+    return {}
+  }
+}
 
 function stored(key: string, fallback: string) {
   try {
@@ -64,12 +85,12 @@ type UiState = {
   toggleTlOrder: () => void
   /** Which projects are open in the sidebar. */
   projOpen: Record<string, boolean>
-  toggleProject: (id: string) => void
+  toggleProject: (id: string, wasOpen: boolean) => void
+  /** Sidebar sections folded by the user ("projects", "workspace"). */
+  sectionsClosed: Record<string, boolean>
+  toggleSection: (id: string) => void
   answeredOpen: boolean
   toggleAnswered: () => void
-  /** The project page hides issues someone is handling now. */
-  unclaimedOnly: boolean
-  toggleUnclaimedOnly: () => void
   palette: boolean
   setPalette: (open: boolean) => void
   connect: boolean
@@ -113,12 +134,17 @@ export const useUi = create<UiState>((set, get) => ({
     remember(TL_ORDER_KEY, tlOrder)
     set({ tlOrder })
   },
+  sectionsClosed: storedClosedSections(),
+  toggleSection: (id) =>
+    set((s) => {
+      const sectionsClosed = { ...s.sectionsClosed, [id]: !s.sectionsClosed[id] }
+      remember(SECTIONS_CLOSED_KEY, JSON.stringify(sectionsClosed))
+      return { sectionsClosed }
+    }),
   projOpen: {},
-  toggleProject: (id) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !s.projOpen[id] } })),
+  toggleProject: (id, wasOpen) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !wasOpen } })),
   answeredOpen: false,
   toggleAnswered: () => set((s) => ({ answeredOpen: !s.answeredOpen })),
-  unclaimedOnly: false,
-  toggleUnclaimedOnly: () => set((s) => ({ unclaimedOnly: !s.unclaimedOnly })),
   palette: false,
   setPalette: (palette) => set({ palette }),
   connect: false,

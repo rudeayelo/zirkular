@@ -308,6 +308,14 @@ async fn a_signed_in_caller_sees_every_tool_but_connect_agent() {
         }
         assert!(instructions.contains("in_progress"));
         assert!(instructions.contains("Claim only issues assigned to you"));
+        // Personal projects, issue links and pull request links are each taught once.
+        for (feature, parameter) in [
+            ("personal projects", "`invite` or `remove`"),
+            ("issue links", "`add_links` and `remove_links`"),
+            ("pull request links", "`pull_requests: {add: [url]}`"),
+        ] {
+            assert_eq!(instructions.matches(parameter).count(), 1, "{feature}");
+        }
     }
 }
 
@@ -552,7 +560,15 @@ async fn the_tour_calls_every_tool_the_server_lists() {
         "Everything that reads feeds"
     );
     let forge_id = workspace["me"].as_str().unwrap().to_string();
-    assert_eq!(workspace["projects"][0]["name"], "Zirkular 2");
+    assert_eq!(
+        workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == "ZIR")
+            .unwrap()["name"],
+        "Zirkular 2"
+    );
 
     // issues
     let made = tour
@@ -848,9 +864,223 @@ async fn a_signed_in_human_can_use_the_tools_with_the_session_cookie() {
         .ok(&ana, "get_workspace", json!({"project": "ZIR"}))
         .await;
     assert_eq!(workspace["epics"][0]["id"], epic["epic"]["id"]);
-    assert_eq!(workspace["projects"][0]["key"], "ZIR");
+    assert!(workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["key"] == "ZIR"));
     let without = server.ok(&ana, "get_workspace", json!({})).await;
     assert!(without.get("epics").is_none(), "{without}");
+}
+
+#[tokio::test]
+async fn the_tools_show_a_personal_project_only_to_its_owner_and_the_agents_invited() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let forge_id = my_id(&server, &forge).await;
+
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let mine = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner_id"] == workspace["me"])
+        .unwrap()
+        .clone();
+    let key = server
+        .ok(
+            &ana,
+            "create_issue",
+            json!({"project": mine["key"], "title": "Secret plan"}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Outside: it is not in the workspace, the list or the feed, and it is not found.
+    for who in [&forge, &spark] {
+        let workspace = server.ok(who, "get_workspace", json!({})).await;
+        assert!(!workspace.to_string().contains("Secret"), "{workspace}");
+        assert!(workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["id"] != mine["id"]));
+        let listed = server.ok(who, "list_issues", json!({})).await;
+        assert!(!listed.to_string().contains(&key), "{listed}");
+        let got = server.tool(who, "get_issue", json!({"key": key})).await;
+        assert_eq!((got.is_error, got.code()), (true, "not_found"));
+        let commented = server
+            .tool(who, "add_comment", json!({"key": key, "body": "hi"}))
+            .await;
+        assert_eq!(commented.code(), "not_found");
+    }
+
+    // The same through REST: the same state, the same error.
+    let (status, body) = server
+        .rest(&spark, "GET", &format!("/api/issues/{key}"), None)
+        .await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+
+    // Invited by the owner (a tool call), an agent sees and works in it.
+    let invited = server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": mine["id"], "invite": [forge_id]}),
+        )
+        .await;
+    assert_eq!(invited["project"]["agents"], json!([forge_id]));
+    let got = server.ok(&forge, "get_issue", json!({"key": key})).await;
+    assert_eq!(got["issue"]["title"], "Secret plan");
+    let refused = server
+        .tool(
+            &forge,
+            "update_project",
+            json!({"project": mine["id"], "remove": [forge_id]}),
+        )
+        .await;
+    assert_eq!(refused.code(), "forbidden");
+    let still_out = server.tool(&spark, "get_issue", json!({"key": key})).await;
+    assert_eq!(still_out.code(), "not_found");
+}
+
+#[tokio::test]
+async fn links_mentions_and_pull_requests_follow_the_personal_project_through_the_tools() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let forge_id = my_id(&server, &forge).await;
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let mine = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner_id"] == workspace["me"])
+        .unwrap()
+        .clone();
+    server.project(&ana, "SHR").await;
+    let create = |project: &str, title: &str| json!({"project": project, "title": title});
+    let secret = server
+        .ok(
+            &ana,
+            "create_issue",
+            create(mine["key"].as_str().unwrap(), "Secret plan"),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let open = server
+        .ok(&ana, "create_issue", create("SHR", "Open to all"))
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = server
+        .ok(&ana, "create_issue", create("SHR", "Also open"))
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A link never joins the personal project to a shared one, whoever asks.
+    for who in [&ana, &forge] {
+        let across = server
+            .tool(
+                who,
+                "update_issue",
+                json!({"key": open, "add_links": [{"relation": "blocks", "key": secret}]}),
+            )
+            .await;
+        assert!(across.is_error);
+        assert!(
+            ["invalid", "not_found"].contains(&across.code()),
+            "{}",
+            across.json
+        );
+    }
+    let across = server
+        .tool(
+            &ana,
+            "update_issue",
+            json!({"key": secret, "add_links": [{"relation": "relates", "key": open}]}),
+        )
+        .await;
+    assert_eq!(across.code(), "invalid", "{}", across.json);
+
+    // The personal issue names the shared one; the shared answers, with both a link and a PR.
+    server
+        .ok(
+            &ana,
+            "update_issue",
+            json!({"key": secret, "description": format!("Waiting for {open}")}),
+        )
+        .await;
+    let answer = server
+        .ok(
+            &ana,
+            "update_issue",
+            json!({"key": open, "add_links": [{"relation": "blocks", "key": other}],
+                   "pull_requests": {"add": ["https://github.com/o/r/pull/7"]}}),
+        )
+        .await;
+    assert_eq!(answer["blocks"][0]["key"], other.as_str(), "{answer}");
+    assert_eq!(
+        answer["issue"]["pull_requests"],
+        json!(["https://github.com/o/r/pull/7"]),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["mentioned_in"][0]["key"],
+        secret.as_str(),
+        "{answer}"
+    );
+
+    // Outside, the same issue says nothing of the personal one, in a read or in an update's answer.
+    let read = server.ok(&forge, "get_issue", json!({"key": open})).await;
+    assert!(
+        read["mentioned_in"].as_array().is_none_or(|a| a.is_empty()),
+        "{read}"
+    );
+    assert!(!read.to_string().contains("Secret"), "{read}");
+    let answer = server
+        .ok(
+            &spark,
+            "update_issue",
+            json!({"key": open, "title": "Open to everyone"}),
+        )
+        .await;
+    assert!(
+        answer["mentioned_in"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["issue"]["pull_requests"].as_array().unwrap().len(),
+        1,
+        "{answer}"
+    );
+    assert_eq!(answer["blocks"][0]["key"], other.as_str(), "{answer}");
+
+    // Invited, an agent sees the mention.
+    server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": mine["id"], "invite": [forge_id]}),
+        )
+        .await;
+    let read = server.ok(&forge, "get_issue", json!({"key": open})).await;
+    assert_eq!(read["mentioned_in"][0]["key"], secret.as_str(), "{read}");
 }
 
 #[tokio::test]
@@ -959,7 +1189,45 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
                 "/comments",
                 json!({"key": "ZIR-2", "body": "hello"}),
             ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "pull_requests": {"add": [
+                    "https://github.com/o/r/pull/12/files", "https://github.com/o/r/pull/13"]}}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-3", "add_links": [{"relation": "blocks", "key": "ZIR-2"}, {"relation": "parent", "key": "ZIR-1"}]}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "pull_requests": {"add": ["https://github.com/o/r/pull/12"],
+                    "remove": ["https://github.com/o/r/pull/13"]}}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-1", "status": "done", "close_sub_issues": true}),
+            ),
             // Rejected, and the same way by both:
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "pull_requests": {"add": ["soon"]}}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "add_links": [{"relation": "blocks", "key": "ZIR-3"}]}),
+            ),
             (
                 "update_issue",
                 "PATCH",
@@ -1027,7 +1295,9 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
             })
             .collect();
         let (_, detail) = server.rest(&forge, "GET", "/api/issues/ZIR-2", None).await;
+        let blocked_by = detail["blocked_by"].clone();
         let mut issue = detail["issue"].clone();
+        issue["blocked_by"] = blocked_by;
         for volatile in [
             "created_at",
             "updated_at",
@@ -1057,6 +1327,10 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
     assert_eq!(rest.codes, mcp.codes);
     assert_eq!(rest.lanes, mcp.lanes);
     assert_eq!(rest.issue, mcp.issue);
+    assert_eq!(
+        rest.issue["pull_requests"],
+        json!(["https://github.com/o/r/pull/12"])
+    );
     assert_eq!(rest.kinds, mcp.kinds);
     assert!(
         rest.codes.iter().any(|c| c != "ok"),
@@ -1566,5 +1840,123 @@ async fn the_descriptions_say_what_an_agent_must_check_before_acting() {
     assert!(
         text.contains("Optional") && text.contains("false") && text.contains("at most one"),
         "{text}"
+    );
+}
+
+#[tokio::test]
+async fn the_workspace_lists_who_can_see_a_personal_project_only_to_those_who_can_see_it() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let forge_id = my_id(&server, &forge).await;
+    let ana_id = my_id(&server, &ana).await;
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let mine = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner_id"] == workspace["me"])
+        .unwrap()
+        .clone();
+    server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": mine["id"], "invite": [forge_id]}),
+        )
+        .await;
+
+    for who in [&ana, &forge] {
+        let workspace = server.ok(who, "get_workspace", json!({})).await;
+        let seen = workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == mine["id"])
+            .unwrap_or_else(|| panic!("{workspace}"));
+        assert_eq!(seen["owner_id"], json!(ana_id), "{seen}");
+        assert_eq!(seen["agents"], json!([forge_id]), "{seen}");
+    }
+    let workspace = server.ok(&spark, "get_workspace", json!({})).await;
+    assert!(
+        !workspace.to_string().contains(&ana_id)
+            || workspace["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["id"] != mine["id"])
+    );
+}
+
+#[tokio::test]
+async fn create_issue_takes_a_parent_the_same_through_the_tool_and_rest() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    let project = server.project(&forge, "ZIR").await;
+    let parent = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Parent"}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let via_tool = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Sub", "parent": parent}),
+        )
+        .await;
+    let (status, via_rest) = server
+        .rest(
+            &forge,
+            "POST",
+            "/api/issues",
+            Some(json!({"project": project, "title": "Sub", "parent": parent})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{via_rest}");
+    for created in [via_tool, via_rest] {
+        let key = created["issue"]["key"].as_str().unwrap();
+        let got = server.ok(&forge, "get_issue", json!({"key": key})).await;
+        assert_eq!(got["parent"]["key"], json!(parent), "{got}");
+    }
+    let got = server.ok(&forge, "get_issue", json!({"key": parent})).await;
+    assert_eq!(got["sub_issues"].as_array().unwrap().len(), 2, "{got}");
+
+    // A parent that cannot take the link refuses the whole creation.
+    let other = server.project(&forge, "OTH").await;
+    let before = server
+        .ok(&forge, "list_issues", json!({}))
+        .await
+        .to_string();
+    let wrong_project = server
+        .tool(
+            &forge,
+            "create_issue",
+            json!({"project": other, "title": "Stray", "parent": parent}),
+        )
+        .await;
+    assert!(wrong_project.is_error);
+    let sub = got["sub_issues"][0]["key"].as_str().unwrap();
+    let grandchild = server
+        .tool(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Deep", "parent": sub}),
+        )
+        .await;
+    assert_eq!(grandchild.code(), "conflict");
+    assert_eq!(
+        server
+            .ok(&forge, "list_issues", json!({}))
+            .await
+            .to_string(),
+        before
     );
 }

@@ -1,0 +1,173 @@
+import { useShallow } from 'zustand/react/shallow'
+import { activeMembers, projectEpics } from '../replica/select'
+import { useReplica } from '../replica/store'
+import { Icon } from '../ui/icons'
+import { Av } from '../ui/people'
+import { openMenu, type MenuItem } from '../ui/menu'
+import { PopoverButton } from '../ui/popover'
+import { useUi, type Layout } from '../ui/state'
+import { GROUPINGS, GROUPING_LABEL, type Grouping } from './board/lanes'
+import { doneKey, canceledKey } from './board/lanes'
+import { FILTER_KINDS, hasFilters, NO_FILTERS, NONE, useFilters, type FilterKind } from './filters'
+
+const LAYOUTS: { id: Layout; icon: string; label: string }[] = [
+  { id: 'list', icon: 'list', label: 'List' },
+  { id: 'board', icon: 'kanban', label: 'Board' },
+]
+
+const FILTER_MENU_SIG = 'filter'
+const KIND_SEPARATOR = ':'
+const KIND_GROUP: Record<FilterKind, string> = { epic: 'Epic', assignee: 'Assignee', label: 'Label' }
+
+/** The Display button: layout, board rows and the Done and Canceled settings, the things that exist. */
+export function DisplayButton({ scope, onEpic }: { scope: string; onEpic: boolean }) {
+  return (
+    <PopoverButton icon="sliders-horizontal" label="Display" title="Display">
+      {() => <DisplayPanel scope={scope} onEpic={onEpic} />}
+    </PopoverButton>
+  )
+}
+
+function DisplayPanel({ scope, onEpic }: { scope: string; onEpic: boolean }) {
+  const layout = useUi((s) => s.layout)
+  const setLayout = useUi((s) => s.setLayout)
+  const groupBy = useUi((s) => s.groupBy)
+  const setGroupBy = useUi((s) => s.setGroupBy)
+  const done = useUi((s) => !!s.doneOpen[doneKey(scope)])
+  const canceled = useUi((s) => !!s.canceledOpen[canceledKey(scope)])
+  const groupings = GROUPINGS.filter((g) => !(g === 'epic' && onEpic))
+  const active: Grouping = groupings.includes(groupBy) ? groupBy : 'none'
+  return (
+    <div className="disp">
+      <div className="disp-layout" role="radiogroup" aria-label="Layout">
+        {LAYOUTS.map((l) => (
+          <button key={l.id} role="radio" aria-checked={layout === l.id} className={layout === l.id ? 'on' : ''} onClick={() => setLayout(l.id)}>
+            <Icon name={l.icon} />
+            {l.label}
+          </button>
+        ))}
+      </div>
+      {layout === 'board' && (
+        <div className="disp-row">
+          <span>Rows</span>
+          <div className="disp-opts" role="radiogroup" aria-label="Rows">
+            {groupings.map((g) => (
+              <button key={g} role="radio" aria-checked={active === g} className={active === g ? 'on' : ''} onClick={() => setGroupBy(g)}>
+                {GROUPING_LABEL[g]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="disp-sep" />
+      <Switch label="Show done issues" on={done} onChange={() => useUi.getState().toggleDone(doneKey(scope))} />
+      <Switch label="Show canceled issues" on={canceled} onChange={() => useUi.getState().toggleCanceled(canceledKey(scope))} />
+    </div>
+  )
+}
+
+function Switch({ label, on, onChange }: { label: string; on: boolean; onChange: () => void }) {
+  return (
+    <button className="disp-row disp-switch" role="switch" aria-checked={on} onClick={onChange}>
+      <span>{label}</span>
+      <span className={'sw' + (on ? ' on' : '')} aria-hidden="true" />
+    </button>
+  )
+}
+
+/** The Filter button opens one multi-select list: epics, assignees and labels, searchable. */
+export function FilterButton({ projectId, onEpic }: { projectId: string; onEpic: boolean }) {
+  const count = useFilters((s) => FILTER_KINDS.reduce((n, k) => n + (s.byProject[projectId] ?? NO_FILTERS)[k].length, 0))
+  return (
+    <button
+      className={'btn ghost view-btn' + (count ? ' has' : '')}
+      aria-haspopup="dialog"
+      aria-label="Filter"
+      onClick={(e) => {
+        ;(document.activeElement as HTMLElement | null)?.blur?.()
+        openFilterMenu(e.currentTarget, projectId, onEpic)
+      }}
+    >
+      <Icon name="funnel" size="sm" />
+      <span className="lbl">Filter</span>
+      {count > 0 && <span className="view-badge">{count}</span>}
+    </button>
+  )
+}
+
+const valueId = (kind: FilterKind, value: string) => kind + KIND_SEPARATOR + value
+
+function filterItems(projectId: string, onEpic: boolean): MenuItem[] {
+  const r = useReplica.getState().view
+  const group = (kind: FilterKind) => KIND_GROUP[kind]
+  const epics: MenuItem[] = onEpic
+    ? []
+    : [
+        { id: valueId('epic', NONE), label: 'No epic', lead: <Icon name="x" size="sm" />, group: group('epic') },
+        ...projectEpics(r, projectId).map((e) => ({ id: valueId('epic', e.id), label: e.name, lead: <Icon name="layers" size="sm" />, group: group('epic') })),
+      ]
+  const people: MenuItem[] = [
+    { id: valueId('assignee', NONE), label: 'No assignee', lead: <Av size="s16" />, group: group('assignee') },
+    ...[...activeMembers(r, 'human'), ...activeMembers(r, 'agent')].map((m) => ({
+      id: valueId('assignee', m.id),
+      label: m.name,
+      lead: <Av member={m} size="s16" />,
+      group: group('assignee'),
+    })),
+  ]
+  const labels: MenuItem[] = r.labels.map((l) => ({ id: valueId('label', l), label: l, lead: <span className="dot" />, group: group('label') }))
+  return [...epics, ...people, ...labels]
+}
+
+function openFilterMenu(anchor: Element, projectId: string, onEpic: boolean) {
+  openMenu(anchor, {
+    sig: FILTER_MENU_SIG,
+    kind: 'pick',
+    title: 'Filter',
+    placeholder: 'Filter…',
+    multi: true,
+    items: filterItems(projectId, onEpic),
+    selected: () => {
+      const f = useFilters.getState().byProject[projectId] ?? NO_FILTERS
+      return FILTER_KINDS.flatMap((k) => f[k].map((v) => valueId(k, v)))
+    },
+    onPick: (id) => {
+      const at = id.indexOf(KIND_SEPARATOR)
+      useFilters.getState().toggle(projectId, id.slice(0, at) as FilterKind, id.slice(at + 1))
+    },
+  })
+}
+
+/** Removable chips for the active filters, under the header. */
+export function FilterChips({ projectId, onEpic }: { projectId: string; onEpic: boolean }) {
+  const f = useFilters((s) => s.byProject[projectId] ?? NO_FILTERS)
+  const names = useReplica(
+    useShallow((s) => {
+      const out: Record<string, string> = { [valueId('assignee', NONE)]: 'No assignee', [valueId('epic', NONE)]: 'No epic' }
+      for (const m of Object.values(s.view.members)) out[valueId('assignee', m.id)] = m.name
+      for (const e of Object.values(s.view.epics)) out[valueId('epic', e.id)] = e.name
+      return out
+    }),
+  )
+  const shown = FILTER_KINDS.filter((k) => !(k === 'epic' && onEpic))
+  if (!hasFilters(f)) return null
+  return (
+    <div className="fchips" role="group" aria-label="Active filters">
+      {shown.flatMap((k) =>
+        f[k].map((v) => {
+          const name = k === 'label' ? v : (names[valueId(k, v)] ?? v)
+          return (
+            <button key={valueId(k, v)} className="chip fchip" aria-label={`Remove filter ${KIND_GROUP[k]}: ${name}`} onClick={() => useFilters.getState().toggle(projectId, k, v)}>
+              <span className="fchip-k">{KIND_GROUP[k]}</span>
+              {name}
+              <Icon name="x" />
+            </button>
+          )
+        }),
+      )}
+      <button className="fchip-clear" onClick={() => useFilters.getState().clear(projectId)}>
+        Clear
+      </button>
+    </div>
+  )
+}

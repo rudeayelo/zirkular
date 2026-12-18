@@ -59,7 +59,7 @@ fn init_then_create_a_user_then_doctor_reports_the_state() {
     let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
     assert_eq!(
         (report["events"].as_i64(), report["members"].as_i64()),
-        (Some(1), Some(1))
+        (Some(2), Some(1))
     );
     assert_eq!(report["problems"].as_array().unwrap().len(), 0);
 }

@@ -502,7 +502,7 @@ class ZkWaitTests(unittest.TestCase):
     def test_my_own_settled_edit_and_one_that_only_mentions_me_never_wake(self):
         with FakeZirkular() as server:
             cursor = self.cursor_path()
-            proc = self.spawn(server, cursor=cursor, timeout=3)
+            proc = self.spawn(server, cursor=cursor, timeout=30)
             self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
             server.settled("ZIR-9", "description", owners=[server.me_id], actor=server.me_id)
             server.settled("ZIR-9", "description", owners=["u_other"], mentions=[server.me_id])

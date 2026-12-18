@@ -1,6 +1,7 @@
 //! Commands for projects, epics, labels, issues and comments.
 
 use super::claims::release_on_close;
+use super::links;
 use super::{changed, required, Decision, Who};
 use crate::error::{Error, Result};
 use crate::events::{
@@ -8,11 +9,11 @@ use crate::events::{
     IssueRanked, IssueUpdated, LabelCreated, ProjectCreated, ProjectDeleted, ProjectUpdated,
 };
 use crate::model::{
-    sorted_labels, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry, MemberId, Project,
-    Status,
+    sorted_labels, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry, MemberId,
+    NewEvent, Project, Status,
 };
-use crate::rank;
 use crate::store::Tx;
+use crate::{pull_request, rank};
 
 const MAX_NAME_CHARS: usize = 120;
 const MAX_TITLE_CHARS: usize = 300;
@@ -94,6 +95,7 @@ pub(super) fn create_project(
         id: format!("p_{}", crate::auth::random_hex(6)),
         key,
         name,
+        owner_id: None,
     };
     Ok(Decision {
         events: vec![who.event(now, events::PROJECT_CREATED, &payload)?],
@@ -258,6 +260,17 @@ pub(super) fn create_issue(
     let rank = first_rank(tx, &project.id, status)?;
 
     let key = format!("{}-{}", project.key, project.next_number);
+    let parent_link = match &draft.parent {
+        Some(parent) => Some(links::parent_of_new(
+            tx,
+            who,
+            now,
+            &key,
+            &project.id,
+            parent,
+        )?),
+        None => None,
+    };
     let payload = IssueCreated {
         project_id: project.id,
         number: project.next_number,
@@ -269,8 +282,10 @@ pub(super) fn create_issue(
         labels,
         rank,
     };
+    let mut events = vec![who.event_on(now, events::ISSUE_CREATED, Some(&key), &payload)?];
+    events.extend(parent_link);
     Ok(Decision {
-        events: vec![who.event_on(now, events::ISSUE_CREATED, Some(&key), &payload)?],
+        events,
         ..Decision::default()
     })
 }
@@ -333,23 +348,101 @@ pub(super) fn update_issue(
     if let Some(labels) = &patch.labels {
         update.labels = delta(&issue.labels, resolve_labels(tx, labels)?);
     }
-    if update.is_empty() {
+    if !patch.pull_requests_add.is_empty() || !patch.pull_requests_remove.is_empty() {
+        let list = pull_request::apply_changes(
+            &issue.pull_requests,
+            &patch.pull_requests_add,
+            &patch.pull_requests_remove,
+        )?;
+        update.pull_requests = delta(&issue.pull_requests, list);
+    }
+    let linked = links::plan(tx, who, now, &issue, patch)?;
+    // Marking an issue a duplicate finishes it, unless it is finished already,
+    // a status came with the patch, or it is an agent's to move.
+    let open = !matches!(issue.status, Status::Done | Status::Canceled);
+    if linked.made_duplicate
+        && open
+        && update.status.is_none()
+        && check_ownership(tx, who, &issue, Status::Canceled).is_ok()
+    {
+        update.status = delta(&issue.status, Status::Canceled);
+    }
+    if update.is_empty() && linked.events.is_empty() {
         return Ok(Decision::default());
     }
 
-    let mut events = vec![who.event_on(now, events::ISSUE_UPDATED, Some(key), &update)?];
-    if let Some(Delta { to, .. }) = &update.status {
-        // A new status starts at the top, as a new issue does.
-        let ranked = IssueRanked {
-            rank: first_rank(tx, &issue.project_id, *to)?,
-        };
-        events.push(who.event_on(now, events::ISSUE_RANKED, Some(key), &ranked)?);
-        events.extend(release_on_close(who, now, &issue, *to)?);
+    let mut events = vec![];
+    if !update.is_empty() {
+        events.push(who.event_on(now, events::ISSUE_UPDATED, Some(key), &update)?);
     }
+    if let Some(Delta { to, .. }) = &update.status {
+        let mut tops = LaneTops::default();
+        let mut subs = vec![];
+        if patch.close_sub_issues && matches!(to, Status::Done | Status::Canceled) {
+            for sub in links::open_sub_issues(tx, key)? {
+                // An agent's sub-issue stays open: only the agent moves it.
+                if check_ownership(tx, who, &sub, *to).is_ok() {
+                    let update = IssueUpdated {
+                        status: delta(&sub.status, *to),
+                        ..IssueUpdated::default()
+                    };
+                    subs.push(who.event_on(now, events::ISSUE_UPDATED, Some(&sub.key), &update)?);
+                    subs.extend(close_events(tx, who, now, &sub, *to, &mut tops)?);
+                }
+            }
+        }
+        // Ranked last, so the issue closed by hand lands above its sub-issues.
+        events.extend(close_events(tx, who, now, &issue, *to, &mut tops)?);
+        events.extend(subs);
+    }
+    events.extend(linked.events);
     Ok(Decision {
         events,
         ..Decision::default()
     })
+}
+
+/// What follows an issue's move to `to`: it starts at the top of its new
+/// status, and Done or Canceled end a claim.
+fn close_events(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    issue: &Issue,
+    to: Status,
+    tops: &mut LaneTops,
+) -> Result<Vec<NewEvent>> {
+    let ranked = IssueRanked {
+        rank: tops.next(tx, &issue.project_id, to)?,
+    };
+    let mut events = vec![who.event_on(now, events::ISSUE_RANKED, Some(&issue.key), &ranked)?];
+    events.extend(release_on_close(who, now, issue, to)?);
+    Ok(events)
+}
+
+/// Ranks above everything in a status, for several issues arriving in it in one
+/// command: each lands above the one before, as the events are not applied yet.
+#[derive(Default)]
+struct LaneTops(Vec<((String, Status), String)>);
+
+impl LaneTops {
+    fn next(&mut self, tx: &mut dyn Tx, project_id: &str, status: Status) -> Result<String> {
+        let at = self
+            .0
+            .iter()
+            .position(|((p, s), _)| p == project_id && *s == status);
+        let rank = match at {
+            Some(i) => rank::between(None, Some(&self.0[i].1))?,
+            None => first_rank(tx, project_id, status)?,
+        };
+        match at {
+            Some(i) => self.0[i].1 = rank.clone(),
+            None => self
+                .0
+                .push(((project_id.to_string(), status), rank.clone())),
+        }
+        Ok(rank)
+    }
 }
 
 pub(super) fn move_issue(

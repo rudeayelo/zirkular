@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from 'react'
+import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { useShallow } from 'zustand/react/shallow'
 import { pendingOnIssue, byRank, waitingOn, doneRecent, LIST_ORDER, STATUS_LABEL } from '../replica/select'
@@ -7,12 +7,14 @@ import { useSession } from '../session'
 import type { Issue, Status } from '../replica/types'
 import { openIssueMenu, type IssueMenuKind } from '../shell/issueMenus'
 import { path } from '../shell/routes'
+import { requestNewIssue } from '../shell/Topbar'
 import { Chevron, Icon, StatusIcon } from '../ui/icons'
 import { AvById, useMember } from '../ui/people'
 import { useUi } from '../ui/state'
-import { abs, rel, useNow } from '../ui/time'
+import { abs, shortDate, useNow } from '../ui/time'
 import { ALL_LANE, canceledKey, doneKey } from './board/lanes'
 import { ClaimDot } from './Claim'
+import { ParentCrumb, RelationMarks } from './issue/RelationMarks'
 
 /** A button that opens a property menu and swallows the click so the row does not open. */
 export function MenuButton({
@@ -90,6 +92,10 @@ export function IssueRow({ issue, hideEpic }: { issue: Issue; hideEpic?: boolean
         if (!(e.target as Element).closest('a')) void navigate(path.issue(issue.key))
       }}
     >
+      <span className="key">
+        {issue.key}
+        <ParentCrumb issueKey={issue.key} />
+      </span>
       <MenuButton
         kind="status"
         issueKey={issue.key}
@@ -99,11 +105,12 @@ export function IssueRow({ issue, hideEpic }: { issue: Issue; hideEpic?: boolean
       >
         <StatusIcon status={issue.status} />
       </MenuButton>
-      <span className="key">{issue.key}</span>
       <span className="r-title">
-        <span>{issue.title}</span>
+        <span className="r-text">{issue.title}</span>
+        <ParentCrumb issueKey={issue.key} />
         {issue.paused_by && <PausedMark issue={issue} />}
         {waiting && <WaitingMark issueKey={issue.key} />}
+        <RelationMarks issueKey={issue.key} />
       </span>
       <span className="r-meta">
         {epic && !hideEpic && (
@@ -133,7 +140,7 @@ export function IssueRow({ issue, hideEpic }: { issue: Issue; hideEpic?: boolean
         <ClaimDot issue={issue} />
       </MenuButton>
       <span className="time" data-tip={'Updated ' + abs(issue.updated_at)}>
-        {rel(issue.updated_at)}
+        {shortDate(issue.updated_at)}
       </span>
     </div>
   )
@@ -162,6 +169,8 @@ export function GroupedIssues({ issues, scope, hideEpic }: { issues: Issue[]; sc
   const now = useNow()
   if (!issues.length) return <EmptyList />
   const canceled = issues.filter((i) => i.status === 'canceled').length
+  // One key column for the whole list, as wide as its widest key.
+  const keyColumn = { '--keyw': `calc(${Math.max(...issues.map((i) => i.key.length))}ch + 2px)` } as CSSProperties
   return (
     <>
       {LIST_ORDER.filter((s) => canceledOpen || s !== 'canceled').map((s: Status) => {
@@ -171,30 +180,41 @@ export function GroupedIssues({ issues, scope, hideEpic }: { issues: Issue[]; sc
         const open = !isDone || doneOpen
         return (
           <section key={s} className={'lgroup' + (items.length ? '' : ' empty')} data-status={s}>
-            {isDone ? (
-              <div className="group-h">
-                <button aria-expanded={open} onClick={() => toggleDone(doneKey(scope))}>
+            <div className="group-h">
+              {isDone || isCanceled ? (
+                <button
+                  className="group-fold"
+                  aria-expanded={open}
+                  onClick={() => (isDone ? toggleDone(doneKey(scope)) : toggleCanceled(canceledKey(scope)))}
+                >
                   <Chevron open={open} small />
                   <StatusIcon status={s} />
                   {STATUS_LABEL[s]} <span className="n">{items.length}</span>
                 </button>
-                {doneRecent(items, now) > 0 && <span className="group-sum">{doneRecent(items, now)} in the last 24h</span>}
-              </div>
-            ) : isCanceled ? (
-              <div className="group-h">
-                <button aria-expanded onClick={() => toggleCanceled(canceledKey(scope))}>
+              ) : (
+                <span className="group-fold">
                   <Chevron open small />
                   <StatusIcon status={s} />
                   {STATUS_LABEL[s]} <span className="n">{items.length}</span>
+                </span>
+              )}
+              {isDone && doneRecent(items, now) > 0 && (
+                <span className="group-sum">{doneRecent(items, now)} in the last 24h</span>
+              )}
+              {!isDone && !isCanceled && (
+                <button
+                  className="icon-btn group-add"
+                  data-act="new-issue"
+                  data-status={s}
+                  data-tip={`New issue in ${STATUS_LABEL[s]}`}
+                  aria-label={`New issue in ${STATUS_LABEL[s]}`}
+                  onClick={() => requestNewIssue(s)}
+                >
+                  <Icon name="plus" size="sm" />
                 </button>
-              </div>
-            ) : (
-              <div className="group-h">
-                <StatusIcon status={s} />
-                {STATUS_LABEL[s]} <span className="n">{items.length}</span>
-              </div>
-            )}
-            <div className={'lrows' + (open ? '' : ' collapsed')} data-status={s} data-lane={ALL_LANE}>
+              )}
+            </div>
+            <div className={'lrows' + (open ? '' : ' collapsed')} data-status={s} data-lane={ALL_LANE} style={keyColumn}>
               {open && items.map((i) => <IssueRow key={i.key} issue={i} hideEpic={hideEpic} />)}
             </div>
           </section>

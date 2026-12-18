@@ -32,7 +32,7 @@ pub struct SyncQuery {
 }
 
 pub async fn sync(
-    _auth: Auth,
+    Auth(me): Auth,
     State(state): State<AppState>,
     query: std::result::Result<Query<SyncQuery>, axum::extract::rejection::QueryRejection>,
     headers: HeaderMap,
@@ -53,6 +53,7 @@ pub async fn sync(
         store: state.store.clone(),
         hub: state.hub.clone(),
         closing: state.hub.closing(),
+        viewer: me.id,
         after,
         pending: VecDeque::new(),
     };
@@ -68,6 +69,8 @@ struct Follower {
     store: Arc<dyn Store>,
     hub: Arc<crate::hub::Hub>,
     closing: watch::Receiver<bool>,
+    /// Whose stream this is: it carries what they may see, and nothing else.
+    viewer: String,
     /// The seq of the last event handed out.
     after: i64,
     pending: VecDeque<Event>,
@@ -93,9 +96,11 @@ impl Follower {
             let mut written = std::pin::pin!(hub.next_write());
             written.as_mut().enable();
 
-            let (store, after) = (self.store.clone(), self.after);
-            match blocking(move || store.events_after(after, REPLAY_CHUNK)).await {
-                Ok(batch) if !batch.is_empty() => self.pending = batch.into(),
+            let (store, after, viewer) = (self.store.clone(), self.after, self.viewer.clone());
+            match blocking(move || store.events_after_for(&viewer, after, REPLAY_CHUNK)).await {
+                Ok((batch, _)) if !batch.is_empty() => self.pending = batch.into(),
+                // Nothing to show, but the log went on: do not read it again.
+                Ok((_, next)) if next > self.after => self.after = next,
                 Ok(_) => {
                     tokio::select! {
                         () = &mut written => {}

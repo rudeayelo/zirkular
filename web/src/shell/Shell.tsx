@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { useReplica } from '../replica/store'
+import { ContextMenuHost } from '../ctxmenu/ContextMenu'
 import { closeMenu, MenuHost } from '../ui/menu'
 import { Tooltips } from '../ui/tooltip'
 import { ToastView } from '../ui/toast-view'
@@ -14,6 +15,7 @@ import { NewIssue } from './NewIssue'
 import { DeleteProjectDialog, NewProjectDialog } from './ProjectDialogs'
 import { Palette } from './Palette'
 import { Sidebar, Tabbar } from './Sidebar'
+import { CloseHost } from '../views/issue/CloseConfirm'
 
 /** Signed-in frame: sidebar, the page, the tab bar on a phone, and the overlays. */
 export function Shell() {
@@ -52,7 +54,9 @@ export function Shell() {
       <DeleteProjectDialog />
       <NewEpicHost />
       <DeleteEpicHost />
+      <CloseHost />
       <MenuHost />
+      <ContextMenuHost />
       <Tooltips />
       <ToastView />
     </>

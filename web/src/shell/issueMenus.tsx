@@ -6,10 +6,12 @@ import { useSession } from '../session'
 import type { Replica } from '../replica/types'
 import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
-import { openMenu, type MenuItem } from '../ui/menu'
+import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
+import { assignablePeople } from '../replica/personal'
+import { parentMenuConfig } from '../views/issue/parentMenu'
 import { createEpicFor } from './epics'
 
-export type IssueMenuKind = 'status' | 'assignee' | 'epic' | 'labels'
+export type IssueMenuKind = 'status' | 'assignee' | 'epic' | 'labels' | 'parent'
 
 export const NONE = ''
 
@@ -28,9 +30,11 @@ export function issueStatusItems(r: Replica, key: string): MenuItem[] {
   )
 }
 
-export function peopleItems(r: Replica): MenuItem[] {
+/** The assignee list. In the personal project it is the owner and the invited agents only. */
+export function peopleItems(r: Replica, projectId?: string): MenuItem[] {
+  const only = projectId ? assignablePeople(r, projectId) : null
   const person = (kind: 'human' | 'agent', group: string) =>
-    activeMembers(r, kind).map((m) => ({ id: m.id, label: m.name, lead: <Av member={m} size="s16" />, group }))
+    (only ? only.filter((m) => m.kind === kind) : activeMembers(r, kind)).map((m) => ({ id: m.id, label: m.name, lead: <Av member={m} size="s16" />, group }))
   return [
     { id: NONE, label: 'No assignee', lead: <Av size="s16" /> },
     ...person('human', 'Humans'),
@@ -38,13 +42,29 @@ export function peopleItems(r: Replica): MenuItem[] {
   ]
 }
 
-export const mentionItems = (r: Replica): MenuItem[] =>
-  [...activeMembers(r, 'human'), ...activeMembers(r, 'agent')].map((m) => ({
-    id: m.id,
-    label: m.short,
-    lead: <Av member={m} size="s16" />,
-    hint: m.kind === 'agent' ? 'Agent' : '',
-  }))
+const PEOPLE_GROUP = 'People'
+const ISSUES_GROUP = 'Issues'
+export const ISSUE_ID_PREFIX = 'issue:'
+/** Issues in a mention menu: as many as fit without drowning the people. */
+export const MENTION_MAX_ITEMS = 12
+
+/** `@` lists people and agents, then issues, found by key or by title. */
+export const mentionItems = (r: Replica): MenuItem[] => {
+  const people = [...activeMembers(r, 'human'), ...activeMembers(r, 'agent')]
+  return [
+    ...people.map((m) => ({
+      id: m.id,
+      // Two people with the same short name show their full names, so the list can tell them apart.
+      label: people.filter((p) => p.short === m.short).length > 1 ? m.name : m.short,
+      lead: <Av member={m} size="s16" />,
+      hint: m.kind === 'agent' ? 'Agent' : '',
+      group: PEOPLE_GROUP,
+    })),
+    ...Object.values(r.issues)
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .map((i) => ({ id: ISSUE_ID_PREFIX + i.key, label: `${i.key} ${i.title}`, lead: <StatusIcon status={i.status} />, group: ISSUES_GROUP })),
+  ]
+}
 
 export const epicItems = (r: Replica, projectId: string): MenuItem[] => [
   { id: NONE, label: 'No epic', lead: <Icon name="x" size="sm" /> },
@@ -59,14 +79,20 @@ const BOARD_CARD = '.kcard'
 
 export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element) {
   const anchor = button.closest(BOARD_CARD) ?? button
+  const cfg = issueMenuConfig(kind, key)
+  if (cfg) openMenu(anchor, cfg)
+}
+
+/** The picker of one property of one issue: what the rail, the rows and the context menu all open. */
+export function issueMenuConfig(kind: IssueMenuKind, key: string): MenuConfig | null {
   const live = () => useReplica.getState().view
   const issue = live().issues[key]
-  if (!issue) return
+  if (!issue) return null
   const sig = `${kind}:${key}`
   const common = { sig, kind: 'pick' as const }
   switch (kind) {
     case 'status':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Status',
         items: issueStatusItems(live(), key),
@@ -75,19 +101,20 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         placeholder: 'Change status…',
         shortcut: 'S',
         onPick: (v) => void updateIssue(key, { status: v as typeof issue.status }),
-      })
+      }
     case 'assignee':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Assignee',
-        items: peopleItems(live()),
+        items: peopleItems(live(), issue.project_id),
+        itemsNow: () => peopleItems(live(), issue.project_id),
         selected: () => [live().issues[key]?.assignee_id ?? NONE],
         placeholder: 'Assign to…',
         shortcut: 'A',
         onPick: (v) => void updateIssue(key, { assignee_id: v || null }),
-      })
+      }
     case 'epic':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Epic',
         items: epicItems(live(), issue.project_id),
@@ -98,9 +125,9 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         onCreate: (name) => void createEpicFor(issue.project_id, name, '', key),
         createLabel: (name) => `Create epic “${name}”`,
         startOnSelected: true,
-      })
+      }
     case 'labels':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Labels',
         multi: true,
@@ -111,6 +138,8 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         shortcut: 'L',
         onPick: (v) => void toggleLabel(key, v),
         onCreate: (name) => void createLabelAndAdd(key, name),
-      })
+      }
+    case 'parent':
+      return parentMenuConfig(key)
   }
 }

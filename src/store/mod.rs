@@ -5,8 +5,8 @@ pub mod sqlite;
 
 use crate::error::Result;
 use crate::model::{
-    Code, CodeKind, Comment, Effect, Epic, Event, Issue, LaneEntry, Member, MemberId, NewEvent,
-    Project, ProjectId, Request, RequestState, Status,
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, LaneEntry, Member, MemberId,
+    Mention, NewEvent, Project, ProjectId, Request, RequestState, Status,
 };
 
 pub use sqlite::SqliteStore;
@@ -26,6 +26,10 @@ pub trait Tx {
     /// The stored spelling of a label name, matched without regard to case.
     fn label(&mut self, name: &str) -> Result<Option<String>>;
     fn issue(&mut self, key: &str) -> Result<Option<Issue>>;
+    /// Issues in board order, as `Store::issues`.
+    fn issues_where(&mut self, filter: &IssueFilter) -> Result<Vec<Issue>>;
+    /// The links an issue is in, either way round.
+    fn issue_links(&mut self, key: &str) -> Result<Vec<IssueLink>>;
     fn request(&mut self, id: &str) -> Result<Option<Request>>;
     /// A one-time code of this kind, found by the hash of its plaintext.
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>>;
@@ -33,6 +37,10 @@ pub trait Tx {
     fn lane(&mut self, project_id: &str, status: Status) -> Result<Vec<LaneEntry>>;
     /// Events of these kinds with `at >= since`, oldest first.
     fn events_of_kinds_since(&mut self, kinds: &[&str], since: i64) -> Result<Vec<Event>>;
+    /// The personal projects `viewer` may not see.
+    fn hidden_from(&mut self, viewer: &str) -> Result<Hidden>;
+    /// The personal project an event is about, if it is in one.
+    fn event_scope(&mut self, event: &NewEvent) -> Result<Option<ProjectId>>;
     /// Append to the log and return the event with its assigned `seq`.
     fn append(&mut self, event: NewEvent) -> Result<Event>;
     /// Update the projection tables for an event already appended.
@@ -65,6 +73,10 @@ pub trait Store: Send + Sync + 'static {
     fn labels(&self) -> Result<Vec<String>>;
 
     fn issue(&self, key: &str) -> Result<Option<Issue>>;
+    /// The links an issue is in, either way round.
+    fn issue_links(&self, key: &str) -> Result<Vec<IssueLink>>;
+    /// The places that name this issue, oldest first.
+    fn issue_mentions(&self, key: &str) -> Result<Vec<Mention>>;
     /// In board order: by project, then status, then rank.
     fn issues(&self, filter: &IssueFilter) -> Result<Vec<Issue>>;
     fn request(&self, id: &str) -> Result<Option<Request>>;
@@ -87,6 +99,15 @@ pub trait Store: Send + Sync + 'static {
     fn feed(&self, member: &str, after: i64, limit: usize) -> Result<Feed>;
     /// The whole read model at one point of the log.
     fn snapshot(&self) -> Result<Snapshot>;
+    /// The read model as `viewer` may see it: without the personal projects
+    /// of others, and everything in them.
+    fn snapshot_for(&self, viewer: &str) -> Result<Snapshot>;
+    /// The personal projects `viewer` may not see (none for the system actor).
+    fn hidden_from(&self, viewer: &str) -> Result<Hidden>;
+    /// Events with `seq > after` that `viewer` may see, and the cursor to read
+    /// on from, which also passes the ones they may not.
+    fn events_after_for(&self, viewer: &str, after: i64, limit: usize)
+        -> Result<(Vec<Event>, i64)>;
 
     /// A non-revoked human with a password, for login.
     fn login_candidate(&self, email: &str) -> Result<Option<(Member, String)>>;
@@ -110,6 +131,29 @@ pub trait Store: Send + Sync + 'static {
     fn health(&self) -> Result<Health>;
 }
 
+/// The personal projects a reader may not see.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hidden {
+    pub project_ids: std::collections::HashSet<ProjectId>,
+    pub project_keys: std::collections::HashSet<String>,
+}
+
+impl Hidden {
+    pub fn is_empty(&self) -> bool {
+        self.project_ids.is_empty()
+    }
+
+    pub fn project(&self, id: &str) -> bool {
+        self.project_ids.contains(id)
+    }
+
+    /// Whether an issue key (`ANA-3`) is in a hidden project.
+    pub fn issue(&self, key: &str) -> bool {
+        key.rsplit_once('-')
+            .is_some_and(|(project, _)| self.project_keys.contains(project))
+    }
+}
+
 /// One page of a member's feed. Pass `next` as `after` to read on: it never
 /// skips an event, however many were written since.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -129,6 +173,8 @@ pub struct Snapshot {
     pub issues: Vec<Issue>,
     pub comments: Vec<Comment>,
     pub requests: Vec<Request>,
+    pub links: Vec<IssueLink>,
+    pub mentions: Vec<Mention>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -140,6 +186,10 @@ pub struct IssueFilter {
     pub label: Option<String>,
     /// `Some(true)`: has an active claim. `Some(false)`: none, or a stale one.
     pub claimed: Option<bool>,
+    /// `Some(true)`: some blocker is still open. `Some(false)`: none is.
+    pub blocked: Option<bool>,
+    /// The sub-issues of this issue key.
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

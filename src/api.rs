@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 
 use crate::coalesce;
 use crate::error::{Error, Result};
-use crate::model::{Command, Event, IssueDraft, IssuePatch, Member, Status};
+use crate::model::{Command, Event, IssueDraft, IssuePatch, LinkRef, Member, Status};
+use crate::relations;
 use crate::server::{blocking, json_body, AppState, Auth};
 use crate::store::{AssigneeFilter, Feed, IssueFilter, Snapshot};
 
@@ -111,9 +112,18 @@ async fn members(_auth: Auth, State(state): State<AppState>) -> Result<Json<Vec<
 
 // ---- projects and epics ----
 
-async fn projects(_auth: Auth, State(state): State<AppState>) -> Result<Json<Value>> {
+async fn projects(Auth(me): Auth, State(state): State<AppState>) -> Result<Json<Value>> {
     let store = state.store.clone();
-    Ok(Json(json!(blocking(move || store.projects()).await?)))
+    let found = blocking(move || {
+        let hidden = store.hidden_from(&me.id)?;
+        Ok(store
+            .projects()?
+            .into_iter()
+            .filter(|p| !hidden.project(&p.id))
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    Ok(Json(json!(found)))
 }
 
 #[derive(Deserialize)]
@@ -132,7 +142,7 @@ async fn create_project(
     let events = state
         .apply(&me, Command::CreateProject { key, name })
         .await?;
-    let project = read_project(&state, &payload_id(&events)?).await?;
+    let project = read_project(&state, &me.id, &payload_id(&events)?).await?;
     Ok(written("project", project, &events))
 }
 
@@ -140,6 +150,12 @@ async fn create_project(
 #[serde(deny_unknown_fields)]
 struct Renamed {
     name: Option<String>,
+    /// Agents to invite to a personal project (member ids). Owner only.
+    #[serde(default)]
+    invite: Vec<String>,
+    /// Agents to remove from it.
+    #[serde(default)]
+    remove: Vec<String>,
 }
 
 async fn update_project(
@@ -148,17 +164,46 @@ async fn update_project(
     Path(id): Path<String>,
     body: Body<Renamed>,
 ) -> Result<Json<Value>> {
-    let Renamed { name } = json_body(body)?;
-    let events = state
-        .apply(
-            &me,
-            Command::UpdateProject {
-                id: id.clone(),
-                name,
-            },
-        )
-        .await?;
-    let project = read_project(&state, &id).await?;
+    let Renamed {
+        name,
+        invite,
+        remove,
+    } = json_body(body)?;
+    // A request that only changes agents is not a rename: it must not be refused as one.
+    let only_agents = name.is_none() && !(invite.is_empty() && remove.is_empty());
+    let mut events = if only_agents {
+        Vec::new()
+    } else {
+        state
+            .apply(
+                &me,
+                Command::UpdateProject {
+                    id: id.clone(),
+                    name,
+                },
+            )
+            .await?
+    };
+    // The agents of a personal project, one command each, in this order.
+    let project_id = read_project(&state, &me.id, &id).await?.id;
+    let agents = invite
+        .into_iter()
+        .map(|member| Command::InviteProjectAgent {
+            project_id: project_id.clone(),
+            member,
+        })
+        .chain(
+            remove
+                .into_iter()
+                .map(|member| Command::RemoveProjectAgent {
+                    project_id: project_id.clone(),
+                    member,
+                }),
+        );
+    for command in agents {
+        events.extend(state.apply(&me, command).await?);
+    }
+    let project = read_project(&state, &me.id, &id).await?;
     Ok(changed("project", project, &events))
 }
 
@@ -171,30 +216,41 @@ async fn delete_project(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A project by id or key.
-async fn read_project(state: &AppState, id_or_key: &str) -> Result<crate::model::Project> {
+/// A project by id or key. One the viewer cannot see is not found.
+async fn read_project(
+    state: &AppState,
+    viewer: &str,
+    id_or_key: &str,
+) -> Result<crate::model::Project> {
     let store = state.store.clone();
     let id_or_key = id_or_key.to_string();
-    blocking(move || {
-        store
-            .project_by_id(&id_or_key)?
-            .or(store.project_by_key(&normalized_key(&id_or_key))?)
-            .ok_or_else(|| not_found("project", &id_or_key))
-    })
-    .await
+    let viewer = viewer.to_string();
+    blocking(move || visible_project(&*store, &viewer, &id_or_key)).await
+}
+
+/// A project by id or key, as the viewer sees it: a personal project they
+/// are not in answers like one that does not exist.
+fn visible_project(
+    store: &dyn crate::store::Store,
+    viewer: &str,
+    id_or_key: &str,
+) -> Result<crate::model::Project> {
+    let hidden = store.hidden_from(viewer)?;
+    store
+        .project_by_id(id_or_key)?
+        .or(store.project_by_key(&normalized_key(id_or_key))?)
+        .filter(|p| !hidden.project(&p.id))
+        .ok_or_else(|| not_found("project", id_or_key))
 }
 
 async fn epics(
-    _auth: Auth,
+    Auth(me): Auth,
     State(state): State<AppState>,
     Path(project): Path<String>,
 ) -> Result<Json<Value>> {
     let store = state.store.clone();
     let epics = blocking(move || {
-        let found = store
-            .project_by_id(&project)?
-            .or(store.project_by_key(&normalized_key(&project))?)
-            .ok_or_else(|| not_found("project", &project))?;
+        let found = visible_project(&*store, &me.id, &project)?;
         store.epics(Some(&found.id))
     })
     .await?;
@@ -319,6 +375,10 @@ struct IssueQuery {
     label: Option<String>,
     /// `true`: an active claim. `false`: none, or a stale one.
     claimed: Option<bool>,
+    /// `true`: some blocker is open. `false`: none is.
+    blocked: Option<bool>,
+    /// The key of a parent: only its sub-issues.
+    parent: Option<String>,
 }
 
 async fn issues(
@@ -329,18 +389,19 @@ async fn issues(
     let q = query(params)?;
     let store = state.store.clone();
     let issues = blocking(move || {
+        let hidden = store.hidden_from(&me.id)?;
         let project_id = match &q.project {
-            Some(p) => Some(
-                store
-                    .project_by_id(p)?
-                    .or(store.project_by_key(&normalized_key(p))?)
-                    .ok_or_else(|| not_found("project", p))?
-                    .id,
-            ),
+            Some(p) => Some(visible_project(&*store, &me.id, p)?.id),
             None => None,
         };
         let epic_id = match &q.epic {
-            Some(e) => Some(store.epic(e)?.ok_or_else(|| not_found("epic", e))?.id),
+            Some(e) => Some(
+                store
+                    .epic(e)?
+                    .filter(|epic| !hidden.project(&epic.project_id))
+                    .ok_or_else(|| not_found("epic", e))?
+                    .id,
+            ),
             None => None,
         };
         let status = match &q.status {
@@ -367,14 +428,29 @@ async fn issues(
             ),
             None => None,
         };
-        store.issues(&IssueFilter {
+        let found = store.issues(&IssueFilter {
             project_id,
             epic_id,
             status,
             assignee,
             label,
             claimed: q.claimed,
-        })
+            blocked: q.blocked,
+            parent: match &q.parent {
+                Some(p) => Some(
+                    store
+                        .issue(&normalized_key(p))?
+                        .filter(|i| !hidden.issue(&i.key))
+                        .ok_or_else(|| not_found("issue", p))?
+                        .key,
+                ),
+                None => None,
+            },
+        })?;
+        Ok(found
+            .into_iter()
+            .filter(|i| !hidden.issue(&i.key))
+            .collect::<Vec<_>>())
     })
     .await?;
     Ok(Json(json!(issues)))
@@ -393,6 +469,8 @@ struct NewIssue {
     epic_id: Option<String>,
     #[serde(default)]
     labels: Vec<String>,
+    /// The key of the parent issue, in the same project.
+    parent: Option<String>,
 }
 
 async fn create_issue(
@@ -413,6 +491,7 @@ async fn create_issue(
         assignee_id: b.assignee_id,
         epic_id: b.epic_id,
         labels: b.labels,
+        parent: b.parent.as_deref().map(normalized_key),
     };
     let events = state.apply(&me, Command::CreateIssue(draft)).await?;
     let key = issue_key(&events)?;
@@ -434,26 +513,35 @@ async fn read_issue(state: &AppState, key: &str) -> Result<crate::model::Issue> 
 }
 
 async fn issue(
-    _auth: Auth,
+    Auth(me): Auth,
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     let key = normalized_key(&key);
     let store = state.store.clone();
-    let (issue, comments, requests, history) = blocking(move || {
-        let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
+    let (issue, comments, requests, history, relations) = blocking(move || {
+        let hidden = store.hidden_from(&me.id)?;
+        let issue = store
+            .issue(&key)?
+            .filter(|i| !hidden.issue(&i.key))
+            .ok_or_else(|| not_found("issue", &key))?;
         let comments = store.comments(&key)?;
         let requests = store.issue_requests(&key)?;
         let history = coalesce::history(&*store, &key)?;
-        Ok((issue, comments, requests, history))
+        let relations = relations::view(&*store, &issue, &hidden)?;
+        Ok((issue, comments, requests, history, relations))
     })
     .await?;
-    Ok(Json(json!({
+    let mut page = json!({
         "issue": issue,
         "comments": comments,
         "requests": requests,
         "history": history,
-    })))
+    });
+    if let (Some(page), Value::Object(links)) = (page.as_object_mut(), relations) {
+        page.extend(links);
+    }
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]
@@ -470,6 +558,24 @@ struct IssueChanges {
     #[serde(default, deserialize_with = "nullable")]
     epic_id: Option<Option<String>>,
     labels: Option<Vec<String>>,
+    pull_requests: Option<PullRequestChanges>,
+    #[serde(default)]
+    add_links: Vec<LinkRef>,
+    #[serde(default)]
+    remove_links: Vec<LinkRef>,
+    #[serde(default)]
+    close_sub_issues: bool,
+}
+
+/// Links to add and to remove, by URL. Adding one that is linked and removing
+/// one that is not change nothing.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PullRequestChanges {
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
 }
 
 impl IssueChanges {
@@ -493,6 +599,7 @@ async fn update_issue(
     let b = json_body(body)?;
     let key = normalized_key(&key);
     let assignee_id = b.assignee()?;
+    let pull_requests = b.pull_requests.unwrap_or_default();
     let patch = IssuePatch {
         title: b.title,
         description: b.description,
@@ -500,6 +607,11 @@ async fn update_issue(
         assignee_id,
         epic_id: b.epic_id,
         labels: b.labels,
+        pull_requests_add: pull_requests.add,
+        pull_requests_remove: pull_requests.remove,
+        add_links: b.add_links,
+        remove_links: b.remove_links,
+        close_sub_issues: b.close_sub_issues,
     };
     let events = state
         .apply(
@@ -510,7 +622,19 @@ async fn update_issue(
             },
         )
         .await?;
-    Ok(changed("issue", read_issue(&state, &key).await?, &events))
+    let store = state.store.clone();
+    let (issue, relations) = blocking(move || {
+        let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
+        let hidden = store.hidden_from(&me.id)?;
+        let relations = relations::view(&*store, &issue, &hidden)?;
+        Ok((issue, relations))
+    })
+    .await?;
+    let mut answer = changed("issue", issue, &events);
+    if let (Some(fields), Value::Object(links)) = (answer.0.as_object_mut(), relations) {
+        fields.extend(links);
+    }
+    Ok(answer)
 }
 
 #[derive(Deserialize)]
@@ -663,7 +787,7 @@ async fn my_events(
     ))
 }
 
-async fn snapshot(_auth: Auth, State(state): State<AppState>) -> Result<Json<Snapshot>> {
+async fn snapshot(Auth(me): Auth, State(state): State<AppState>) -> Result<Json<Snapshot>> {
     let store = state.store.clone();
-    Ok(Json(blocking(move || store.snapshot()).await?))
+    Ok(Json(blocking(move || store.snapshot_for(&me.id)).await?))
 }

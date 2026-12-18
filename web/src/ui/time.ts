@@ -32,6 +32,20 @@ export function expiresIn(at: number, now = Date.now()): string {
   return 'in ' + plural(Math.round(ms / DAY), 'day')
 }
 
+const SHORT_DATE_LOCALE = 'en-US'
+const TIME_OF_DAY_LOCALE = 'en-GB'
+
+/** What a list shows for "when": the time for today, else "Dec 18", with the year for another year. */
+export function shortDate(at: number, now = Date.now()): string {
+  const d = new Date(at)
+  const today = new Date(now)
+  if (d.toDateString() === today.toDateString()) {
+    return d.toLocaleTimeString(TIME_OF_DAY_LOCALE, { hour: '2-digit', minute: '2-digit' })
+  }
+  const date = d.toLocaleDateString(SHORT_DATE_LOCALE, { month: 'short', day: 'numeric' })
+  return d.getFullYear() === today.getFullYear() ? date : `${date}, ${d.getFullYear()}`
+}
+
 /** The full timestamp for a tooltip: Mon, 5 Jan 2026, 14:03. */
 export function abs(at: number): string {
   const d = new Date(at)

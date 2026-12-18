@@ -1,0 +1,61 @@
+/* the personal project: its sidebar row and the invite dialog */
+.personal-row .nav-item {
+  gap: 8px;
+}
+.personal-row .nav-name {
+  flex: 1;
+  min-width: 0;
+}
+.personal-row .mock-pill {
+  flex: none;
+  transition: opacity 0.12s;
+}
+/* the menu button takes the pill's place while the row is pointed at */
+.personal-row:hover .mock-pill,
+.personal-row:focus-within .mock-pill {
+  opacity: 0;
+}
+.personal-sep {
+  height: 6px;
+}
+.confirm-body h3 .mock-pill {
+  margin-left: 6px;
+  vertical-align: 2px;
+}
+/* the agents that see the project, in its header */
+.personal-people {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  padding: 0 4px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--t3);
+  cursor: pointer;
+}
+.personal-people:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+.personal-people .av + .av {
+  margin-left: -4px;
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+.m-div {
+  height: 10px;
+  background: var(--wash);
+  border-bottom: 1px solid var(--line);
+}
+.personal-people {
+  position: relative;
+}
+@media (max-width: 760px) {
+  .personal-people::after {
+    content: '';
+    position: absolute;
+    inset: -10px -4px;
+  }
+}

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    EpicId, Kind, MemberId, ProjectId, ReleaseReason, RequestKind, RequestOption, Status,
+    EpicId, Kind, LinkKind, MemberId, ProjectId, ReleaseReason, RequestKind, RequestOption, Status,
 };
 
 pub const MEMBER_JOINED: &str = "member.joined";
@@ -13,6 +13,8 @@ pub const MEMBER_REVOKED: &str = "member.revoked";
 pub const PROJECT_CREATED: &str = "project.created";
 pub const PROJECT_UPDATED: &str = "project.updated";
 pub const PROJECT_DELETED: &str = "project.deleted";
+pub const PROJECT_AGENT_INVITED: &str = "project.agent_invited";
+pub const PROJECT_AGENT_REMOVED: &str = "project.agent_removed";
 pub const EPIC_CREATED: &str = "epic.created";
 pub const EPIC_UPDATED: &str = "epic.updated";
 pub const EPIC_DELETED: &str = "epic.deleted";
@@ -25,6 +27,8 @@ pub const ISSUE_RESUMED: &str = "issue.resumed";
 pub const ISSUE_DELETED: &str = "issue.deleted";
 pub const ISSUE_CLAIMED: &str = "issue.claimed";
 pub const ISSUE_RELEASED: &str = "issue.released";
+pub const ISSUE_LINKED: &str = "issue.linked";
+pub const ISSUE_UNLINKED: &str = "issue.unlinked";
 pub const ISSUE_TEXT_SETTLED: &str = "issue.text_settled";
 pub const COMMENT_CREATED: &str = "comment.created";
 pub const REQUEST_CREATED: &str = "request.created";
@@ -65,6 +69,16 @@ pub struct ProjectCreated {
     pub id: ProjectId,
     pub key: String,
     pub name: String,
+    /// Set on a personal project. Absent on a shared one, and in old events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<MemberId>,
+}
+
+/// An agent let into, or taken out of, a personal project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectAgent {
+    pub id: ProjectId,
+    pub member: MemberId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +167,8 @@ pub struct IssueUpdated {
     pub epic: Option<Delta<Option<EpicId>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Delta<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<Delta<Vec<String>>>,
 }
 
 impl IssueUpdated {
@@ -199,6 +215,14 @@ pub struct MemberRevoked {
 /// and the time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuePaused {}
+
+/// A link added or removed. The event is on `from`'s issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLinkChanged {
+    pub kind: LinkKind,
+    pub from: String,
+    pub to: String,
+}
 
 /// What was deleted, so the event reads without the issue, which is gone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

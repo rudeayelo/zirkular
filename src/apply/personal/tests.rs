@@ -1,0 +1,493 @@
+use crate::apply::fixtures::{payload_id, Team, T0};
+use crate::events;
+use crate::model::{Actor, Command, IssueDraft, IssuePatch, Kind, RequestKind, Status};
+use crate::store::Store;
+
+fn personal_of(team: &Team, member: &str) -> crate::model::Project {
+    team.store
+        .projects()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.owner_id.as_deref() == Some(member))
+        .expect("every member has a personal project")
+}
+
+fn draft(project_id: &str, title: &str) -> IssueDraft {
+    IssueDraft {
+        project_id: project_id.into(),
+        title: title.into(),
+        description: None,
+        status: None,
+        assignee_id: None,
+        epic_id: None,
+        labels: vec![],
+        parent: None,
+    }
+}
+
+fn invite(team: &Team, owner: &str, project: &str, agent: &str) {
+    team.run(
+        &Actor::Member(owner.into()),
+        Command::InviteProjectAgent {
+            project_id: project.into(),
+            member: agent.into(),
+        },
+        T0,
+    )
+    .unwrap();
+}
+
+/// Ana's personal issue `ANA-1`, with the project it lives in.
+fn ana_secret(team: &Team) -> (crate::model::Project, String) {
+    let project = personal_of(team, &team.ana);
+    let events = team
+        .run(
+            &team.human(),
+            Command::CreateIssue(draft(&project.id, "Secret plan")),
+            T0,
+        )
+        .unwrap();
+    (project, events[0].issue_key.clone().unwrap())
+}
+
+#[test]
+fn every_member_gets_a_personal_project_named_after_their_first_name() {
+    let team = Team::new();
+    let names: Vec<_> = [&team.ana, &team.bo, &team.bot, &team.scout]
+        .into_iter()
+        .map(|m| personal_of(&team, m).name)
+        .collect();
+    assert_eq!(names, ["Ana", "Bo", "Forge", "Scout"]);
+}
+
+#[test]
+fn joining_writes_the_personal_project_by_the_new_member_in_the_same_command() {
+    let team = Team::new();
+    let events = team
+        .run(
+            &Actor::System,
+            Command::JoinHuman {
+                name: "Cy Moon".into(),
+                email: "cy@example.com".into(),
+                role: None,
+                password_hash: "hash".into(),
+            },
+            T0,
+        )
+        .unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kinds, [events::MEMBER_JOINED, events::PROJECT_CREATED]);
+    let cy = payload_id(&events[0]);
+    assert_eq!(events[1].actor, cy);
+    assert_eq!(personal_of(&team, &cy).key, "CY");
+}
+
+#[test]
+fn a_taken_key_gets_a_number() {
+    let team = Team::new();
+    let second = team
+        .run(
+            &Actor::System,
+            Command::JoinHuman {
+                name: "Ana Other".into(),
+                email: "ana2@example.com".into(),
+                role: None,
+                password_hash: "hash".into(),
+            },
+            T0,
+        )
+        .unwrap();
+    assert_eq!(personal_of(&team, &payload_id(&second[0])).key, "ANA2");
+}
+
+#[test]
+fn a_personal_project_is_renamed_by_its_owner_and_never_deleted() {
+    let team = Team::new();
+    let ana = personal_of(&team, &team.ana);
+    team.run(
+        &team.human(),
+        Command::UpdateProject {
+            id: ana.id.clone(),
+            name: Some("Notes".into()),
+        },
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        team.refused(&team.human(), Command::DeleteProject { id: ana.id }, T0),
+        "unprocessable"
+    );
+}
+
+#[test]
+fn someone_outside_gets_not_found_for_everything_in_a_personal_project() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    let bo = Actor::Member(team.bo.clone());
+    let missing_project =
+        team.refused(&bo, Command::CreateIssue(draft("no-such-project", "x")), T0);
+    let hidden_project = team.refused(&bo, Command::CreateIssue(draft(&project.id, "x")), T0);
+    assert_eq!(hidden_project, missing_project);
+    let hidden = [
+        Command::UpdateIssue {
+            key: key.clone(),
+            patch: IssuePatch {
+                title: Some("mine".into()),
+                ..IssuePatch::default()
+            },
+        },
+        Command::CreateComment {
+            issue_key: key.clone(),
+            body: "hi".into(),
+        },
+        Command::MoveIssue {
+            key: key.clone(),
+            status: Some(Status::Todo),
+            before: None,
+            after: None,
+        },
+        Command::DeleteIssue { key: key.clone() },
+        Command::CreateEpic {
+            project_id: project.id.clone(),
+            name: "E".into(),
+            description: None,
+        },
+        Command::UpdateProject {
+            id: project.id.clone(),
+            name: Some("mine".into()),
+        },
+    ];
+    for command in hidden {
+        let shown = format!("{command:?}");
+        assert_eq!(team.refused(&bo, command, T0), "not_found", "{shown}");
+    }
+}
+
+#[test]
+fn an_outsider_gets_the_same_error_for_a_hidden_issue_as_for_a_missing_one() {
+    let team = Team::new();
+    let (_, key) = ana_secret(&team);
+    let bo = Actor::Member(team.bo.clone());
+    let comment = |key: &str| Command::CreateComment {
+        issue_key: key.into(),
+        body: "hi".into(),
+    };
+    let hidden = team.run(&bo, comment(&key), T0).unwrap_err();
+    let missing = team.run(&bo, comment("ANA-99"), T0).unwrap_err();
+    assert_eq!(hidden.code(), missing.code());
+    assert!(hidden.message().contains(&key) && !missing.message().contains(&key));
+    assert_eq!(hidden.message().replace(&key, "ANA-99"), missing.message());
+}
+
+#[test]
+fn only_the_owner_invites_and_only_agents() {
+    let team = Team::new();
+    let project = personal_of(&team, &team.ana);
+    let invite_of = |member: &str| Command::InviteProjectAgent {
+        project_id: project.id.clone(),
+        member: member.into(),
+    };
+    let bo = Actor::Member(team.bo.clone());
+    assert_eq!(team.refused(&bo, invite_of(&team.bot), T0), "not_found");
+    assert_eq!(
+        team.refused(&team.human(), invite_of(&team.bo), T0),
+        "unprocessable"
+    );
+    assert_eq!(
+        team.refused(&team.human(), invite_of("ghost"), T0),
+        "not_found"
+    );
+    team.run(&team.human(), invite_of(&team.bot), T0).unwrap();
+    // The invited agent sees the project, but cannot invite or rename.
+    assert_eq!(
+        team.refused(&team.agent(), invite_of(&team.scout), T0),
+        "forbidden"
+    );
+    assert_eq!(
+        team.refused(
+            &team.agent(),
+            Command::UpdateProject {
+                id: project.id.clone(),
+                name: Some("Mine".into())
+            },
+            T0
+        ),
+        "forbidden"
+    );
+    // Inviting twice changes nothing and is not an error.
+    assert!(team
+        .run(&team.human(), invite_of(&team.bot), T0)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        personal_of(&team, &team.ana).agents,
+        std::slice::from_ref(&team.bot)
+    );
+}
+
+#[test]
+fn an_invited_agent_works_in_the_project_and_others_stay_out() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    team.run(
+        &team.agent(),
+        Command::CreateComment {
+            issue_key: key.clone(),
+            body: "on it".into(),
+        },
+        T0,
+    )
+    .unwrap();
+    let scout = Actor::Member(team.scout.clone());
+    assert_eq!(
+        team.refused(
+            &scout,
+            Command::CreateComment {
+                issue_key: key,
+                body: "me too".into()
+            },
+            T0
+        ),
+        "not_found"
+    );
+}
+
+#[test]
+fn only_the_owner_and_invited_agents_can_be_assigned() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    let assign = |to: &str| Command::UpdateIssue {
+        key: key.clone(),
+        patch: IssuePatch {
+            assignee_id: Some(Some(to.into())),
+            ..IssuePatch::default()
+        },
+    };
+    team.run(&team.human(), assign(&team.bot), T0).unwrap();
+    team.run(&team.human(), assign(&team.ana), T0).unwrap();
+    assert_eq!(
+        team.refused(&team.human(), assign(&team.bo), T0),
+        "unprocessable"
+    );
+    assert_eq!(
+        team.refused(&team.human(), assign(&team.scout), T0),
+        "unprocessable"
+    );
+    let mut assigned = draft(&project.id, "Assigned at birth");
+    assigned.assignee_id = Some(team.scout.clone());
+    assert_eq!(
+        team.refused(&team.human(), Command::CreateIssue(assigned), T0),
+        "unprocessable"
+    );
+}
+
+#[test]
+fn removing_an_agent_unassigns_and_releases_what_it_held_and_hides_the_project() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    team.run(
+        &team.human(),
+        Command::UpdateIssue {
+            key: key.clone(),
+            patch: IssuePatch {
+                assignee_id: Some(Some(team.bot.clone())),
+                ..IssuePatch::default()
+            },
+        },
+        T0,
+    )
+    .unwrap();
+    team.run(
+        &team.agent(),
+        Command::ClaimIssue {
+            key: key.clone(),
+            session: "pi:1".into(),
+            label: None,
+            ttl_secs: None,
+        },
+        T0,
+    )
+    .unwrap();
+    team.run(
+        &team.human(),
+        Command::RemoveProjectAgent {
+            project_id: project.id.clone(),
+            member: team.bot.clone(),
+        },
+        T0,
+    )
+    .unwrap();
+    let issue = team.store.issue(&key).unwrap().unwrap();
+    assert_eq!(issue.assignee_id, None);
+    assert!(issue.claim.is_none());
+    assert!(personal_of(&team, &team.ana).agents.is_empty());
+    assert_eq!(
+        team.refused(
+            &team.agent(),
+            Command::CreateComment {
+                issue_key: key,
+                body: "still here?".into()
+            },
+            T0
+        ),
+        "not_found"
+    );
+}
+
+#[test]
+fn a_mention_of_someone_who_cannot_see_the_issue_notifies_nobody() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    let events = team
+        .run(
+            &team.human(),
+            Command::CreateComment {
+                issue_key: key,
+                body: format!(
+                    "@{{{}}} and @{{{}}} and @{{{}}}",
+                    team.bo, team.bot, team.scout
+                ),
+            },
+            T0,
+        )
+        .unwrap();
+    assert_eq!(events[0].payload["mentions"], serde_json::json!([team.bot]));
+}
+
+#[test]
+fn a_request_goes_only_to_a_human_who_can_see_the_issue() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    let ask = |to: &str| Command::CreateRequest {
+        issue_key: key.clone(),
+        to: to.into(),
+        kind: RequestKind::Question,
+        title: "Which?".into(),
+        body: String::new(),
+        options: vec![],
+    };
+    assert_eq!(
+        team.refused(&team.agent(), ask(&team.bo), T0),
+        "unprocessable"
+    );
+    team.run(&team.agent(), ask(&team.ana), T0).unwrap();
+}
+
+#[test]
+fn a_project_everyone_shares_is_unchanged() {
+    let team = Team::new();
+    let shared = team.store.project_by_key("TST").unwrap().unwrap();
+    assert_eq!(shared.owner_id, None);
+    let bo = Actor::Member(team.bo.clone());
+    team.run(&bo, Command::CreateIssue(draft(&shared.id, "Open")), T0)
+        .unwrap();
+    assert_eq!(
+        team.refused(
+            &bo,
+            Command::InviteProjectAgent {
+                project_id: shared.id,
+                member: team.bot.clone()
+            },
+            T0
+        ),
+        "unprocessable"
+    );
+    let _ = Kind::Human;
+}
+
+/// Everything an outsider could read of Ana's personal project, as text.
+fn leaks(team: &Team, viewer: &str, marker: &str) -> Vec<String> {
+    let mut found = vec![];
+    let mut seen = |what: &str, value: serde_json::Value| {
+        if value.to_string().contains(marker) {
+            found.push(what.to_string());
+        }
+    };
+    let (events, _) = team.store.events_after_for(viewer, 0, usize::MAX).unwrap();
+    seen("sync", serde_json::json!(events));
+    seen(
+        "feed",
+        serde_json::json!(team.store.feed(viewer, 0, usize::MAX).unwrap().events),
+    );
+    seen(
+        "snapshot",
+        serde_json::json!(team.store.snapshot_for(viewer).unwrap()),
+    );
+    found
+}
+
+#[test]
+fn no_event_of_a_personal_project_reaches_anyone_outside_it() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    team.run(
+        &team.human(),
+        Command::CreateComment {
+            issue_key: key.clone(),
+            body: format!("Secret plan details @{{{}}}", team.bot),
+        },
+        T0,
+    )
+    .unwrap();
+    let marker = "ANA-1";
+    // Bo and Scout, outside the project, see none of it, nor that it has issues.
+    for outsider in [&team.bo, &team.scout] {
+        assert_eq!(leaks(&team, outsider, marker), Vec::<String>::new());
+        assert_eq!(leaks(&team, outsider, "Secret plan"), Vec::<String>::new());
+        let snapshot = team.store.snapshot_for(outsider).unwrap();
+        assert!(snapshot.projects.iter().all(|p| p.id != project.id));
+        assert!(snapshot.issues.iter().all(|i| i.key != key));
+    }
+    // The owner and the invited agent see it all.
+    for inside in [&team.ana, &team.bot] {
+        let snapshot = team.store.snapshot_for(inside).unwrap();
+        assert!(snapshot.issues.iter().any(|i| i.key == key));
+        let (events, _) = team.store.events_after_for(inside, 0, usize::MAX).unwrap();
+        assert!(events.iter().any(|e| e.issue_key.as_deref() == Some(&key)));
+    }
+    // The invited agent hears of the mention; nobody else does.
+    let feed = team.store.feed(&team.bot, 0, 100).unwrap().events;
+    assert!(feed.iter().any(|e| e.kind == events::COMMENT_CREATED));
+}
+
+#[test]
+fn the_cursor_of_a_stream_passes_events_the_reader_may_not_see() {
+    let team = Team::new();
+    ana_secret(&team);
+    let head = team.store.head_seq().unwrap();
+    let (events, next) = team.store.events_after_for(&team.bo, head - 1, 10).unwrap();
+    assert!(events.is_empty());
+    assert_eq!(next, head);
+}
+
+#[test]
+fn a_removed_agent_is_told_so_and_then_sees_nothing_more_of_the_project() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    team.run(
+        &team.human(),
+        Command::RemoveProjectAgent {
+            project_id: project.id.clone(),
+            member: team.bot.clone(),
+        },
+        T0,
+    )
+    .unwrap();
+    let (events, _) = team
+        .store
+        .events_after_for(&team.bot, 0, usize::MAX)
+        .unwrap();
+    let in_project: Vec<_> = events
+        .iter()
+        .filter(|e| e.issue_key.as_deref() == Some(&key) || e.payload["id"] == project.id.as_str())
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert_eq!(in_project, [events::PROJECT_AGENT_REMOVED]);
+}

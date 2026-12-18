@@ -6,6 +6,7 @@ import type { Epic, Issue } from '../replica/types'
 import { path } from './routes'
 import { Icon } from '../ui/icons'
 import { openMenu } from '../ui/menu'
+import { boundsFor, popoverLeft } from '../ui/place'
 import { isMobile } from '../ui/state'
 import { useAutoGrow } from '../ui/autogrow'
 import { showToast } from '../ui/toast'
@@ -21,14 +22,12 @@ import {
   renameEpicRow,
   stopEditingEpic,
   useEpicUi,
-  type EpicField,
 } from './epics'
 
 const RENAME = 'rename'
 const EDIT_DESCRIPTION = 'edit-description'
 const DELETE = 'delete'
 const POPOVER_WIDTH = 360
-const EDGE = 8
 
 function onEscape(close: () => void) {
   return (e: KeyboardEvent) => {
@@ -87,7 +86,7 @@ function NewEpic({ req }: { req: NonNullable<ReturnType<typeof useEpicUi.getStat
   useLayoutEffect(() => {
     if (sheet || !req.anchor) return
     const r = req.anchor.getBoundingClientRect()
-    setPos({ left: Math.min(Math.max(EDGE, r.left), window.innerWidth - POPOVER_WIDTH - EDGE), top: r.bottom + 6 })
+    setPos({ left: popoverLeft(r, POPOVER_WIDTH, boundsFor(r)), top: r.bottom + 6 })
   }, [req.anchor, sheet])
   useEffect(() => nameIn.current?.focus({ preventScroll: true }), [])
   useEffect(() => {
@@ -261,27 +260,38 @@ function InlineInput({ value, placeholder, label, className, required, onSave }:
   )
 }
 
-/** The slim header under the tabs of an epic page. */
-export function EpicHeader({ epic, issues }: { epic: Epic; issues: Issue[] }) {
-  const editing = useEpicUi((s) => (s.editing?.id === epic.id ? s.editing.field : null))
+/** "2 of 4 done" with a thin bar, for the tab row of an epic page. */
+export function EpicProgress({ issues, className }: { issues: Issue[]; className?: string }) {
   const { done, total, share } = epicProgress(issues)
-  const edit = (field: EpicField) => () => editEpicField(epic.id, field)
+  if (!total) return null
   return (
-    <div className="epic-head">
-      <div className="epic-row">
-        <InlineText className="epic-name" value={epic.name} placeholder="Epic name" label="Name" required editing={editing === 'name'} onEdit={edit('name')} onSave={(to) => void renameEpic(epic.id, to)} />
-        {total > 0 && (
-          <div className="epic-prog" aria-label={`${done} of ${total} done`}>
-            <span>
-              {done} of {total} done
-            </span>
-            <span className="bar" role="presentation">
-              <i style={{ width: `${Math.round(share * 100)}%` }} />
-            </span>
-          </div>
-        )}
-      </div>
-      <InlineText className="epic-desc" value={epic.description} placeholder="Add a description…" label="Description" editing={editing === 'description'} onEdit={edit('description')} onSave={(to) => void describeEpic(epic.id, to)} />
+    <div className={'epic-prog' + (className ? ' ' + className : '')} aria-label={`${done} of ${total} done`}>
+      <span>
+        {done} of {total} done
+      </span>
+      <span className="bar" role="presentation">
+        <i style={{ width: `${Math.round(share * 100)}%` }} />
+      </span>
+    </div>
+  )
+}
+
+/** The name of an epic page is its active tab: renaming turns that tab into an input. */
+export function EpicTabRename({ epic }: { epic: Epic }) {
+  return <InlineInput value={epic.name} placeholder="Epic name" label="Name" className="ptab-edit" required onSave={(to) => void renameEpic(epic.id, to)} />
+}
+
+/** Whether the name of this epic is being edited in its tab. */
+export const useRenamingTab = (epicId: string | undefined) => useEpicUi((s) => !!epicId && s.editing?.id === epicId && s.editing.field === 'name')
+
+/** The description under the tabs of an epic page. Without one it takes no room; the `…` menu adds it. */
+export function EpicHeader({ epic, issues }: { epic: Epic; issues: Issue[] }) {
+  const editing = useEpicUi((s) => (s.editing?.id === epic.id && s.editing.field === 'description' ? true : false))
+  const bare = !epic.description && !editing
+  return (
+    <div className={'epic-head' + (bare ? ' bare' : '')}>
+      <InlineText className="epic-desc" value={epic.description} placeholder="Add a description…" label="Description" editing={editing} onEdit={() => editEpicField(epic.id, 'description')} onSave={(to) => void describeEpic(epic.id, to)} />
+      <EpicProgress issues={issues} className="phone-only" />
     </div>
   )
 }

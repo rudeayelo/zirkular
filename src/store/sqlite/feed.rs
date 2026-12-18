@@ -2,7 +2,7 @@
 
 use rusqlite::{params, Connection};
 
-use super::{event_from_row, member_from_row, read, EVENT_COLUMNS, MEMBER_COLUMNS};
+use super::{event_from_row, links, member_from_row, read, EVENT_COLUMNS, MEMBER_COLUMNS};
 use crate::error::Result;
 use crate::events;
 use crate::model::{Event, Kind, Member};
@@ -44,9 +44,11 @@ pub fn head_seq(conn: &Connection) -> Result<i64> {
 /// so events written later never change what an earlier page contained.
 pub fn feed(conn: &Connection, member: &str, after: i64, limit: usize) -> Result<Feed> {
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let visible = super::scope::visible_events(2);
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events e
          WHERE e.seq > ?1 AND e.actor != ?2 AND e.kind != ?6
+           AND {visible}
            AND CASE e.kind
                  WHEN ?7 THEN json_extract(e.payload, '$.to') = ?2
                               OR (EXISTS (SELECT 1 FROM members m WHERE m.id = ?2 AND m.kind = ?9)
@@ -119,6 +121,8 @@ pub fn snapshot(conn: &Connection) -> Result<Snapshot> {
         issues: read::issues(conn, &IssueFilter::default())?,
         comments: read::comments(conn, None)?,
         requests: read::requests(conn, &RequestFilter::default())?,
+        links: links::links(conn)?,
+        mentions: links::mentions(conn)?,
     })
 }
 
@@ -446,7 +450,8 @@ mod tests {
         let snapshot = t.store.snapshot().unwrap();
         assert_eq!(snapshot.seq, t.store.head_seq().unwrap());
         assert_eq!(snapshot.members.len(), 3);
-        assert_eq!(snapshot.projects.len(), 1);
+        // The shared project, and one personal project for each of the three members.
+        assert_eq!(snapshot.projects.len(), 4);
         assert_eq!(snapshot.issues.len(), 1);
         assert_eq!(snapshot.comments.len(), 1);
     }

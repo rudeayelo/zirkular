@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type Member } from '../api'
 import { useSession } from '../session'
-import { createEpic, deleteEpic, deleteIssue, deleteProject, describeEpic, renameEpic, renameProject, UNDO_WINDOW_MS, updateIssue } from './actions'
+import { createEpic, deleteEpic, deleteIssue, deleteProject, describeEpic, inviteAgent, removeAgent, renameEpic, renameProject, UNDO_WINDOW_MS, updateIssue } from './actions'
 import { applyEvents } from './reducer'
 import { receiveEvents, useReplica } from './store'
 import { EMPTY_REPLICA, type LogEvent } from './types'
@@ -101,6 +101,36 @@ describe('projects', () => {
     expect(useReplica.getState().view.projects['p1']!.name).toBe('Board')
     await done
     expect(send).toHaveBeenCalledWith('p1', 'Board')
+  })
+})
+
+describe('agents of a personal project', () => {
+  const agentsOf = () => useReplica.getState().view.projects['pp']!.agents ?? []
+
+  beforeEach(() => {
+    const base = applyEvents(EMPTY_REPLICA, [
+      { seq: 1, at: 1_000, actor: 'u1', kind: 'project.created', issue_key: null, payload: { id: 'pp', key: 'ANA', name: 'Ana', owner_id: 'u1' } },
+    ])
+    useReplica.setState({ base, view: base, overlays: [], phase: 'ready' })
+    useSession.setState({ member: { id: 'u1' } as Member })
+  })
+
+  it('shows an invited agent at once and tells the server', async () => {
+    const send = vi.spyOn(api, 'updateProjectAgents').mockResolvedValue({ events: [] })
+    const done = inviteAgent('pp', 'a1')
+    expect(agentsOf()).toEqual(['a1'])
+    expect(await done).toBe(true)
+    expect(send).toHaveBeenCalledWith('pp', { invite: ['a1'] })
+  })
+
+  it('takes a removed agent out at once, and puts it back when the server refuses', async () => {
+    useReplica.setState({ base: applyEvents(useReplica.getState().base, [{ seq: 2, at: 2_000, actor: 'u1', kind: 'project.agent_invited', issue_key: null, payload: { id: 'pp', member: 'a1' } }]) })
+    useReplica.setState({ view: useReplica.getState().base })
+    vi.spyOn(api, 'updateProjectAgents').mockRejectedValue(new Error('no'))
+    const done = removeAgent('pp', 'a1')
+    expect(agentsOf()).toEqual([])
+    expect(await done).toBe(false)
+    expect(agentsOf()).toEqual(['a1'])
   })
 })
 

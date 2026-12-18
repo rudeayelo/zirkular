@@ -12,7 +12,9 @@ use crate::model::{
 };
 use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 
-const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at";
+const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id,
+    (SELECT json_group_array(member_id) FROM
+       (SELECT member_id FROM project_agents a WHERE a.project_id = projects.id ORDER BY position))";
 const EPIC_COLUMNS: &str = "id, project_id, name, description, created_at";
 
 fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
@@ -22,6 +24,8 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         name: r.get(2)?,
         next_number: r.get(3)?,
         created_at: r.get(4)?,
+        owner_id: r.get(5)?,
+        agents: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
     })
 }
 
@@ -99,6 +103,7 @@ fn issue_from_row(r: &Row) -> rusqlite::Result<Issue> {
         status: Status::parse(&status).unwrap_or(Status::Backlog),
         assignee_id: r.get(7)?,
         labels: vec![],
+        pull_requests: vec![],
         rank: r.get(8)?,
         creator_id: r.get(9)?,
         created_at: r.get(10)?,
@@ -137,6 +142,21 @@ fn attach_labels(conn: &Connection, issues: &mut [Issue]) -> Result<()> {
     Ok(())
 }
 
+/// Fill in the pull requests of `issues` with one query, in the order they were added.
+fn attach_pull_requests(conn: &Connection, issues: &mut [Issue]) -> Result<()> {
+    let mut stmt = conn
+        .prepare("SELECT issue_key, url FROM issue_pull_requests ORDER BY issue_key, position")?;
+    let mut by_issue: HashMap<String, Vec<String>> = HashMap::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (key, url) = row?;
+        by_issue.entry(key).or_default().push(url);
+    }
+    for issue in issues {
+        issue.pull_requests = by_issue.remove(&issue.key).unwrap_or_default();
+    }
+    Ok(())
+}
+
 pub fn issue(conn: &Connection, key: &str) -> Result<Option<Issue>> {
     let sql = format!("SELECT {ISSUE_COLUMNS} FROM issues i WHERE i.key = ?1");
     let Some(mut issue) = conn.query_row(&sql, [key], issue_from_row).optional()? else {
@@ -147,6 +167,11 @@ pub fn issue(conn: &Connection, key: &str) -> Result<Option<Issue>> {
         .query_map([key], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     issue.labels = sorted_labels(labels);
+    let mut stmt =
+        conn.prepare("SELECT url FROM issue_pull_requests WHERE issue_key = ?1 ORDER BY position")?;
+    issue.pull_requests = stmt
+        .query_map([key], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     Ok(Some(issue))
 }
 
@@ -167,6 +192,13 @@ pub fn issues(conn: &Connection, filter: &IssueFilter) -> Result<Vec<Issue>> {
                 (SELECT 1 FROM issue_labels l WHERE l.issue_key = i.key AND l.label = ?6))
            AND (?7 IS NULL
                 OR ?7 = (i.claim_member IS NOT NULL AND i.claim_expires_at > ?8))
+           AND (?9 IS NULL OR ?9 = EXISTS
+                (SELECT 1 FROM issue_links k JOIN issues b ON b.key = k.from_key
+                 WHERE k.kind = 'blocks' AND k.to_key = i.key
+                   AND b.status NOT IN ('done', 'canceled')))
+           AND (?10 IS NULL OR EXISTS
+                (SELECT 1 FROM issue_links k
+                 WHERE k.kind = 'parent' AND k.to_key = ?10 AND k.from_key = i.key))
          ORDER BY p.created_at, p.id,
            CASE i.status WHEN 'backlog' THEN 0 WHEN 'todo' THEN 1 WHEN 'in_progress' THEN 2
              WHEN 'in_review' THEN 3 WHEN 'done' THEN 4 ELSE 5 END,
@@ -182,12 +214,15 @@ pub fn issues(conn: &Connection, filter: &IssueFilter) -> Result<Vec<Issue>> {
             assignee,
             filter.label,
             filter.claimed,
-            crate::now_ms()
+            crate::now_ms(),
+            filter.blocked,
+            filter.parent
         ],
         issue_from_row,
     )?;
     let mut issues = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     attach_labels(conn, &mut issues)?;
+    attach_pull_requests(conn, &mut issues)?;
     Ok(issues)
 }
 
