@@ -3,6 +3,7 @@ import { api, ApiError, type Written } from '../api'
 import { showToast } from '../ui/toast'
 import { BUILD_ID, clearCache, loadCache, saveCache } from './idb'
 import { applyEvent, applyEvents, fromSnapshot, isKnownKind, LOCAL_SEQ, mergeHistory } from './reducer'
+import { onStandingChange, standingEvents, standingHandler } from './standing'
 import { followLog } from './sync'
 import { EMPTY_REPLICA, type LogEvent, type Replica } from './types'
 
@@ -41,7 +42,10 @@ export const useReplica = create<ReplicaStore>(() => ({
 const get = useReplica.getState
 const set = useReplica.setState
 
-const project = (base: Replica, overlays: Overlay[]) => overlays.reduce((r, o) => o.events.reduce(applyEvent, r), base)
+const project = (base: Replica, overlays: Overlay[]) =>
+  overlays.reduce((r, o) => o.events.reduce(applyEvent, r), standingEvents().reduce(applyEvent, base))
+
+onStandingChange(() => set({ view: project(get().base, get().overlays) }))
 
 function setBase(base: Replica) {
   const overlays = settle(base, get().overlays)
@@ -83,11 +87,11 @@ export async function startReplica(memberId: string, onSessionLost: () => void) 
   set({ phase: 'loading', error: null })
   const cached = await loadCache(owner)
   if (cached) {
-    set({ base: cached, view: cached, overlays: [], phase: 'ready' })
+    set({ base: cached, view: project(cached, []), overlays: [], phase: 'ready' })
   } else {
     try {
       const base = fromSnapshot(await api.snapshot())
-      set({ base, view: base, overlays: [], phase: 'ready' })
+      set({ base, view: project(base, []), overlays: [], phase: 'ready' })
       scheduleSave()
     } catch (e) {
       set({ phase: 'failed', error: e instanceof Error ? e.message : 'Could not load' })
@@ -148,6 +152,12 @@ function stage(local: LogEvent[]) {
  * the server answered. On an error it is dropped and a toast says why.
  */
 async function transmit(staged: ReturnType<typeof stage>, send: () => Promise<Written>, quiet = false): Promise<boolean> {
+  const standing = standingHandler()
+  if (standing?.claims(staged.overlay.events)) {
+    // A write to data only this client holds: keep it there, and let the staged copy go.
+    standing.accept(staged.overlay.events)
+    return staged.drop(), true
+  }
   try {
     const { events } = await send()
     const confirmedSeq = events.reduce((m, e) => Math.max(m, e.seq), 0)
