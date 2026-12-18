@@ -36,6 +36,11 @@ describe('dropOnto', () => {
     expect(dropOnto({ status: 'done', setField: 'assignee_id', setValue: '' }, {}).lane).toEqual({ assignee_id: null })
   })
 
+  it('carries the project of a project lane, which has no field to set', () => {
+    const drop = dropOnto({ status: 'todo', project: 'q' }, { after: 'A' })
+    expect(drop).toEqual({ status: 'todo', after: 'A', project: 'q' })
+  })
+
   it('has no lane when the cell does not split by anything', () => {
     expect(dropOnto({ status: 'todo' }, {}).lane).toBeUndefined()
   })
