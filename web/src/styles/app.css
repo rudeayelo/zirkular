@@ -586,6 +586,7 @@ body.dragging .lgroup.empty .lrows{min-height:40px}
 /* projects: sidebar add, row menu, rename, dialogs */
 .side-sec .sec-add{width:20px;height:20px;border:0;background:none;color:var(--t3);margin-left:auto;border-radius:5px}
 .side-sec .sec-add:hover{background:var(--hover);color:var(--t1)}
+.side-div{height:1px;background:var(--line);margin:6px 8px}
 .nav-row{position:relative;display:flex}
 .nav-row .nav-item{flex:1;min-width:0}
 .nav-row .nav-name{overflow:hidden;text-overflow:ellipsis}

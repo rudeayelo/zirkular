@@ -1,6 +1,7 @@
 import { isPersonalId } from '../mock/personal/logic'
 import { MockPill } from '../mock/MockPill'
-import { IconMore } from '../ui/icons-more'
+import { ProjectIcon } from '../mock/personal/ProjectIcon'
+import { Fragment } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Link } from 'react-router'
 import { issuesOf, projectEpics, projectIssues, sortedProjects } from '../replica/select'
@@ -50,8 +51,12 @@ export function Projects() {
       <div className="content">
         <div className="page">
           <div className="m-list">
-            {sortedProjects(view).map((p) => (
-              <ProjectItem key={p.id} project={p} />
+            {sortedProjects(view).map((p, k, all) => (
+              <Fragment key={p.id}>
+                <ProjectItem project={p} />
+                {/* The personal project is its own group at the top, set apart from the shared ones. */}
+                {isPersonalId(p.id) && k < all.length - 1 && <div className="m-div" role="separator" />}
+              </Fragment>
             ))}
             {!sortedProjects(view).length && <div className="m-role">No projects yet.</div>}
           </div>
@@ -68,7 +73,7 @@ function ProjectItem({ project: p }: { project: Project }) {
   const open = projectIssues(view, p.id).filter((i) => i.status !== 'done' && i.status !== 'canceled').length
   return (
     <Link className="m-row proj" to={path.project(p.id)} {...menu}>
-      <span className="proj-icon">{isPersonalId(p.id) ? <IconMore name="lock" /> : <Icon name="box" />}</span>
+      <span className="proj-icon"><ProjectIcon id={p.id} /></span>
       <span>
         <span className="m-name">
           {p.name} {isPersonalId(p.id) && <MockPill issue="ZIR-20" />}

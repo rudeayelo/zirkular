@@ -31,14 +31,12 @@ function writeAll(all: Record<string, Saved>) {
 type PersonalStore = {
   memberId: string | null
   invited: string[]
-  inviting: boolean
 }
 
-/** Who is invited to the personal project, for the dialog. */
+/** Who is invited to the personal project. */
 export const usePersonal = create<PersonalStore>(() => ({
   memberId: null,
   invited: [],
-  inviting: false,
 }))
 
 const standingState = () => applyEvents(EMPTY_REPLICA, standingEvents())
@@ -60,7 +58,6 @@ export function activatePersonal(member: Pick<Member, 'id' | 'short'>) {
   usePersonal.setState({
     memberId: member.id,
     invited: saved?.invited ?? [],
-    inviting: false,
   })
   setStandingHandler({
     claims: (evs) => claimsEvents(standingState(), evs),
@@ -89,7 +86,7 @@ export function activatePersonal(member: Pick<Member, 'id' | 'short'>) {
 }
 
 export function deactivatePersonal() {
-  usePersonal.setState({ memberId: null, invited: [], inviting: false })
+  usePersonal.setState({ memberId: null, invited: [] })
   setStandingHandler(null)
   setStanding([])
 }
@@ -105,5 +102,3 @@ export function setInvited(invited: string[]) {
   }
   writeAll(all)
 }
-
-export const setInviting = (inviting: boolean) => usePersonal.setState({ inviting })

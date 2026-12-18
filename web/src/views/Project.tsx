@@ -4,6 +4,8 @@ import { projectEpics, projectIssues } from '../replica/select'
 import { useReplica } from '../replica/store'
 import { NewIssueButton, Sep, Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
+import { PersonalHeaderPeople } from '../mock/personal/PersonalProject'
+import { ProjectIcon } from '../mock/personal/ProjectIcon'
 import { Icon } from '../ui/icons'
 import { useUi } from '../ui/state'
 import { openNewEpic } from '../shell/epics'
@@ -41,9 +43,10 @@ export function Project() {
   const crumbs = epic ? (
     <>
       <Link className="crumb-proj hide-m" to={path.project(project.id)}>
-        <Icon name="box" size="sm" />
+        <ProjectIcon id={project.id} size="sm" />
         {project.name}
       </Link>
+      <PersonalHeaderPeople projectId={project.id} />
       <Sep />
       <b>{epic.name}</b>
       {menuButton('Epic menu', (a) => openEpicMenu(epic.id, a, 'page'))}
@@ -51,9 +54,10 @@ export function Project() {
   ) : (
     <>
       <span className="crumb-proj">
-        <Icon name="box" size="sm" />
+        <ProjectIcon id={project.id} size="sm" />
         <b>{project.name}</b>
       </span>
+      <PersonalHeaderPeople projectId={project.id} />
       {menuButton('Project menu', (a) => openProjectMenu(project.id, a))}
     </>
   )

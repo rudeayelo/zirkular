@@ -91,3 +91,9 @@ export function claimsEvents(standing: Replica, events: LogEvent[]): boolean {
   }
   return events.length > 0 && events.every(mine)
 }
+
+/** Who can be assigned in the personal project: its owner, then the agents invited to it. */
+export function personalPeople(members: Member[], ownerId: string, invited: string[]): Member[] {
+  const live = members.filter((m) => !m.revoked_at)
+  return [...live.filter((m) => m.id === ownerId), ...live.filter((m) => m.kind === 'agent' && invited.includes(m.id))]
+}

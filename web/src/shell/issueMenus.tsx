@@ -7,6 +7,7 @@ import type { Replica } from '../replica/types'
 import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
 import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
+import { assignablePeople } from '../mock/personal/people'
 import { parentMenuConfig } from '../mock/relations/parentMenu'
 import { createEpicFor } from './epics'
 
@@ -29,9 +30,11 @@ export function issueStatusItems(r: Replica, key: string): MenuItem[] {
   )
 }
 
-export function peopleItems(r: Replica): MenuItem[] {
+/** The assignee list. In the personal project it is the owner and the invited agents only. */
+export function peopleItems(r: Replica, projectId?: string): MenuItem[] {
+  const only = projectId ? assignablePeople(r, projectId) : null
   const person = (kind: 'human' | 'agent', group: string) =>
-    activeMembers(r, kind).map((m) => ({ id: m.id, label: m.name, lead: <Av member={m} size="s16" />, group }))
+    (only ? only.filter((m) => m.kind === kind) : activeMembers(r, kind)).map((m) => ({ id: m.id, label: m.name, lead: <Av member={m} size="s16" />, group }))
   return [
     { id: NONE, label: 'No assignee', lead: <Av size="s16" /> },
     ...person('human', 'Humans'),
@@ -99,7 +102,8 @@ export function issueMenuConfig(kind: IssueMenuKind, key: string): MenuConfig | 
       return {
         ...common,
         title: 'Assignee',
-        items: peopleItems(live()),
+        items: peopleItems(live(), issue.project_id),
+        itemsNow: () => peopleItems(live(), issue.project_id),
         selected: () => [live().issues[key]?.assignee_id ?? NONE],
         placeholder: 'Assign to…',
         shortcut: 'A',

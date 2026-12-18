@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { applyEvents, KIND } from '../../replica/reducer'
 import { EMPTY_REPLICA, type LogEvent } from '../../replica/types'
-import { claimsEvents, isPersonalId, newIssueEvent, personalKey, seedEvents } from './logic'
+import type { Member } from '../../replica/types'
+import { claimsEvents, isPersonalId, newIssueEvent, personalKey, personalPeople, seedEvents } from './logic'
 
 const ME = { id: 'm_1', short: 'Unai' }
 const at = (n: number) => 1_000 + n
@@ -84,5 +85,30 @@ describe('claimsEvents', () => {
     const { s } = r()
     const both = [ev(KIND.issueUpdated, 'UNAI-1', {}), ev(KIND.issueUpdated, 'ZIR-1', {})]
     expect(claimsEvents(s, both)).toBe(false)
+  })
+})
+
+describe('personalPeople', () => {
+  const member = (id: string, kind: Member['kind'], revoked_at: number | null = null): Member => ({
+    id,
+    kind,
+    name: id,
+    short: id,
+    avatar: '',
+    email: null,
+    role: null,
+    created_at: 0,
+    revoked_at,
+  })
+  const everyone = [member('me', 'human'), member('ane', 'human'), member('tenex', 'agent'), member('forge', 'agent'), member('gone', 'agent', 5)]
+
+  it('is the owner and the invited agents, nobody else', () => {
+    expect(personalPeople(everyone, 'me', ['forge']).map((m) => m.id)).toEqual(['me', 'forge'])
+  })
+  it('is the owner alone while nobody is invited', () => {
+    expect(personalPeople(everyone, 'me', []).map((m) => m.id)).toEqual(['me'])
+  })
+  it('leaves out an invited agent that was revoked', () => {
+    expect(personalPeople(everyone, 'me', ['gone', 'tenex']).map((m) => m.id)).toEqual(['me', 'tenex'])
   })
 })
