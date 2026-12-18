@@ -1,7 +1,6 @@
-import { Link } from 'react-router'
 import type { Mention } from '../../replica/types'
-import { path } from '../../shell/routes'
 import { Icon } from '../../ui/icons'
+import { IssueRef } from '../../ui/issue-ref'
 import { NameLink } from '../../ui/people'
 import { abs, rel } from '../../ui/time'
 
@@ -14,9 +13,7 @@ export function MentionLine({ mention }: { mention: Mention }) {
       </span>
       <span className="ev-in">
         <NameLink id={mention.actor} /> mentioned this in{' '}
-        <Link className="backlink-pill" to={path.issue(mention.from)}>
-          {mention.from}
-        </Link>
+        <IssueRef issueKey={mention.from} />
         <span className="t" data-tip={abs(mention.at)}>
           · {rel(mention.at)}
         </span>

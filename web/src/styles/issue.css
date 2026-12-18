@@ -33,8 +33,6 @@
 .block .av{width:16px;height:16px;font-size:7px}
 .block .av.agent{border-radius:5px}
 
-.backlink-pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border:1px solid var(--line2);border-radius:10px;background:#fff;color:var(--t2);font-size:11.5px;font-weight:500;text-decoration:none;transition:background .12s}
-.backlink-pill:hover{background:var(--hover)}
 
 /* ── the comment box: one line, grows while typing ── */
 .composer{display:flex;align-items:flex-end;margin-top:16px}
@@ -59,7 +57,7 @@
 .menu.mmention{max-width:calc(100vw - 16px)}
 @media (max-width:760px){.menu.mmention .mi{height:44px;font-size:15px}}
 /* ── what the editor and the static text both can say ── */
-.mention.issue-ref{max-width:100%;gap:6px;align-items:center;vertical-align:baseline;border:1px solid var(--line);border-radius:7px;padding:0 7px 0 5px;margin:0 1px;line-height:20px;background:var(--bg)}
+.mention.issue-ref{max-width:100%;gap:6px;align-items:baseline;vertical-align:baseline;border:1px solid var(--line);border-radius:7px;padding:0 7px 0 5px;margin:0 1px;line-height:18px;background:var(--bg)}
 .mention.issue-ref:hover{background:var(--hover)}
 .issue-ref .st{align-self:center}
 .issue-ref-key{color:var(--t3);font-weight:500}
