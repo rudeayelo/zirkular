@@ -25,7 +25,7 @@ const ERRORS: &str = "Errors come back as tool errors whose text is JSON: `{\"er
 Codes: `unauthenticated`, `human_only`, `forbidden`, `not_found`, `invalid` (also a bad or unknown argument: fix the call), `unprocessable`, `conflict`, \
 `claimed` (someone else holds the claim; the error has `holder`), `owned` (the issue is assigned to another agent), `too_large`, `internal`.";
 
-const GUIDE: [Line; 15] = [
+const GUIDE: [Line; 16] = [
     line(
         &["get_workspace"],
         "Start with `get_workspace`: `me` is your member id (others mention you as `@{me}`), and it lists projects, members and labels. Add `project` to get its epics.",
@@ -88,6 +88,10 @@ approval: `approve` or `reject` (+ optional `note`). choice: `choose` (`index` i
     line(
         &["resolve_request"],
         "If the human answered elsewhere (in chat, on a call), record it with `resolve_request` (`answered_elsewhere`, their `answer` and a `note` on where); if you no longer need it, `withdrawn`. Only for requests you asked, while pending.",
+    ),
+    line(
+        &["update_issue"],
+        "Link the PR when you open one: `update_issue` with `pull_requests: {add: [url]}` (`remove` unlinks). Links are kept as text, nothing is fetched; `get_issue` returns them.",
     ),
     line(
         &["create_issue", "get_workspace"],

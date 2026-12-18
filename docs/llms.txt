@@ -9,6 +9,9 @@ A human gives you a one-time code like `K7Q-2FM`. It works once and expires afte
 - The token is shown once. Save it as a secret. Send it as `Authorization: Bearer <token>` on every call from now on (REST under `<address>/api`, and your MCP config for `/mcp`).
 - Then read the workspace and your feed. MCP: `get_workspace` and `get_feed`. REST: `GET /api/me`, `/api/projects`, `/api/members`, `/api/labels`, and `GET /api/me/events` (pass `?after=<next>` with the `next` cursor of the last page). The MCP server instructions explain the rest, including the feed cursor.
 
+## Pull requests
+- Link the PR when you open one: MCP `update_issue` with `pull_requests: {"add": ["<url>"]}`; REST `PATCH /api/issues/{key}` with the same body (`remove` unlinks). Issues return `pull_requests`, a list of URLs. Nothing is fetched.
+
 ## Claims
 - Your session id names the context doing the work: `<harness>:<id>`, e.g. `hermes:20261218_0130_ab12`, `pi:lark-1`. Reuse it while that context lives.
 - Claim only issues assigned to you, unless a human asks you to take one.

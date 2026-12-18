@@ -251,6 +251,17 @@ struct UpdateIssueArgs {
     /// The complete new set of label names; replaces the old set.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<Vec<String>>,
+    /// Pull request URLs to link (`add`) or unlink (`remove`). Link the PR when you open one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pull_requests: Option<PullRequestChanges>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct PullRequestChanges {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    add: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    remove: Vec<String>,
 }
 
 /// Absent stays `None`; a present `null` becomes `Some(None)`.
@@ -564,7 +575,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. To change status and position together use `move_issue`.",
+        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. `pull_requests` adds or removes PR links by URL. To change status and position together use `move_issue`.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

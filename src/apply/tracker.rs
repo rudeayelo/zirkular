@@ -11,8 +11,8 @@ use crate::model::{
     sorted_labels, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry, MemberId, Project,
     Status,
 };
-use crate::rank;
 use crate::store::Tx;
+use crate::{pull_request, rank};
 
 const MAX_NAME_CHARS: usize = 120;
 const MAX_TITLE_CHARS: usize = 300;
@@ -332,6 +332,14 @@ pub(super) fn update_issue(
     }
     if let Some(labels) = &patch.labels {
         update.labels = delta(&issue.labels, resolve_labels(tx, labels)?);
+    }
+    if !patch.pull_requests_add.is_empty() || !patch.pull_requests_remove.is_empty() {
+        let list = pull_request::apply_changes(
+            &issue.pull_requests,
+            &patch.pull_requests_add,
+            &patch.pull_requests_remove,
+        )?;
+        update.pull_requests = delta(&issue.pull_requests, list);
     }
     if update.is_empty() {
         return Ok(Decision::default());

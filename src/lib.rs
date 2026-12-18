@@ -9,6 +9,7 @@ pub mod events;
 pub mod hub;
 pub mod mcp;
 pub mod model;
+pub mod pull_request;
 pub mod rank;
 pub mod seed;
 pub mod store;

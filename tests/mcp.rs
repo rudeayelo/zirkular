@@ -959,7 +959,27 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
                 "/comments",
                 json!({"key": "ZIR-2", "body": "hello"}),
             ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "pull_requests": {"add": [
+                    "https://github.com/o/r/pull/12/files", "https://github.com/o/r/pull/13"]}}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "pull_requests": {"add": ["https://github.com/o/r/pull/12"],
+                    "remove": ["https://github.com/o/r/pull/13"]}}),
+            ),
             // Rejected, and the same way by both:
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "pull_requests": {"add": ["soon"]}}),
+            ),
             (
                 "update_issue",
                 "PATCH",
@@ -1057,6 +1077,10 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
     assert_eq!(rest.codes, mcp.codes);
     assert_eq!(rest.lanes, mcp.lanes);
     assert_eq!(rest.issue, mcp.issue);
+    assert_eq!(
+        rest.issue["pull_requests"],
+        json!(["https://github.com/o/r/pull/12"])
+    );
     assert_eq!(rest.kinds, mcp.kinds);
     assert!(
         rest.codes.iter().any(|c| c != "ok"),

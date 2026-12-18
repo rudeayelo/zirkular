@@ -25,6 +25,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("migrations/0005_claims.sql")),
     (6, include_str!("migrations/0006_epic_description.sql")),
     (7, include_str!("migrations/0007_request_withdrawn.sql")),
+    // 8 (personal projects) and 9 (relations) are taken by parallel branches.
+    (10, include_str!("migrations/0010_pull_requests.sql")),
 ];
 
 const MEMBER_COLUMNS: &str = "id, kind, name, short, avatar, email, role, created_at, revoked_at";

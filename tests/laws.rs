@@ -119,6 +119,8 @@ enum CommandSpec {
         assignee: Option<Option<usize>>,
         epic: Option<Option<usize>>,
         labels: Option<Vec<usize>>,
+        pr_add: Vec<usize>,
+        pr_remove: Vec<usize>,
     },
     MoveIssue {
         issue: usize,
@@ -318,6 +320,28 @@ fn label_name() -> impl Strategy<Value = String> {
         .prop_map(String::from)
 }
 
+/// Which pull request link: several spellings of a few pull requests, and some that are no link.
+fn pr_index() -> impl Strategy<Value = usize> {
+    0..PULL_REQUEST_LINKS.len()
+}
+
+const PULL_REQUEST_LINKS: [&str; 14] = [
+    "https://github.com/o/r/pull/1",
+    "http://www.github.com/o/r/pull/1/files",
+    "https://github.com/o/r/pull/2#issuecomment-1",
+    "https://github.com/o/r/pull/3",
+    "https://github.com/o/r/pull/4",
+    "https://github.com/o/r/pull/5",
+    "https://gitlab.com/g/p/-/merge_requests/6/",
+    "https://gitlab.com/g/p/-/merge_requests/6",
+    "https://git.example.org/o/r/pulls/7",
+    "https://github.com/o/r/pull/8",
+    "https://github.com/o/r/pull/9",
+    "https://github.com/o/r/pull/10",
+    "https://github.com/o/r/issues/11",
+    "not a link",
+];
+
 fn actor_spec() -> impl Strategy<Value = ActorSpec> {
     prop_oneof![
         3 => Just(ActorSpec::System),
@@ -383,9 +407,11 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
             prop::option::of(prop::option::of(index())),
             prop::option::of(prop::option::of(index())),
             prop::option::of(prop::collection::vec(index(), 0..3)),
+            prop::collection::vec(pr_index(), 0..4),
+            prop::collection::vec(pr_index(), 0..3),
         )
             .prop_map(
-                |(issue, title, description, status, assignee, epic, labels)| {
+                |(issue, title, description, status, assignee, epic, labels, pr_add, pr_remove)| {
                     CommandSpec::UpdateIssue {
                         issue,
                         title,
@@ -394,6 +420,8 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
                         assignee,
                         epic,
                         labels,
+                        pr_add,
+                        pr_remove,
                     }
                 }
             ),
@@ -728,6 +756,8 @@ impl CommandSpec {
                 assignee,
                 epic: e,
                 labels,
+                pr_add,
+                pr_remove,
             } => Command::UpdateIssue {
                 key: issue(*i),
                 patch: IssuePatch {
@@ -739,6 +769,14 @@ impl CommandSpec {
                     labels: labels
                         .as_ref()
                         .map(|names| names.iter().filter_map(|n| label(*n)).collect()),
+                    pull_requests_add: pr_add
+                        .iter()
+                        .map(|n| PULL_REQUEST_LINKS[*n].into())
+                        .collect(),
+                    pull_requests_remove: pr_remove
+                        .iter()
+                        .map(|n| PULL_REQUEST_LINKS[*n].into())
+                        .collect(),
                 },
             },
             CommandSpec::MoveIssue {
@@ -1350,6 +1388,46 @@ proptest! {
             }
         });
         prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+    }
+
+    /// Law 15. Pull requests: an issue lists each link once, in its canonical
+    /// spelling, at most ten; what the log leaves is what the issue shows.
+    #[test]
+    fn law_15_pull_requests(steps in steps()) {
+        let mut failure = None;
+        let store = run(&steps, |store, _| {
+            if failure.is_some() {
+                return;
+            }
+            for issue in store.snapshot().unwrap().issues {
+                let canonical: Vec<String> = issue
+                    .pull_requests
+                    .iter()
+                    .filter_map(|u| zirkular::pull_request::normalize(u).ok())
+                    .collect();
+                let unique: BTreeSet<&String> = issue.pull_requests.iter().collect();
+                if canonical != issue.pull_requests
+                    || unique.len() != issue.pull_requests.len()
+                    || issue.pull_requests.len() > zirkular::pull_request::MAX_PULL_REQUESTS
+                {
+                    failure = Some(format!("{}: {:?}", issue.key, issue.pull_requests));
+                }
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+        // The last delta of each issue is the list it shows.
+        let mut last: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for e in log(&store).iter().filter(|e| e.kind == events::ISSUE_UPDATED) {
+            if let Some(to) = e.payload["pull_requests"]["to"].as_array() {
+                let to = to.iter().map(|u| u.as_str().unwrap().to_string()).collect();
+                last.insert(e.issue_key.clone().unwrap(), to);
+            }
+        }
+        for (key, list) in last {
+            if let Some(issue) = store.issue(&key).unwrap() {
+                prop_assert_eq!(issue.pull_requests, list);
+            }
+        }
     }
 
     /// Law 9. Quiet reorder: `issue.ranked` never changes `updated_at` and

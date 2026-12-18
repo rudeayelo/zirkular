@@ -470,6 +470,18 @@ struct IssueChanges {
     #[serde(default, deserialize_with = "nullable")]
     epic_id: Option<Option<String>>,
     labels: Option<Vec<String>>,
+    pull_requests: Option<PullRequestChanges>,
+}
+
+/// Links to add and to remove, by URL. Adding one that is linked and removing
+/// one that is not change nothing.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PullRequestChanges {
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
 }
 
 impl IssueChanges {
@@ -493,6 +505,7 @@ async fn update_issue(
     let b = json_body(body)?;
     let key = normalized_key(&key);
     let assignee_id = b.assignee()?;
+    let pull_requests = b.pull_requests.unwrap_or_default();
     let patch = IssuePatch {
         title: b.title,
         description: b.description,
@@ -500,6 +513,8 @@ async fn update_issue(
         assignee_id,
         epic_id: b.epic_id,
         labels: b.labels,
+        pull_requests_add: pull_requests.add,
+        pull_requests_remove: pull_requests.remove,
     };
     let events = state
         .apply(
