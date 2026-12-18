@@ -97,12 +97,14 @@ export function ViewFlow({ r, onOpen }: { r: AgentRequest; onOpen: (key: string)
         if (v.type === 'compare' && m?.kind === 'compare')
           return (
             <figure key={i} className="rq-compare-card">
-              <CompareView a={m.a} b={m.b} mode="side" />
+              <div className="rq-compare-wrap">
+                <CompareView a={m.a} b={m.b} mode="side" />
+                <button className="rq-compare-open btn ghost sm" onClick={() => onOpen(m.key)}>
+                  <Icon name="maximize-2" size="sm" />
+                  Compare full screen
+                </button>
+              </div>
               {v.caption && <figcaption>{v.caption}</figcaption>}
-              <button className="rq-compare-open btn ghost sm" onClick={() => onOpen(m.key)}>
-                <Icon name="maximize-2" size="sm" />
-                Compare full screen
-              </button>
             </figure>
           )
         if (v.type === 'demo' && m?.kind === 'demo') return <DemoTile key={i} m={m} onOpen={() => onOpen(m.key)} />
