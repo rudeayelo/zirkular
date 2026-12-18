@@ -7,7 +7,7 @@ import type { Replica } from '../replica/types'
 import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
 import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
-import { assignablePeople } from '../mock/personal/people'
+import { assignablePeople } from '../replica/personal'
 import { parentMenuConfig } from '../mock/relations/parentMenu'
 import { createEpicFor } from './epics'
 

@@ -15,7 +15,17 @@ export type Member = {
   revoked_at: number | null
 }
 
-export type Project = { id: string; key: string; name: string; next_number: number; created_at: number }
+export type Project = {
+  id: string
+  key: string
+  name: string
+  next_number: number
+  created_at: number
+  /** Set on a personal project: its owner, who alone and the agents invited can see it. Absent on a shared one. */
+  owner_id?: string
+  /** The agents invited to a personal project, in the order they came. Absent when there are none. */
+  agents?: string[]
+}
 
 export type Epic = { id: string; project_id: string; name: string; description: string; created_at: number }
 

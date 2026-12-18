@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
-import { personalProject } from '../mock/personal/PersonalProject'
-import { assignablePeople } from '../mock/personal/people'
-import { ProjectIcon } from '../mock/personal/ProjectIcon'
+import { assignablePeople, personalProject, projectsPersonalFirst } from '../replica/personal'
+import { ProjectIcon } from '../ui/ProjectIcon'
 import { createIssue } from '../replica/actions'
 import { sortedProjects, STATUS_LABEL } from '../replica/select'
 import { useReplica } from '../replica/store'
+import { useSession } from '../session'
 import type { Status } from '../replica/types'
 import { Chevron, Icon, StatusIcon } from '../ui/icons'
 import { openMenu, useMenu, type MenuConfig } from '../ui/menu'
@@ -28,7 +28,8 @@ function useOrigin() {
   const { pathname } = useLocation()
   const view = useReplica((s) => s.view)
   // Outside a project the issue goes to the personal one, when there is one.
-  const first = personalProject(view.projects)?.id ?? sortedProjects(view)[0]?.id ?? ''
+  const me = useSession((s) => s.member?.id)
+  const first = (me ? personalProject(view.projects, me)?.id : undefined) ?? sortedProjects(view)[0]?.id ?? ''
   const proj = matchPath('/project/:id/*', pathname)
   const epic = matchPath('/project/:id/epic/:epicId', pathname)
   const issue = matchPath('/issue/:key', pathname)
@@ -120,7 +121,7 @@ function Dialog({ status }: { status: Status }) {
       project: {
         ...base,
         title: 'Project',
-        items: sortedProjects(live()).map((p) => ({ id: p.id, label: p.name, lead: <ProjectIcon id={p.id} size="sm" /> })),
+        items: projectsPersonalFirst(live(), useSession.getState().member!.id).map((p) => ({ id: p.id, label: p.name, lead: <ProjectIcon id={p.id} size="sm" /> })),
         selected: () => [now.current.project],
         placeholder: 'Project…',
         // An epic belongs to one project, so a new project clears it.

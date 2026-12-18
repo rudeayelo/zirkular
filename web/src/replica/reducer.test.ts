@@ -66,6 +66,47 @@ describe('epics', () => {
   })
 })
 
+describe('personal projects', () => {
+  const personal = () =>
+    applyEvents(EMPTY_REPLICA, [
+      ev('project.created', { id: 'pp', key: 'ANA', name: 'Ana', owner_id: 'u1' }),
+      ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }),
+    ])
+
+  it('knows who owns a project, and that a shared one has no owner', () => {
+    const r = personal()
+    expect(r.projects.pp!.owner_id).toBe('u1')
+    expect(r.projects.p1!.owner_id ?? null).toBeNull()
+  })
+
+  it('lets agents in and takes them out, each once, in the order they came', () => {
+    let r = personal()
+    r = applyEvent(r, ev('project.agent_invited', { id: 'pp', member: 'a1' }))
+    r = applyEvent(r, ev('project.agent_invited', { id: 'pp', member: 'a2' }))
+    r = applyEvent(r, ev('project.agent_invited', { id: 'pp', member: 'a1' }))
+    expect(r.projects.pp!.agents).toEqual(['a1', 'a2'])
+    r = applyEvent(r, ev('project.agent_removed', { id: 'pp', member: 'a1' }))
+    expect(r.projects.pp!.agents).toEqual(['a2'])
+  })
+
+  it('ignores an invitation to a project the replica does not hold', () => {
+    const r = applyEvent(EMPTY_REPLICA, ev('project.agent_invited', { id: 'gone', member: 'a1' }))
+    expect(r.projects).toEqual({})
+  })
+
+  it('reads owner and agents from a snapshot', () => {
+    const r = fromSnapshot({
+      seq: 4,
+      members: [],
+      projects: [{ id: 'pp', key: 'ANA', name: 'Ana', next_number: 1, created_at: 1, owner_id: 'u1', agents: ['a1'] }],
+      epics: [],
+      labels: [],
+      issues: [],
+    })
+    expect(r.projects.pp).toMatchObject({ owner_id: 'u1', agents: ['a1'] })
+  })
+})
+
 describe('project.deleted', () => {
   it('removes the project with its epics, issues, requests and history, and leaves other projects', () => {
     const request = ev('request.created', { id: 'r1', to: 'u2', type: 'approval', title: 'OK?', body: '', options: [] }, { issue_key: 'ZIR-1' })

@@ -84,6 +84,9 @@ export const api = {
 
   createProject: (body: { name: string; key: string }) => post<Written & { project: Project }>('/api/projects', body),
   renameProject: (id: string, name: string) => patch<Written>(`/api/projects/${encodeURIComponent(id)}`, { name }),
+  /** Owner only: let agents into a personal project, or take them out. */
+  updateProjectAgents: (id: string, body: { invite?: string[]; remove?: string[] }) =>
+    patch<Written>(`/api/projects/${encodeURIComponent(id)}`, body),
   /** 204: nothing comes back. Everyone learns of it from the log. */
   deleteProject: (id: string) => request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   createEpic: (projectId: string, body: { name: string; description?: string }) =>

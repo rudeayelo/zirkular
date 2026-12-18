@@ -18,6 +18,8 @@ export const KIND = {
   projectCreated: 'project.created',
   projectUpdated: 'project.updated',
   projectDeleted: 'project.deleted',
+  projectAgentInvited: 'project.agent_invited',
+  projectAgentRemoved: 'project.agent_removed',
   epicCreated: 'epic.created',
   epicUpdated: 'epic.updated',
   epicDeleted: 'epic.deleted',
@@ -89,13 +91,30 @@ function reduce(s: Replica, e: LogEvent): Replica {
       return m ? { ...s, members: { ...s.members, [m.id]: { ...m, revoked_at: e.at } } } : s
     }
     case KIND.projectCreated:
-      return { ...s, projects: { ...s.projects, [p.id]: { id: p.id, key: p.key, name: p.name, next_number: 1, created_at: e.at } } }
+      return {
+        ...s,
+        projects: {
+          ...s.projects,
+          [p.id]: { id: p.id, key: p.key, name: p.name, next_number: 1, created_at: e.at, ...(p.owner_id ? { owner_id: p.owner_id } : {}) },
+        },
+      }
     case KIND.projectUpdated: {
       const pr = s.projects[p.id]
       return pr && p.name ? { ...s, projects: { ...s.projects, [pr.id]: { ...pr, name: p.name.to } } } : s
     }
     case KIND.projectDeleted:
       return projectDeleted(s, p.id)
+    case KIND.projectAgentInvited:
+    case KIND.projectAgentRemoved: {
+      const pr = s.projects[p.id]
+      if (!pr) return s
+      const had = pr.agents ?? []
+      const agents =
+        e.kind === KIND.projectAgentInvited
+          ? had.includes(p.member) ? had : [...had, p.member]
+          : had.filter((id) => id !== p.member)
+      return { ...s, projects: { ...s.projects, [pr.id]: { ...pr, agents } } }
+    }
     case KIND.epicCreated:
       return { ...s, epics: { ...s.epics, [p.id]: { id: p.id, project_id: p.project_id, name: p.name, description: p.description ?? '', created_at: e.at } } }
     case KIND.epicUpdated: {

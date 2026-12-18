@@ -17,8 +17,8 @@ import type { Epic, Project } from '../replica/types'
 import { useEpicUi } from './epics'
 import { EpicRenameRow, openEpicMenu } from './EpicUi'
 import { openProjectMenu, useRowMenu } from './projectMenu'
-import { isPersonalId } from '../mock/personal/logic'
-import { personalProject, PersonalProjectRow } from '../mock/personal/PersonalProject'
+import { personalProject } from '../replica/personal'
+import { PersonalProjectRow } from './personalProject'
 
 /** A counter that nudges whenever its number changes. */
 export function Count({ n }: { n: number }) {
@@ -165,8 +165,8 @@ export function Sidebar() {
   const { projOpen, toggleProject, setPalette, sectionsClosed } = useUi()
   const inbox = useInboxCount()
   const on = (p: string, end = false) => !!matchPath({ path: p, end }, pathname)
-  const personal = personalProject(view.projects)
-  const shared = sortedProjects(view).filter((p) => !isPersonalId(p.id))
+  const personal = personalProject(view.projects, me.id)
+  const shared = sortedProjects(view).filter((p) => p.id !== personal?.id)
   const cls = (active: boolean, extra = '') => `nav-item${extra}${active ? ' on' : ''}`
 
   return (
@@ -252,7 +252,7 @@ function PersonalGroup({ project }: { project: Project }) {
   const open = projOpen[project.id] ?? true
   return (
     <>
-      <PersonalProjectRow open={open} onToggle={() => toggleProject(project.id, open)} />
+      <PersonalProjectRow project={project} open={open} onToggle={() => toggleProject(project.id, open)} />
       {open &&
         projectEpics(view, project.id).map((e) => (
           <EpicRow key={e.id} epic={e} active={!!matchPath({ path: path.project(project.id, e.id), end: true }, pathname)} />

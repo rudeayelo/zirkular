@@ -28,7 +28,7 @@ import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
-import { isPersonalId } from '../mock/personal/logic'
+import { isPersonal } from '../replica/personal'
 import { addRelation, openPasteRow, PrLine, PullRequestsRail, useRelations, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
 
 const MORE_COPY_LINK = 'copy-link'
@@ -247,7 +247,7 @@ export function Issue() {
   const paused = !!issue.paused_by
   const pause = () => void togglePause(issue.key)
   const remove = () => removeIssue(issue.key, navigate)
-  const projectIcon = <Icon name={isPersonalId(project.id) ? 'lock' : 'box'} size="sm" />
+  const projectIcon = <Icon name={isPersonal(project) ? 'lock' : 'box'} size="sm" />
   // `[project icon] Project › Epic › ZIR-26 Title ⋯`. A phone has no room for the epic and the title.
   const crumbs = (
     <>

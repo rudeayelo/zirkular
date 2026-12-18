@@ -1,47 +1,28 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Link, matchPath, useLocation } from 'react-router'
-import { renameProject } from '../../replica/actions'
-import { activeMembers } from '../../replica/select'
-import { useReplica } from '../../replica/store'
-import type { Project } from '../../replica/types'
-import { useSession } from '../../session'
-import { path } from '../../shell/routes'
-import { Chevron, Icon } from '../../ui/icons'
-import { IconMore } from '../../ui/icons-more'
-import { openMenu } from '../../ui/menu'
-import { AvById } from '../../ui/people'
-import { useUi } from '../../ui/state'
-import '../../styles/personal.css'
-import { MockPill } from '../MockPill'
-import { isPersonalId } from './logic'
-import { activatePersonal, deactivatePersonal, setInvited, usePersonal } from './store'
+import { inviteAgent, removeAgent, renameProject } from '../replica/actions'
+import { invitedAgents, isPersonal } from '../replica/personal'
+import { activeMembers } from '../replica/select'
+import { useReplica } from '../replica/store'
+import type { Project } from '../replica/types'
+import { useSession } from '../session'
+import { Chevron, Icon } from '../ui/icons'
+import { IconMore } from '../ui/icons-more'
+import { openMenu } from '../ui/menu'
+import { AvById } from '../ui/people'
+import { useUi } from '../ui/state'
+import '../styles/personal.css'
+import { path } from './routes'
 
-const TICKET = 'ZIR-20'
 const TOOLTIP = 'Only you can see this'
 const MENU_RENAME = 'rename'
 const MENU_INVITE = 'invite'
 
-/** The project only its owner sees, if there is one in the replica. */
-export const personalProject = (projects: Record<string, Project>) =>
-  Object.values(projects).find((p) => isPersonalId(p.id))
-
-/** Mounted once in the shell: switches the personal project on for whoever is signed in, before the first paint. */
-export function PersonalProjectHost() {
-  const me = useSession((s) => s.member)
-  useLayoutEffect(() => {
-    if (!me) return
-    activatePersonal(me)
-    return deactivatePersonal
-  }, [me?.id])
-  return null
-}
-
 /** The row above the shared projects: the lock says who can see it, the menu renames it and invites agents. */
-export function PersonalProjectRow({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  const project = useReplica((s) => personalProject(s.view.projects))
-  const renaming = useUi((s) => !!project && s.renaming === project.id)
+export function PersonalProjectRow({ project, open, onToggle }: { project: Project; open: boolean; onToggle: () => void }) {
+  const renaming = useUi((s) => s.renaming === project.id)
   const { pathname } = useLocation()
-  if (!project) return null
   if (renaming) return <PersonalRename project={project} />
   const active = !!matchPath({ path: path.project(project.id), end: true }, pathname)
   return (
@@ -59,7 +40,6 @@ export function PersonalProjectRow({ open, onToggle }: { open: boolean; onToggle
         </span>
         <IconMore name="lock" />
         <span className="nav-name">{project.name}</span>
-        <MockPill issue={TICKET} />
       </Link>
       <button
         className="row-more"
@@ -74,27 +54,21 @@ export function PersonalProjectRow({ open, onToggle }: { open: boolean; onToggle
 }
 
 export function openPersonalMenu(project: Project, anchor: Element) {
+  const mine = project.owner_id === useSession.getState().member?.id
   openMenu(anchor, {
     sig: 'personal-' + project.id,
     kind: 'pick',
     title: project.name,
     search: false,
     items: [
-      {
-        id: MENU_RENAME,
-        label: 'Rename',
-        lead: <Icon name="pencil" size="sm" />,
-      },
-      {
-        id: MENU_INVITE,
-        label: 'Invite an agent',
-        lead: <Icon name="plug" size="sm" />,
-      },
+      { id: MENU_RENAME, label: 'Rename', lead: <Icon name="pencil" size="sm" /> },
+      // Only the owner lets agents in or out: the server refuses anyone else.
+      ...(mine ? [{ id: MENU_INVITE, label: 'Invite an agent', lead: <Icon name="plug" size="sm" /> }] : []),
     ],
     selected: () => [],
     onPick: (id) => {
       if (id === MENU_RENAME) useUi.getState().setRenaming(project.id)
-      else openInviteMenu(anchor)
+      else openInviteMenu(project.id, anchor)
     },
   })
 }
@@ -103,7 +77,7 @@ const AGENTS_GROUP = 'Agents'
 const MAX_HEADER_AVATARS = 4
 
 /** The standard multi-select picker: ticking an agent invites it at once, ticking it again takes it out. */
-export function openInviteMenu(anchor: Element) {
+export function openInviteMenu(projectId: string, anchor: Element) {
   const agents = () =>
     activeMembers(useReplica.getState().view, 'agent').map((a) => ({
       id: a.id,
@@ -111,42 +85,43 @@ export function openInviteMenu(anchor: Element) {
       lead: <AvById id={a.id} />,
       group: AGENTS_GROUP,
     }))
+  const invited = () => useReplica.getState().view.projects[projectId]?.agents ?? []
   openMenu(anchor, {
-    sig: 'personal-invite',
+    sig: 'personal-invite-' + projectId,
     kind: 'pick',
     title: 'Invite agents',
     multi: true,
     items: agents(),
     itemsNow: agents,
-    selected: () => usePersonal.getState().invited,
+    selected: invited,
     placeholder: 'Invite agents…',
-    onPick: (id) => {
-      const { invited } = usePersonal.getState()
-      setInvited(invited.includes(id) ? invited.filter((x) => x !== id) : [...invited, id])
-    },
+    onPick: (id) => void (invited().includes(id) ? removeAgent(projectId, id) : inviteAgent(projectId, id)),
   })
 }
 
-/** In the project header: the agents that see this project, and a way to change who. */
-export function PersonalHeaderPeople({ projectId }: { projectId: string }) {
-  const invited = usePersonal((s) => s.invited)
-  const members = useReplica((s) => s.view.members)
-  if (!isPersonalId(projectId)) return null
-  const agents = invited.filter((id) => members[id] && !members[id].revoked_at)
-  const label = agents.length
-    ? `Only you and ${agents.map((id) => members[id]!.short).join(', ')} see this`
-    : TOOLTIP
+/** In the project header: the agents that see this project, and for its owner a way to change who. */
+export function PersonalHeaderPeople({ project }: { project: Project }) {
+  const me = useSession((s) => s.member?.id)
+  const agents = useReplica(useShallow((s) => invitedAgents(s.view, s.view.projects[project.id] ?? project)))
+  const mine = project.owner_id === me
+  if (!isPersonal(project)) return null
+  const label = agents.length ? `Only you and ${agents.map((m) => m.short).join(', ')} see this` : TOOLTIP
+  const avatars = agents.slice(0, MAX_HEADER_AVATARS).map((m) => <AvById key={m.id} id={m.id} size="s16" />)
+  if (!mine)
+    return (
+      <span className="personal-people" data-tip={label} aria-label={label}>
+        {avatars}
+      </span>
+    )
   return (
     <button
       className="personal-people"
       data-tip={label}
       aria-label={`${label}. Invite agents`}
       aria-haspopup="menu"
-      onClick={(e) => openInviteMenu(e.currentTarget)}
+      onClick={(e) => openInviteMenu(project.id, e.currentTarget)}
     >
-      {agents.slice(0, MAX_HEADER_AVATARS).map((id) => (
-        <AvById key={id} id={id} size="s16" />
-      ))}
+      {avatars}
       {!agents.length && <Icon name="plug" size="sm" />}
     </button>
   )

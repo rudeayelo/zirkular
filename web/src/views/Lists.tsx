@@ -1,10 +1,9 @@
-import { isPersonalId } from '../mock/personal/logic'
-import { MockPill } from '../mock/MockPill'
-import { ProjectIcon } from '../mock/personal/ProjectIcon'
+import { ProjectIcon } from '../ui/ProjectIcon'
 import { Fragment } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Link } from 'react-router'
-import { issuesOf, projectEpics, projectIssues, sortedProjects } from '../replica/select'
+import { projectsPersonalFirst } from '../replica/personal'
+import { issuesOf, projectEpics, projectIssues } from '../replica/select'
 import { useReplica } from '../replica/store'
 import { useSession } from '../session'
 import { NewIssueButton, Topbar } from '../shell/Topbar'
@@ -34,6 +33,8 @@ export function MyIssues() {
 
 export function Projects() {
   const view = useReplica((s) => s.view)
+  const me = useSession((s) => s.member!.id)
+  const projects = projectsPersonalFirst(view, me)
   return (
     <>
       <Topbar
@@ -51,14 +52,14 @@ export function Projects() {
       <div className="content">
         <div className="page">
           <div className="m-list">
-            {sortedProjects(view).map((p, k, all) => (
+            {projects.map((p, k) => (
               <Fragment key={p.id}>
                 <ProjectItem project={p} />
                 {/* The personal project is its own group at the top, set apart from the shared ones. */}
-                {isPersonalId(p.id) && k < all.length - 1 && <div className="m-div" role="separator" />}
+                {p.owner_id === me && k < projects.length - 1 && <div className="m-div" role="separator" />}
               </Fragment>
             ))}
-            {!sortedProjects(view).length && <div className="m-role">No projects yet.</div>}
+            {!projects.length && <div className="m-role">No projects yet.</div>}
           </div>
         </div>
       </div>
@@ -76,7 +77,7 @@ function ProjectItem({ project: p }: { project: Project }) {
       <span className="proj-icon"><ProjectIcon id={p.id} /></span>
       <span>
         <span className="m-name">
-          {p.name} {isPersonalId(p.id) && <MockPill issue="ZIR-20" />}
+          {p.name}
         </span>
         <div className="m-role">{projectEpics(view, p.id).length} epics</div>
       </span>

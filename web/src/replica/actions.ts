@@ -266,6 +266,21 @@ export async function renameProject(id: string, name: string): Promise<boolean> 
   )
 }
 
+/** Let an agent into a personal project. Only its owner can; the server says so otherwise and the change is undone. */
+export const inviteAgent = (projectId: string, member: string) => changeAgent(projectId, member, true)
+
+export const removeAgent = (projectId: string, member: string) => changeAgent(projectId, member, false)
+
+async function changeAgent(projectId: string, member: string, invite: boolean): Promise<boolean> {
+  const project = view().projects[projectId]
+  if (!project) return false
+  if ((project.agents ?? []).includes(member) === invite) return true
+  const kind = invite ? KIND.projectAgentInvited : KIND.projectAgentRemoved
+  return commit([localEvent(me(), kind, null, { id: projectId, member })], () =>
+    api.updateProjectAgents(projectId, invite ? { invite: [member] } : { remove: [member] }),
+  )
+}
+
 /** Make an epic. Resolves to its id once the server has made it, or `null` after a toast. */
 export async function createEpic(projectId: string, name: string, description = ''): Promise<string | null> {
   const standing = standingHandler()
