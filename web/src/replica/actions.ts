@@ -9,6 +9,7 @@ import { KIND } from './reducer'
 import { lockOwner, mayMoveTo, ownedMessage } from './ownership'
 import type { AnswerKind, Issue, Replica, Status } from './types'
 import type { NewIssue } from '../api'
+import { changePullRequests } from '../views/pullRequests/links'
 
 const me = () => useSession.getState().member!.id
 const view = () => useReplica.getState().view
@@ -22,6 +23,10 @@ function delta(issue: Issue, p: IssuePatch) {
   if (p.assignee_id !== undefined) d.assignee = { from: issue.assignee_id, to: p.assignee_id }
   if (p.epic_id !== undefined) d.epic = { from: issue.epic_id, to: p.epic_id }
   if (p.labels !== undefined) d.labels = { from: issue.labels, to: p.labels }
+  if (p.pull_requests) {
+    const to = changePullRequests(issue.pull_requests, p.pull_requests.add ?? [], p.pull_requests.remove ?? [])
+    if (to) d.pull_requests = { from: issue.pull_requests, to }
+  }
   return d
 }
 

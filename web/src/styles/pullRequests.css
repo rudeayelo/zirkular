@@ -1,0 +1,38 @@
+/* Pull requests: the rail section, the paste row, the mark on cards and rows. */
+.pr-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
+.pr-x{all:unset;box-sizing:border-box;flex:none;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--t4);cursor:pointer;opacity:0;transition:opacity .12s,background .12s}
+.pr-row:hover .pr-x,.pr-x:focus-visible{opacity:1}
+.pr-x:hover{background:var(--hover);color:var(--t1)}
+.pr-x:focus-visible,.pr-plus:focus-visible,.pr-add:focus-visible{outline:2px solid #8e8e98;outline-offset:1px}
+.pr-plus{all:unset;box-sizing:border-box;margin-left:auto;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--t3);cursor:pointer}
+.pr-plus:hover{background:var(--hover);color:var(--t1)}
+.pr-row{display:flex;align-items:center;gap:2px;min-width:0;border-radius:7px}
+.pr-row:hover{background:var(--hover)}
+.pr-link{display:flex;align-items:center;gap:7px;flex:1;min-width:0;height:30px;padding:0 8px;color:var(--t1);text-decoration:none}
+.pr-link .pr-title{flex:1;color:var(--t1)}
+.pr-link .i{flex:none;color:var(--t3)}
+.pr-out{opacity:0;transition:opacity .12s;width:12px!important;height:12px!important}
+.pr-row:hover .pr-out{opacity:1}
+.pr-add{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 8px;width:100%;border-radius:7px;color:var(--t3);font-size:13px;cursor:pointer}
+.pr-add:hover{background:var(--hover);color:var(--t1)}
+.pr-add .i{color:var(--t4)}
+.pr-paste{padding:2px 0 0}
+.pr-paste input{display:block;width:100%;height:30px;border:1px solid var(--line2);border-radius:7px;padding:0 9px;font:13px var(--font);color:var(--t1);background:#fff;transition:border-color .15s,box-shadow .15s}
+.pr-paste input:focus{outline:0;border-color:#c9c9cf;box-shadow:0 0 0 3px #f1f1f3}
+.pr-paste input::placeholder{color:var(--t4)}
+.pr-error{padding:4px 2px 0;font-size:12px;color:var(--t2)}
+.pr-ev{color:var(--t1);font-weight:500;text-decoration:none}
+.pr-ev:hover{text-decoration:underline;text-underline-offset:2px}
+.pr-mark{display:inline-flex;align-items:center;gap:4px;height:20px;color:var(--t3);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.pr-mark .i{width:12px;height:12px}
+@media (max-width:760px){
+  .pr-link{height:44px}
+  .pr-x{width:44px;height:44px;opacity:1}
+  .pr-plus{width:44px;height:44px;margin:-10px -8px -10px auto}
+  .pr-add{height:44px}
+  .pr-paste input{height:44px;font-size:16px}
+  .pr-out{display:none}
+}
+@media (hover:none) and (pointer:coarse){
+  .pr-x{opacity:1}
+}

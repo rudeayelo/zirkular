@@ -47,6 +47,8 @@ export type IssuePatch = {
   assignee_id?: string | null
   epic_id?: string | null
   labels?: string[]
+  /** Links to add and to remove, by URL. */
+  pull_requests?: { add?: string[]; remove?: string[] }
 }
 
 /** The body of `POST /api/issues`. */

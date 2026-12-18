@@ -12,6 +12,7 @@ const issue = (n: number, title: string, updated: number): Issue => ({
   status: 'todo',
   assignee_id: null,
   labels: [],
+  pull_requests: [],
   rank: 'V',
   creator_id: 'u',
   created_at: 0,

@@ -1,51 +1,45 @@
 import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
-import { RailSection } from '../../views/issue/Rail'
-import { AvLink, NameLink } from '../../ui/people'
+import { useReplica } from '../../replica/store'
 import { Icon } from '../../ui/icons'
-import { abs, rel } from '../../ui/time'
-import { MockPill } from '../MockPill'
+import { RailSection } from '../issue/Rail'
 import { linkPullRequest, unlinkPullRequest } from './actions'
-import { GithubMark, RIcon } from './icons'
-import { parsePullRequest } from './pullRequests'
-import { useRelations, type PrNote } from './store'
-import './relations.css'
+import { GithubMark, PrIcon } from './icons'
+import { describePullRequest, normalizePullRequest } from './links'
+import '../../styles/pullRequests.css'
 
-const MOCK_ISSUE = 'ZIR-22'
-const NO_PRS: never[] = []
+const NO_PRS: string[] = []
 
 /** Which issue's paste row is open. The phone's More sheet opens it for a section that is hidden while empty. */
 const usePasteRow = create<{ issue: string | null }>(() => ({ issue: null }))
 export const openPasteRow = (issue: string) => usePasteRow.setState({ issue })
 
-/** The rail section "Pull requests": paste a URL, it renders from the URL alone. On a phone it shows only with links or while pasting. */
+/** The rail section "Pull requests": paste a URL, it shows from the URL alone. On a phone it shows only with links or while pasting. */
 export function PullRequestsRail({ issueKey, hideEmpty }: { issueKey: string; hideEmpty?: boolean }) {
-  const prs = useRelations((s) => s.prs[issueKey] ?? NO_PRS)
+  const urls = useReplica((s) => s.view.issues[issueKey]?.pull_requests ?? NO_PRS)
   const adding = usePasteRow((s) => s.issue === issueKey)
   const setAdding = (open: boolean) => usePasteRow.setState((s) => (open ? { issue: issueKey } : s.issue === issueKey ? { issue: null } : s))
-  if (hideEmpty && !prs.length && !adding) return null
+  if (hideEmpty && !urls.length && !adding) return null
   return (
     <RailSection
       title="Pull requests"
       aside={
-        <>
-          <MockPill issue={MOCK_ISSUE} />
-          {prs.length > 0 && !adding && (
-            <button className="rl-plus" aria-label="Link a pull request" title="Link a pull request" onClick={() => setAdding(true)}>
-              <Icon name="plus" size="sm" />
-            </button>
-          )}
-        </>
+        urls.length > 0 &&
+        !adding && (
+          <button className="pr-plus" aria-label="Link a pull request" title="Link a pull request" onClick={() => setAdding(true)}>
+            <Icon name="plus" size="sm" />
+          </button>
+        )
       }
     >
-      {prs.map((p) => (
-        <PrRow key={p.url} issueKey={issueKey} url={p.url} />
+      {urls.map((url) => (
+        <PrRow key={url} issueKey={issueKey} url={url} />
       ))}
       {adding ? (
         <PasteRow issueKey={issueKey} onClose={() => setAdding(false)} />
       ) : (
-        !prs.length && (
-          <button className="rl-add-row" onClick={() => setAdding(true)}>
+        !urls.length && (
+          <button className="pr-add" onClick={() => setAdding(true)}>
             <Icon name="plus" size="sm" />
             Link a pull request
           </button>
@@ -56,16 +50,15 @@ export function PullRequestsRail({ issueKey, hideEmpty }: { issueKey: string; hi
 }
 
 function PrRow({ issueKey, url }: { issueKey: string; url: string }) {
-  const pr = parsePullRequest(url)
-  if (!pr) return null
+  const pr = describePullRequest(url)
   return (
-    <div className="rl-rel-row">
-      <a className="rl-rel-link rl-pr" href={pr.url} target="_blank" rel="noopener noreferrer" title={pr.url}>
-        {pr.github ? <GithubMark /> : <RIcon name="git-pull-request" />}
-        <span className="rl-title">{pr.label}</span>
-        <RIcon name="external-link" className="rl-out" />
+    <div className="pr-row">
+      <a className="pr-link" href={pr.url} target="_blank" rel="noopener noreferrer" title={pr.url}>
+        {pr.github ? <GithubMark /> : <PrIcon name="git-pull-request" />}
+        <span className="pr-title">{pr.label}</span>
+        <PrIcon name="external-link" className="pr-out" />
       </a>
-      <button className="rl-x" onClick={() => unlinkPullRequest(issueKey, pr.url)} aria-label={`Remove ${pr.label}`} title="Remove">
+      <button className="pr-x" onClick={() => void unlinkPullRequest(issueKey, pr.url)} aria-label={`Remove ${pr.label}`} title="Remove">
         <Icon name="x" size="sm" />
       </button>
     </div>
@@ -82,12 +75,10 @@ function PasteRow({ issueKey, onClose }: { issueKey: string; onClose: () => void
     if (!raw.trim()) return onClose()
     const problem = linkPullRequest(issueKey, raw)
     if (problem) return setError(problem)
-    setText('')
-    setError(null)
     onClose()
   }
   return (
-    <div className="rl-paste">
+    <div className="pr-paste">
       <input
         ref={ref}
         value={text}
@@ -101,7 +92,7 @@ function PasteRow({ issueKey, onClose }: { issueKey: string; onClose: () => void
         }}
         onPaste={(e) => {
           const pasted = e.clipboardData.getData('text')
-          if (parsePullRequest(pasted)) {
+          if (normalizePullRequest(pasted)) {
             e.preventDefault()
             submit(pasted)
           }
@@ -119,28 +110,10 @@ function PasteRow({ issueKey, onClose }: { issueKey: string; onClose: () => void
         }}
       />
       {error && (
-        <div className="rl-error" role="alert">
+        <div className="pr-error" role="alert">
           {error}
         </div>
       )}
-    </div>
-  )
-}
-
-/** "Unai linked PR uesteibar/zirkular #12" line, in the activity of the issue. */
-export function PrLine({ note: n }: { note: PrNote }) {
-  return (
-    <div className="ev">
-      <AvLink id={n.actor} />
-      <span className="ev-in">
-        <NameLink id={n.actor} /> {n.verb} PR{' '}
-        <a className="rl-ev-pr" href={n.url} target="_blank" rel="noopener noreferrer">
-          {n.label}
-        </a>{' '}
-        <span className="t" data-tip={abs(n.at)}>
-          · {rel(n.at)}
-        </span>
-      </span>
     </div>
   )
 }
