@@ -13,8 +13,12 @@
 html,body{margin:0;height:100%}
 body{font:13px/1.45 var(--font);color:var(--t1);background:var(--bg);-webkit-font-smoothing:antialiased;caret-color:var(--t1)}
 ::selection{background:#dcdce2}
-*{scrollbar-width:thin;scrollbar-color:#d6d6db transparent}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d6d6db;border-radius:10px;border:3px solid #fff}
+/* Where ::-webkit-scrollbar exists it does the styling (Chromium ignores it once scrollbar-width is set), and the arrow buttons stay hidden. */
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:#d6d6db transparent}}
+::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:#d6d6db;border-radius:10px;border:3px solid #fff}
 :focus{outline:none}
 :focus-visible{outline:2px solid #8e8e98;outline-offset:2px;border-radius:5px}
 a{color:inherit}
@@ -204,7 +208,7 @@ body.panning,body.panning *{cursor:grabbing!important}
 .filter-chip.on{background:var(--sel);border-color:var(--t3);color:var(--t1)}
 .filter-chip.on .i{color:var(--t1)}
 .filter-chip:focus-visible{outline:2px solid #8e8e98}
-.claim-line{padding:0 8px 8px;margin-top:-4px;font-size:12px;color:var(--t3);line-height:1.5}
+.claim-line{padding:0 8px 8px;margin-top:-4px;font-size:12px;color:var(--t3);line-height:1.5;text-wrap:balance}
 .claim-text em{font-style:normal;margin-left:6px;padding:0 5px;border-radius:4px;background:var(--hover);color:var(--t4);font-size:11px}
 .claim-line.stale .claim-text{color:var(--t4)}
 .claim-release{all:unset;cursor:pointer;color:var(--t2);font-size:12px;border-radius:4px;padding:0 3px;margin-left:6px;text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:2px}
@@ -261,7 +265,7 @@ button.chip:focus-visible{outline:2px solid #8e8e98;outline-offset:1px}
 .menu.mmention{width:220px}
 .menu-scrim{position:fixed;inset:0;z-index:79;background:rgba(24,24,27,.18);animation:fade .16s var(--ease)}
 .menu.msheet{left:8px!important;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));top:auto!important;width:auto;max-width:none;border-radius:16px;animation:up .26s var(--ease)}
-.msheet-h{font-weight:600;font-size:15px;padding:14px 16px 4px}
+.msheet-h{font-weight:600;font-size:15px;padding:14px 16px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .msheet .menu-search{height:46px;margin:6px 10px;border:1px solid var(--line2);border-radius:10px;border-bottom-width:1px}
 .msheet .menu-search input{font-size:16px}
 .msheet .menu-list{max-height:52dvh;padding:4px 8px 10px}
