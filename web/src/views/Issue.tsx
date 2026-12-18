@@ -25,8 +25,11 @@ import { activityItems, type ActivityItem } from './activity'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
+import { copyBranchName } from '../ctxmenu/actions'
+import { IconMore } from '../ui/icons-more'
 
 const MORE_COPY = 'copy-link'
+const MORE_BRANCH = 'copy-branch'
 const MORE_PAUSE = 'pause'
 const MORE_DELETE = 'delete'
 const PAUSE_TIP = 'Agents get issue.paused in their feed and stop working on it.'
@@ -278,6 +281,7 @@ export function Issue() {
       search: false,
       items: [
         { id: MORE_COPY, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
+        { id: MORE_BRANCH, label: 'Copy branch name', lead: <IconMore name="git-branch" size="sm" /> },
         ...(phone && canPause
           ? [{ id: MORE_PAUSE, label: paused ? 'Resume issue' : 'Pause issue', lead: <Icon name={paused ? 'play' : 'pause'} size="sm" /> }]
           : []),
@@ -286,6 +290,7 @@ export function Issue() {
       selected: () => [],
       onPick: (id) => {
         if (id === MORE_COPY) copyLink()
+        else if (id === MORE_BRANCH) void copyBranchName(issue.key)
         else if (id === MORE_PAUSE) pause()
         else if (id === MORE_DELETE) remove()
       },

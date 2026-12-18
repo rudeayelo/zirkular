@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { useReplica } from '../replica/store'
+import { ContextMenuHost } from '../ctxmenu/ContextMenu'
 import { closeMenu, MenuHost } from '../ui/menu'
 import { Tooltips } from '../ui/tooltip'
 import { ToastView } from '../ui/toast-view'
@@ -53,6 +54,7 @@ export function Shell() {
       <NewEpicHost />
       <DeleteEpicHost />
       <MenuHost />
+      <ContextMenuHost />
       <Tooltips />
       <ToastView />
     </>

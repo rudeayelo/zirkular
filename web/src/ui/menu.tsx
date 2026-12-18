@@ -79,12 +79,13 @@ export const menuIsOpen = (kind?: MenuConfig['kind']) => {
   return !!m && (!kind || m.kind === kind)
 }
 
-function filtered(m: OpenMenu): MenuItem[] {
-  const q = m.q.toLowerCase().trim()
+/** The rows a typed filter leaves, plus "Create …" when `onCreate` is set and nothing matches the text exactly. */
+export function filterItems(m: MenuConfig, text: string): MenuItem[] {
+  const q = text.toLowerCase().trim()
   const base = m.itemsNow ? m.itemsNow() : m.items
   const items = base.filter((x) => !q || x.label.toLowerCase().includes(q))
   if (m.onCreate && q && !base.some((x) => x.label.toLowerCase() === q)) {
-    items.push({ id: '__create', label: m.createLabel ? m.createLabel(m.q.trim()) : `Create label “${m.q.trim()}”`, lead: <Icon name="plus" size="sm" />, create: true })
+    items.push({ id: '__create', label: m.createLabel ? m.createLabel(text.trim()) : `Create label “${text.trim()}”`, lead: <Icon name="plus" size="sm" />, create: true })
   }
   return items
 }
@@ -111,7 +112,7 @@ function MenuView({ menu }: { menu: OpenMenu }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null)
   const sheet = isMobile() && menu.kind !== 'mention'
-  const items = filtered(menu)
+  const items = filterItems(menu, menu.q)
   const active = Math.min(menu.active, Math.max(0, items.length - 1))
   const live = new Set(menu.selected())
 
@@ -230,26 +231,7 @@ function MenuView({ menu }: { menu: OpenMenu }) {
             return (
               <div key={x.id}>
                 {head}
-                <div
-                  className={'mi' + (k === active && !sheet ? ' active' : '') + (x.disabled ? ' dis' : '')}
-                  role="option"
-                  aria-selected={on}
-                  aria-disabled={x.disabled || undefined}
-                  data-tip={x.disabled ? x.reason : undefined}
-                  onClick={(e) => {
-                    e.preventDefault()
-                    pick(menu, x)
-                  }}
-                >
-                  {menu.multi && <span className={'mcheck' + (on ? ' on' : '')}>{on && <Icon name="check" />}</span>}
-                  <span className="mi-lead">{x.lead}</span>
-                  <span className="mi-l">{x.label}</span>
-                  {!menu.multi && on ? (
-                    <Icon name="check" size="sm" className="mi-on" />
-                  ) : x.hint && !menu.q ? (
-                    <span className="mi-hint">{x.hint}</span>
-                  ) : null}
-                </div>
+                <MenuRow item={x} on={on} multi={!!menu.multi} active={k === active && !sheet} showHint={!menu.q} onPick={() => pick(menu, x)} />
               </div>
             )
           })}
@@ -258,5 +240,48 @@ function MenuView({ menu }: { menu: OpenMenu }) {
       </div>
     </>,
     document.body,
+  )
+}
+
+/** One row of a picker: the check or checkbox, the lead, the label, and the hint when nothing is typed. */
+export function MenuRow({
+  item: x,
+  on,
+  multi,
+  active,
+  showHint,
+  onPick,
+  onHover,
+}: {
+  item: MenuItem
+  on: boolean
+  multi: boolean
+  active: boolean
+  showHint: boolean
+  onPick: () => void
+  onHover?: () => void
+}) {
+  return (
+    <div
+      className={'mi' + (active ? ' active' : '') + (x.disabled ? ' dis' : '')}
+      role="option"
+      aria-selected={on}
+      aria-disabled={x.disabled || undefined}
+      data-tip={x.disabled ? x.reason : undefined}
+      onPointerMove={onHover}
+      onClick={(e) => {
+        e.preventDefault()
+        onPick()
+      }}
+    >
+      {multi && <span className={'mcheck' + (on ? ' on' : '')}>{on && <Icon name="check" />}</span>}
+      <span className="mi-lead">{x.lead}</span>
+      <span className="mi-l">{x.label}</span>
+      {!multi && on ? (
+        <Icon name="check" size="sm" className="mi-on" />
+      ) : x.hint && showHint ? (
+        <span className="mi-hint">{x.hint}</span>
+      ) : null}
+    </div>
   )
 }

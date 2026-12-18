@@ -750,3 +750,4 @@ a.pick{text-decoration:none}
   .btn.icon-only-m .lbl{display:none}
   .btn.icon-only-m{width:32px;padding:0;justify-content:center}
 }
+.mock-pill{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:9px;border:1px dashed var(--border-strong,#bbb);color:var(--text-3,#888);font-size:11px;font-weight:500;white-space:nowrap}
