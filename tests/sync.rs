@@ -173,8 +173,10 @@ async fn every_event_is_one_message_in_order_even_for_one_command() {
     let mut sse = server.open("/api/sync?after=0", "").await;
     server.write(project_json("AA")).await;
     server.write(project_json("BB")).await;
-    let seqs: Vec<_> = sse.messages_until(3).await.iter().map(|m| m.0).collect();
-    assert_eq!(seqs, vec![1, 2, 3]); // the agent joining, its personal project, the first project
+    let messages = sse.messages_until(4).await;
+    let seqs: Vec<_> = messages.iter().map(|m| m.0).take(4).collect();
+    // the agent joining, its personal project, the first project, the second project
+    assert_eq!(seqs, vec![1, 2, 3, 4]);
     assert_eq!(sse.messages()[0].1["actor"], json!("system"));
 }
 
