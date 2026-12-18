@@ -168,15 +168,21 @@ async fn update_project(
         invite,
         remove,
     } = json_body(body)?;
-    let mut events = state
-        .apply(
-            &me,
-            Command::UpdateProject {
-                id: id.clone(),
-                name,
-            },
-        )
-        .await?;
+    // A request that only changes agents is not a rename: it must not be refused as one.
+    let only_agents = name.is_none() && !(invite.is_empty() && remove.is_empty());
+    let mut events = if only_agents {
+        Vec::new()
+    } else {
+        state
+            .apply(
+                &me,
+                Command::UpdateProject {
+                    id: id.clone(),
+                    name,
+                },
+            )
+            .await?
+    };
     // The agents of a personal project, one command each, in this order.
     let project_id = read_project(&state, &me.id, &id).await?.id;
     let agents = invite
