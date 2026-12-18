@@ -43,6 +43,7 @@ function Section({ issueKey, hideEmpty }: { issueKey: string; hideEmpty: boolean
   return (
     <RailSection
       title="Pull requests"
+      className={hideEmpty ? 'pr-phone' : undefined}
       aside={
         urls.length > 0 &&
         !adding && (
