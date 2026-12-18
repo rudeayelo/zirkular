@@ -1001,3 +1001,18 @@ button.chip[data-menu-open]{background:var(--hover);border-color:#cfcfd5}
   :is(.row,.m-row,.rl-sub-row):active{background:var(--wash)}
   :is(.nav-item,.icon-btn,button.chip):active{background:var(--hover)}
 }
+
+/* ZIR-40 all projects: the lane "+", the project icon by a card's key, and project groups in the list. */
+.lane-bar{position:sticky;left:var(--pad);display:inline-flex;align-items:center;gap:2px;margin-left:-8px}
+.lane-bar .lane-in{position:static;margin-left:0}
+.lane-add{margin-left:0;width:26px;height:26px;border:0;background:none;color:var(--t3);opacity:0;transition:opacity .12s}
+.lane-h:hover .lane-add,.lane-add:focus-visible{opacity:1}
+.lane-add:hover{background:var(--hover);color:var(--t1)}
+.kcard .key{display:inline-flex;align-items:center;gap:5px}
+.kcard .key .i{width:12px;height:12px;color:var(--t3)}
+#list > .lane-h{height:36px;margin:16px 10px 4px;padding:0 6px 0 0;border-top:0;align-items:center}
+#list > .lane-h:first-of-type{margin-top:4px}
+#list > .lane-h .lane-bar,#list > .lane-h .lane-in{position:static;margin-left:0}
+@media (max-width:760px){#list > .lane-h{margin-left:8px;margin-right:8px}}
+.lane-add{position:relative}
+@media (hover:none) and (pointer:coarse){.lane-add{opacity:1;width:34px;height:34px}.lane-add::after{content:'';position:absolute;inset:-5px}}
