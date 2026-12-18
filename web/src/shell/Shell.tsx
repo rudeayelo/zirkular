@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { useReplica } from '../replica/store'
+import { ContextMenuHost } from '../ctxmenu/ContextMenu'
+import { PersonalProjectHost } from '../mock/personal/PersonalProject'
 import { closeMenu, MenuHost } from '../ui/menu'
 import { Tooltips } from '../ui/tooltip'
 import { ToastView } from '../ui/toast-view'
@@ -55,6 +57,8 @@ export function Shell() {
       <DeleteEpicHost />
       <RelationsHost />
       <MenuHost />
+      <ContextMenuHost />
+      <PersonalProjectHost />
       <Tooltips />
       <ToastView />
     </>

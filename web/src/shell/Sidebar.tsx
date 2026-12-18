@@ -17,6 +17,8 @@ import type { Epic, Project } from '../replica/types'
 import { useEpicUi } from './epics'
 import { EpicRenameRow, openEpicMenu } from './EpicUi'
 import { openProjectMenu, useRowMenu } from './projectMenu'
+import { isPersonalId } from '../mock/personal/logic'
+import { PersonalProjectRow } from '../mock/personal/PersonalProject'
 
 /** A counter that nudges whenever its number changes. */
 export function Count({ n }: { n: number }) {
@@ -187,6 +189,7 @@ export function Sidebar() {
         <Icon name="user-round" />
         <span>My issues</span>
       </Link>
+      <PersonalProjectRow />
       <div className="side-sec">
         <SectionToggle id={SECTION_PROJECTS}>
           <Link className={'side-sec-link' + (on(path.projects, true) ? ' on' : '')} to={path.projects}>
@@ -202,7 +205,7 @@ export function Sidebar() {
           <Icon name="plus" size="sm" />
         </button>
       </div>
-      {!sectionsClosed[SECTION_PROJECTS] && sortedProjects(view).map((p, k, all) => {
+      {!sectionsClosed[SECTION_PROJECTS] && sortedProjects(view).filter((p) => !isPersonalId(p.id)).map((p, k, all) => {
         // Until the user folds one: the project on screen is open, or the first when none is.
         const current = on(path.project(p.id), true)
         const open = projOpen[p.id] ?? (current || (k === 0 && !all.some((q) => on(path.project(q.id), true))))

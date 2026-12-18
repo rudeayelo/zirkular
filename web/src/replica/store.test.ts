@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as idb from './idb'
 import { applyEvents } from './reducer'
+import { setStanding, setStandingHandler, standingEvents } from './standing'
 import { commit, localEvent, receiveEvents, useReplica } from './store'
 import { EMPTY_REPLICA, type LogEvent } from './types'
 
@@ -73,5 +74,51 @@ describe('an event this build cannot reduce', () => {
     expect(cleared).toHaveBeenCalled()
     expect(saved).not.toHaveBeenCalled()
     vi.useRealTimers()
+  })
+})
+
+describe('standing data', () => {
+  const kept: LogEvent[] = []
+  beforeEach(() => {
+    kept.length = 0
+    setStandingHandler({
+      claims: (events) => events.every((e) => e.issue_key === 'ZIR-1'),
+      accept: (events) => {
+        kept.push(...events)
+        setStanding([...standingEvents(), ...events], false)
+      },
+      ownsProject: () => false,
+      createIssue: () => '',
+      createEpic: () => '',
+    })
+    const base = applyEvents(EMPTY_REPLICA, [created])
+    useReplica.setState({ base, view: base, overlays: [], phase: 'ready' })
+  })
+  afterEach(() => {
+    setStandingHandler(null)
+    setStanding([])
+  })
+
+  it('keeps a claimed write on the client, which shows it and never sends it', async () => {
+    const send = vi.fn(() => Promise.resolve({ events: [] }))
+    const ok = await commit(
+      [
+        localEvent('u1', 'issue.updated', 'ZIR-1', {
+          title: { from: 'First', to: 'Second' },
+        }),
+      ],
+      send,
+    )
+    expect(ok).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    expect(kept).toHaveLength(1)
+    expect(title()).toBe('Second')
+  })
+
+  it('shows standing events again after the replica reloads', () => {
+    setStanding([{ ...retitled(0) }])
+    expect(title()).toBe('Second')
+    setStanding([])
+    expect(title()).toBe('First')
   })
 })

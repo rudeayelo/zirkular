@@ -1,0 +1,64 @@
+/* the personal project: its sidebar row and the invite dialog */
+.personal-row .nav-item {
+  gap: 8px;
+}
+.personal-row .nav-name {
+  flex: 1;
+  min-width: 0;
+}
+.personal-row .mock-pill {
+  flex: none;
+  transition: opacity 0.12s;
+}
+/* the menu button takes the pill's place while the row is pointed at */
+.personal-row:hover .mock-pill,
+.personal-row:focus-within .mock-pill {
+  opacity: 0;
+}
+.personal-sep {
+  height: 6px;
+}
+.confirm-body h3 .mock-pill {
+  margin-left: 6px;
+  vertical-align: 2px;
+}
+.invite-agents {
+  padding: 0 10px 8px;
+  max-height: 46vh;
+  overflow: auto;
+}
+.invite-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 38px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--t1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.invite-agent:hover {
+  background: var(--hover);
+}
+.invite-agent:focus-visible {
+  outline: 0;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1.5px var(--line2);
+}
+.invite-agent-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .invite-agent {
+    height: 48px;
+  }
+}

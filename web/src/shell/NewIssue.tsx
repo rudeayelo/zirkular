@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
+import { personalProject } from '../mock/personal/PersonalProject'
 import { createIssue } from '../replica/actions'
 import { sortedProjects, STATUS_LABEL } from '../replica/select'
 import { useReplica } from '../replica/store'
@@ -24,7 +25,8 @@ type ModalMenu = 'status' | 'assignee' | 'project' | 'epic' | 'labels'
 function useOrigin() {
   const { pathname } = useLocation()
   const view = useReplica((s) => s.view)
-  const first = sortedProjects(view)[0]?.id ?? ''
+  // Outside a project the issue goes to the personal one, when there is one.
+  const first = personalProject(view.projects)?.id ?? sortedProjects(view)[0]?.id ?? ''
   const proj = matchPath('/project/:id/*', pathname)
   const epic = matchPath('/project/:id/epic/:epicId', pathname)
   const issue = matchPath('/issue/:key', pathname)

@@ -1,0 +1,23 @@
+/* the issue context menu: the root, the submenu hung from it, and the phone sheet */
+.menu.ctx{width:224px;z-index:81;animation:ctxin .12s var(--ease)}
+.menu.ctx-sub{width:248px;z-index:82;animation:ctxsub .12s var(--ease);transform-origin:left top}
+.menu.ctx-sub.to-left{transform-origin:right top}
+@keyframes ctxin{from{opacity:0;transform:scale(.97)}}
+@keyframes ctxsub{from{opacity:0;transform:translateX(-4px)}}
+.menu.ctx-sub.to-left{animation-name:ctxsubl}
+@keyframes ctxsubl{from{opacity:0;transform:translateX(4px)}}
+.ctx-list{max-height:none;overflow:visible}
+.ctx-group + .ctx-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}
+.ctx .mi.open:not(.active){background:var(--wash)}
+.ctx-chev{color:var(--t4);margin-right:-2px}
+.ctx-foot{display:flex;justify-content:flex-end;padding:6px 10px 8px;border-top:1px solid var(--line)}
+.ctx-q{outline:0}
+/* sheet: the picker replaces the list, with a way back */
+.menu.msheet.ctx-hidden{display:none}
+.ctx.msheet .ctx-list{padding:4px 8px 6px}
+.ctx.msheet .ctx-foot{justify-content:flex-start;padding:8px 16px calc(10px + env(safe-area-inset-bottom) * 0)}
+.ctx-back{display:flex;align-items:center;gap:6px;padding:8px 10px 0 6px}
+.ctx-back-b{display:grid;place-items:center;width:44px;height:44px;margin:-8px 0 -8px 0;border:0;background:none;color:var(--t2);border-radius:10px;cursor:pointer}
+.ctx-back-b:active{background:var(--hover)}
+.menu.ctx.msheet{z-index:82}
+.menu.ctx.msheet,.menu.ctx-sub.msheet{width:auto;animation:up .26s var(--ease)}

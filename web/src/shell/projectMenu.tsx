@@ -1,4 +1,6 @@
 import { useRef } from 'react'
+import { isPersonalId } from '../mock/personal/logic'
+import { openPersonalMenu } from '../mock/personal/PersonalProject'
 import { Icon } from '../ui/icons'
 import { useReplica } from '../replica/store'
 import { openMenu } from '../ui/menu'
@@ -13,6 +15,8 @@ const PRESS_SLOP_PX = 8
 
 /** The menu of one project row: Rename and Delete project…, anchored at `anchor`. */
 export function openProjectMenu(id: string, anchor: Element) {
+  const personal = useReplica.getState().view.projects[id]
+  if (personal && isPersonalId(id)) return openPersonalMenu(personal, anchor)
   openMenu(anchor, {
     sig: 'project-' + id,
     kind: 'pick',

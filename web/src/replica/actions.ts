@@ -2,6 +2,7 @@ import { api, ApiError, type IssuePatch } from '../api'
 import { useSession } from '../session'
 import { showToast } from '../ui/toast'
 import { commit, commitAfter, localEvent, receiveEvents, useReplica } from './store'
+import { standingHandler } from './standing'
 import { projectIssues } from './select'
 import { planMove, type Drop } from './move'
 import { KIND } from './reducer'
@@ -225,6 +226,8 @@ export async function moveIssue(key: string, drop: Drop): Promise<boolean> {
 
 /** Create an issue. Resolves to its key once the server has made it, or `null` after a toast. */
 export async function createIssue(input: NewIssue): Promise<string | null> {
+  const standing = standingHandler()
+  if (standing?.ownsProject(input.project_id)) return standing.createIssue(input)
   try {
     for (const name of input.labels ?? []) {
       if (view().labels.includes(name)) continue
@@ -265,6 +268,8 @@ export async function renameProject(id: string, name: string): Promise<boolean> 
 
 /** Make an epic. Resolves to its id once the server has made it, or `null` after a toast. */
 export async function createEpic(projectId: string, name: string, description = ''): Promise<string | null> {
+  const standing = standingHandler()
+  if (standing?.ownsProject(projectId)) return standing.createEpic(projectId, name.trim(), description.trim())
   try {
     const { epic, events } = await api.createEpic(projectId, { name: name.trim(), description: description.trim() })
     receiveEvents(events)

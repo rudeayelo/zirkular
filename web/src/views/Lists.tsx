@@ -1,3 +1,6 @@
+import { isPersonalId } from '../mock/personal/logic'
+import { MockPill } from '../mock/MockPill'
+import { IconMore } from '../ui/icons-more'
 import { useShallow } from 'zustand/react/shallow'
 import { Link } from 'react-router'
 import { issuesOf, projectEpics, projectIssues, sortedProjects } from '../replica/select'
@@ -65,11 +68,11 @@ function ProjectItem({ project: p }: { project: Project }) {
   const open = projectIssues(view, p.id).filter((i) => i.status !== 'done' && i.status !== 'canceled').length
   return (
     <Link className="m-row proj" to={path.project(p.id)} {...menu}>
-      <span className="proj-icon">
-        <Icon name="box" />
-      </span>
+      <span className="proj-icon">{isPersonalId(p.id) ? <IconMore name="lock" /> : <Icon name="box" />}</span>
       <span>
-        <span className="m-name">{p.name}</span>
+        <span className="m-name">
+          {p.name} {isPersonalId(p.id) && <MockPill issue="ZIR-20" />}
+        </span>
         <div className="m-role">{projectEpics(view, p.id).length} epics</div>
       </span>
       <span className="m-stat">{open} open</span>

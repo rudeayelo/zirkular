@@ -6,7 +6,7 @@ import { useSession } from '../session'
 import type { Replica } from '../replica/types'
 import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
-import { openMenu, type MenuItem } from '../ui/menu'
+import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
 import { createEpicFor } from './epics'
 
 export type IssueMenuKind = 'status' | 'assignee' | 'epic' | 'labels'
@@ -71,14 +71,20 @@ const BOARD_CARD = '.kcard'
 
 export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element) {
   const anchor = button.closest(BOARD_CARD) ?? button
+  const cfg = issueMenuConfig(kind, key)
+  if (cfg) openMenu(anchor, cfg)
+}
+
+/** The picker of one property of one issue: what the rail, the rows and the context menu all open. */
+export function issueMenuConfig(kind: IssueMenuKind, key: string): MenuConfig | null {
   const live = () => useReplica.getState().view
   const issue = live().issues[key]
-  if (!issue) return
+  if (!issue) return null
   const sig = `${kind}:${key}`
   const common = { sig, kind: 'pick' as const }
   switch (kind) {
     case 'status':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Status',
         items: issueStatusItems(live(), key),
@@ -87,9 +93,9 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         placeholder: 'Change status…',
         shortcut: 'S',
         onPick: (v) => void updateIssue(key, { status: v as typeof issue.status }),
-      })
+      }
     case 'assignee':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Assignee',
         items: peopleItems(live()),
@@ -97,9 +103,9 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         placeholder: 'Assign to…',
         shortcut: 'A',
         onPick: (v) => void updateIssue(key, { assignee_id: v || null }),
-      })
+      }
     case 'epic':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Epic',
         items: epicItems(live(), issue.project_id),
@@ -110,9 +116,9 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         onCreate: (name) => void createEpicFor(issue.project_id, name, '', key),
         createLabel: (name) => `Create epic “${name}”`,
         startOnSelected: true,
-      })
+      }
     case 'labels':
-      return openMenu(anchor, {
+      return {
         ...common,
         title: 'Labels',
         multi: true,
@@ -123,6 +129,6 @@ export function openIssueMenu(kind: IssueMenuKind, key: string, button: Element)
         shortcut: 'L',
         onPick: (v) => void toggleLabel(key, v),
         onCreate: (name) => void createLabelAndAdd(key, name),
-      })
+      }
   }
 }
