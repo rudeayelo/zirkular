@@ -68,7 +68,8 @@ export function openPersonalMenu(project: Project, anchor: Element) {
     selected: () => [],
     onPick: (id) => {
       if (id === MENU_RENAME) useUi.getState().setRenaming(project.id)
-      else openInviteMenu(project.id, anchor)
+      // The menu closes right after this runs, and would close the picker with it.
+      else setTimeout(() => openInviteMenu(project.id, anchor))
     },
   })
 }
