@@ -39,11 +39,13 @@ function useOrigin() {
 
 export function NewIssue() {
   const opener = useUi((s) => s.newIssue)
-  return opener ? <Dialog status={opener.status ?? DEFAULT_STATUS} /> : null
+  return opener ? <Dialog status={opener.status ?? DEFAULT_STATUS} project={opener.project} /> : null
 }
 
-function Dialog({ status }: { status: Status }) {
-  const origin = useOrigin()
+function Dialog({ status, project: asked }: { status: Status; project?: string }) {
+  const found = useOrigin()
+  // A project lane asks for its own project; the epic of the page it opened from belongs to another one.
+  const origin = asked ? { project: asked, epic: null } : found
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const view = useReplica((s) => s.view)
@@ -77,7 +79,7 @@ function Dialog({ status }: { status: Status }) {
     if (!key) return setBusy(false)
     close()
     useUi.getState().setFlash(key)
-    if (!matchPath(`/project/${d.project}/*`, pathname)) void navigate(path.project(d.project))
+    if (!matchPath(`/project/${d.project}/*`, pathname) && !matchPath(path.all, pathname)) void navigate(path.project(d.project))
     showToast(`${key} created`)
   }
   const createRef = useRef(create)

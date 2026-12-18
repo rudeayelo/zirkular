@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import type { Status } from '../replica/types'
-import { GROUPINGS, type Grouping } from '../views/board/lanes'
+import { ALL_GROUPINGS, GROUPINGS, type Grouping } from '../views/board/lanes'
 
 export const MOBILE_MAX_WIDTH = 760
 export const isMobile = () => window.innerWidth <= MOBILE_MAX_WIDTH
@@ -20,6 +20,7 @@ export type TimelineOrder = 'newest' | 'oldest'
 
 export const LAYOUT_KEY = 'zk-layout'
 export const GROUP_KEY = 'zk-group'
+export const GROUP_ALL_KEY = 'zk-group-all'
 export type Layout = 'list' | 'board'
 
 /** Sidebar sections the user folded, by section id. */
@@ -56,6 +57,9 @@ type UiState = {
   /** How the board is split into lanes. */
   groupBy: Grouping
   setGroupBy: (by: Grouping) => void
+  /** The same for the all-projects page, where the rows start as projects. */
+  groupByAll: Grouping
+  setGroupByAll: (by: Grouping) => void
   /** Done starts collapsed; these are the scopes where it was opened. */
   doneOpen: Record<string, boolean>
   toggleDone: (key: string) => void
@@ -65,8 +69,8 @@ type UiState = {
   laneClosed: Record<string, boolean>
   toggleLane: (key: string) => void
   /** The new-issue dialog, with the status the opener asked for. */
-  newIssue: { status?: Status } | null
-  openNewIssue: (status?: Status) => void
+  newIssue: { status?: Status; project?: string } | null
+  openNewIssue: (status?: Status, project?: string) => void
   closeNewIssue: () => void
   /** The new-project dialog. */
   newProject: boolean
@@ -111,6 +115,11 @@ export const useUi = create<UiState>((set, get) => ({
     remember(GROUP_KEY, groupBy)
     set({ groupBy })
   },
+  groupByAll: ((g) => (ALL_GROUPINGS.find((x) => x === g) ?? 'project'))(stored(GROUP_ALL_KEY, 'project')),
+  setGroupByAll(groupByAll) {
+    remember(GROUP_ALL_KEY, groupByAll)
+    set({ groupByAll })
+  },
   doneOpen: {},
   toggleDone: (key) => set((s) => ({ doneOpen: { ...s.doneOpen, [key]: !s.doneOpen[key] } })),
   canceledOpen: {},
@@ -118,7 +127,7 @@ export const useUi = create<UiState>((set, get) => ({
   laneClosed: {},
   toggleLane: (key) => set((s) => ({ laneClosed: { ...s.laneClosed, [key]: !s.laneClosed[key] } })),
   newIssue: null,
-  openNewIssue: (status) => set({ newIssue: { status }, palette: false }),
+  openNewIssue: (status, project) => set({ newIssue: { status, project }, palette: false }),
   closeNewIssue: () => set({ newIssue: null }),
   newProject: false,
   setNewProject: (newProject) => set({ newProject, palette: false }),
