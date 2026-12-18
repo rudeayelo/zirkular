@@ -9,7 +9,7 @@ import { requestNewIssue } from '../../shell/Topbar'
 import { Chevron, Icon, StatusIcon } from '../../ui/icons'
 import { Av, AvById, useMember } from '../../ui/people'
 import { useUi } from '../../ui/state'
-import { abs, rel, useNow } from '../../ui/time'
+import { abs, shortDate, useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
@@ -78,7 +78,7 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
                 className="icon-btn"
                 data-act="new-issue"
                 data-status={s}
-                title={`New issue in ${STATUS_LABEL[s]}`}
+                data-tip={`New issue in ${STATUS_LABEL[s]}`}
                 aria-label={`New issue in ${STATUS_LABEL[s]}`}
                 onClick={() => requestNewIssue(s)}
               >
@@ -157,11 +157,6 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
   const label = STATUS_LABEL[issue.status as Status]
   const showEpic = !!epic && !hideEpic
   const hasMeta = !!issue.paused_by || waiting || showEpic || issue.labels.length > 0
-  const addLabel = (
-    <MenuButton kind="labels" issueKey={issue.key} className="chip add-chip" title="Add label (L)" label="Add label">
-      <Icon name="plus" />
-    </MenuButton>
-  )
   return (
     <div
       className="kcard"
@@ -173,20 +168,7 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
       }}
     >
       <div className="k-top">
-        <MenuButton
-          kind="status"
-          issueKey={issue.key}
-          className="hit st-btn"
-          title={`Status: ${label} (S)`}
-          label={`Status: ${label}. Change`}
-        >
-          <StatusIcon status={issue.status} />
-        </MenuButton>
         <span className="key">{issue.key}</span>
-        {!hasMeta && addLabel}
-        <span className="time" data-tip={'Updated ' + abs(issue.updated_at)}>
-          {rel(issue.updated_at)}
-        </span>
         <MenuButton
           kind="assignee"
           issueKey={issue.key}
@@ -198,7 +180,18 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
           <ClaimDot issue={issue} />
         </MenuButton>
       </div>
-      <div className="k-title">{issue.title}</div>
+      <div className="k-main">
+        <MenuButton
+          kind="status"
+          issueKey={issue.key}
+          className="hit st-btn"
+          title={`Status: ${label} (S)`}
+          label={`Status: ${label}. Change`}
+        >
+          <StatusIcon status={issue.status} />
+        </MenuButton>
+        <div className="k-title">{issue.title}</div>
+      </div>
       {hasMeta && (
         <div className="k-meta">
           {issue.paused_by && <PausedMark issue={issue} />}
@@ -215,9 +208,11 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
               {l}
             </MenuButton>
           ))}
-          {addLabel}
         </div>
       )}
+      <div className="k-upd" data-tip={abs(issue.updated_at)}>
+        Updated {shortDate(issue.updated_at)}
+      </div>
     </div>
   )
 }

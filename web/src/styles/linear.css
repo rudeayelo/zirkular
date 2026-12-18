@@ -86,7 +86,7 @@ button.disp-switch:focus-visible{outline:2px solid #8e8e98}
 
 @media (max-width:760px){
   .view-head{flex-wrap:nowrap;padding:8px 8px 6px 12px;gap:4px}
-  .view-head .tabs-scroll{flex:1 1 0;min-width:0}
+  .view-head .tabs-scroll{flex:1 1 0;min-width:0;margin-right:0;padding-right:24px}
   .btn.view-btn{width:44px;height:44px;padding:0;margin:-6px 0;justify-content:center;position:relative}
   .btn.view-btn .lbl{display:none}
   .btn.view-btn .i{width:18px;height:18px}
@@ -102,4 +102,55 @@ button.disp-switch:focus-visible{outline:2px solid #8e8e98}
   .sw{width:36px;height:20px;border-radius:10px}
   .sw::after{width:16px;height:16px}
   .sw.on::after{transform:translateX(16px)}
+}
+
+/* ZIR-33 items 9–11: list groups are inset gray bars, rows have no separators, keys are quiet sans. */
+.key{font:12px/1 var(--font);color:var(--t3);font-variant-numeric:tabular-nums;letter-spacing:0}
+.lgroup + .lgroup{margin-top:8px}
+.group-h{height:36px;margin:0 10px;padding:0 6px 0 8px;border:0;border-radius:8px;background:var(--side);gap:8px}
+.group-h .n{margin-left:2px}
+.group-fold{display:flex;align-items:center;gap:8px;color:var(--t1);min-width:0}
+button.group-fold{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;height:28px;cursor:pointer;border-radius:6px}
+button.group-fold:focus-visible{outline:2px solid #8e8e98;outline-offset:2px}
+.group-fold .chev,.group-fold > .i:first-child{color:var(--t3)}
+.group-h .group-add{margin-left:auto;width:26px;height:26px;border:0;background:none;color:var(--t3)}
+.group-h .group-add:hover{background:var(--hover);color:var(--t1)}
+.group-h .group-sum{margin-left:auto}
+.lgroup:has(.lrows.over) > .group-h{background:#efeff2}
+.row{grid-template-columns:58px 20px minmax(0,1fr) minmax(0,260px) 24px 48px;height:44px;padding:0 18px;border-bottom:0;column-gap:10px}
+.row .key{min-width:0}
+.r-title{font-weight:500;color:var(--t1)}
+.row .time{font-size:12px}
+
+/* claimed: a dotted ring around the avatar (ZIR-32) */
+.claim-ring{position:absolute;inset:-3px;border:1.5px dotted var(--t2);border-radius:50%;pointer-events:auto}
+.claim-ring::after{content:'';position:absolute;inset:-3px}
+.av-btn:has(.av.agent) .claim-ring{border-radius:9px}
+
+/* ZIR-33 items 13–15: cards and column headers */
+.kcard{border-color:var(--line);border-radius:8px;padding:10px 12px 10px;box-shadow:0 1px 1px rgba(24,24,27,.03)}
+.kcard:hover{border-color:#d2d2d8;box-shadow:0 2px 6px -2px rgba(24,24,27,.08)}
+.k-top{margin-bottom:6px;min-height:20px}
+.k-top .av-btn{margin-left:auto}
+.k-main{display:flex;align-items:flex-start;gap:8px}
+.k-main .st-btn{margin:-1px -3px -1px -3px;flex:none}
+.k-main .k-title{padding:0;flex:1;min-width:0;font-weight:500}
+.k-meta{padding-right:0;margin-top:9px;gap:4px}
+.k-upd{margin-top:9px;font-size:11.5px;color:var(--t3)}
+.kh .icon-btn{opacity:1;margin-left:auto}
+.kh .icon-btn:hover{background:var(--hover);color:var(--t1)}
+.kh-done .kh-toggle{width:100%;box-sizing:border-box}
+
+/* phones: the same anatomy on two lines. Key on top; status icon and title below; assignee and date at the right. */
+@media (max-width:760px){
+  .row{grid-template-columns:20px minmax(0,1fr) 24px 48px;height:auto;min-height:60px;padding:8px 14px;row-gap:4px;column-gap:10px}
+  .row .key{grid-column:1/3;grid-row:1;font-size:12px}
+  .row .st-btn{grid-column:1;grid-row:2;align-self:start;margin:1px 0 0}
+  .row .r-title{grid-column:2;grid-row:2;white-space:normal}
+  .row .r-title span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.35}
+  .row .r-meta{display:none}
+  .row .av-btn{grid-column:3;grid-row:1/3;align-self:center}
+  .row .time{grid-column:4;grid-row:1/3;align-self:center}
+  .group-h{margin:0 8px}
+  .k-main .st-btn{margin-top:0}
 }
