@@ -69,7 +69,13 @@
   .rl-mobile{display:block;margin-top:8px;border-top:1px solid var(--line);padding-top:4px}
   .rl-sub-row{min-height:44px}
   .rl-hit{width:44px;height:44px;margin:-10px}
-  .rl-sub-row{grid-template-columns:54px 24px minmax(0,1fr) 24px 44px;column-gap:10px}
+  /* the key sits above the title, as in the phone's list rows, so the title gets the width */
+  .rl-sub-row:not(.pending):not(.new){grid-template-columns:24px minmax(0,1fr) 24px 44px;grid-template-areas:"st key av x" "st title av x";column-gap:10px;row-gap:1px;padding-block:4px;align-content:center}
+  .rl-sub-row:not(.pending):not(.new)>.rl-key{grid-area:key;align-self:end}
+  .rl-sub-row:not(.pending):not(.new)>.rl-title{grid-area:title;align-self:start}
+  .rl-sub-row:not(.pending):not(.new)>.rl-hit:not(.av-hit){grid-area:st}
+  .rl-sub-row:not(.pending):not(.new)>.av-hit{grid-area:av}
+  .rl-sub-row:not(.pending):not(.new)>.rl-x{grid-area:x}
   .rl-sub-row.pending,.rl-sub-row.new{grid-template-columns:54px 24px minmax(0,1fr)}
   .rl-rel-link{height:44px}
   .rl-x{width:44px;height:44px;opacity:1}
