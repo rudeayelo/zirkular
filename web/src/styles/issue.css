@@ -1,17 +1,23 @@
 /* The issue page: its rail, its activity and the box that comments go in. Tokens come from app.css. */
 
 /* ── the rail: sections, no field names, no panel border ── */
-.props.rail{border-left:0;padding:20px 14px 28px 4px;display:flex;flex-direction:column;gap:20px}
+.props.rail{border-left:0;padding:20px 14px 28px 4px;flex-direction:column;gap:20px}
+@media (min-width:761px){.props.rail{display:flex}}
 .rail-sec{display:flex;flex-direction:column;gap:1px}
 .rail-h{margin:0 0 3px 8px;font-size:12px;font-weight:500;color:var(--t3);letter-spacing:0}
+.rail-hd{display:flex;align-items:center;gap:8px;min-height:22px;margin-bottom:3px;padding-left:8px}
+.rail-hd .rail-h{margin:0}
 .props.rail .labels{padding:2px 8px 0}
 .rail-tree{position:relative;margin-left:16px}
 .rail-tree::before{content:"";position:absolute;left:-1px;top:-8px;width:9px;height:23px;border-left:1px solid var(--line2);border-bottom:1px solid var(--line2);border-bottom-left-radius:6px;pointer-events:none}
 .rail-pause{color:var(--t3);font-size:12.5px}
 .rail-pause kbd{margin-left:auto}
 
-/* ── the buttons at the top right ── */
+/* ── the header: `[icon] Project › Epic › ZIR-12 Title ⋯`, and the copy buttons at the right, with no border ── */
 .copy-btn{margin-left:0}
+.icon-btn.ghost.copy-btn{width:28px;height:28px;border:0;background:none;color:var(--t3)}
+.icon-btn.ghost.copy-btn:hover{background:var(--hover);color:var(--t1)}
+.crumb-title{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--t2)}
 
 /* ── activity: lighter events on a thin line ── */
 .tl-list{gap:0}
@@ -76,3 +82,5 @@
   .copy-btn{display:none!important}
 }
 @media (prefers-reduced-motion:reduce){.composer-box,.send{transition:none}}
+.crumb-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:760px){.crumb .crumb-proj{max-width:42vw}}

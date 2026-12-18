@@ -13,11 +13,21 @@ import { MenuButton } from '../IssueRow'
 const PAUSE_TIP = 'Agents get issue.paused in their feed and stop working on it.'
 const RESUME_TIP = 'Agents get issue.resumed in their feed when you resume.'
 
-/** One block of the rail: a small title over rows. More sections are appended as children of `Rail`. */
-export function RailSection({ title, children }: { title: string; children: ReactNode }) {
+/**
+ * One block of the rail: a small title over rows. More sections are appended as children of `Rail`.
+ * `aside` sits at the right of the title (a mock pill, a plus).
+ */
+export function RailSection({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <section className="rail-sec" aria-label={title}>
-      <h3 className="rail-h">{title}</h3>
+      {aside ? (
+        <div className="rail-hd">
+          <h3 className="rail-h">{title}</h3>
+          {aside}
+        </div>
+      ) : (
+        <h3 className="rail-h">{title}</h3>
+      )}
       {children}
     </section>
   )

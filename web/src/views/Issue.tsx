@@ -29,12 +29,15 @@ import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
-import { PrActivity, PullRequestsRail, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
+import { isPersonalId } from '../mock/personal/logic'
+import { addRelation, openPasteRow, PrActivity, PullRequestsRail, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
 
 const MORE_COPY_LINK = 'copy-link'
 const MORE_COPY_KEY = 'copy-key'
 const MORE_COPY_BRANCH = 'copy-branch'
 const MORE_PAUSE = 'pause'
+const MORE_ADD_RELATION = 'add-relation'
+const MORE_LINK_PR = 'link-pr'
 const MORE_DELETE = 'delete'
 
 const Time = ({ at }: { at: number }) => <span className="t" data-tip={abs(at)}>· {rel(at)}</span>
@@ -240,10 +243,13 @@ export function Issue() {
   const paused = !!issue.paused_by
   const pause = () => void togglePause(issue.key)
   const remove = () => removeIssue(issue.key, navigate)
+  const projectIcon = <Icon name={isPersonalId(project.id) ? 'lock' : 'box'} size="sm" />
+  // `[project icon] Project › Epic › ZIR-26 Title ⋯`. A phone has no room for the epic and the title.
   const crumbs = (
     <>
-      <Link className="crumb-project" to={path.project(project.id)}>
-        {project.name}
+      <Link className="crumb-proj" to={path.project(project.id)}>
+        {projectIcon}
+        <span className="crumb-name">{project.name}</span>
       </Link>
       <Sep />
       <span className="show-m crumb-dot">·</span>
@@ -258,6 +264,17 @@ export function Issue() {
       <b className="key" style={{ color: 'var(--t1)' }}>
         {issue.key}
       </b>
+      <span className="crumb-title hide-m">{issue.title}</span>
+      <button
+        type="button"
+        className="icon-btn ghost crumb-more"
+        onClick={(e) => openMore(e.currentTarget)}
+        data-tip="More"
+        aria-label="More"
+        aria-haspopup="menu"
+      >
+        <Icon name="ellipsis" />
+      </button>
     </>
   )
   const copy = (text: string, done: string) =>
@@ -265,7 +282,7 @@ export function Issue() {
   const copyLink = () => copy(window.location.href, 'Link copied')
   const copyKey = () => copy(issue.key, 'Key copied')
   const copyBranch = () => copy(branchName(issue.key, issue.title), 'Branch name copied')
-  // Delete, and on a phone the copy actions and Pause, live here.
+  // Copy actions, Pause and Delete. A phone has no rail, so its sheet also holds the two links the rail would show when empty.
   const openMore = (anchor: Element) => {
     const phone = isMobile()
     openMenu(anchor, {
@@ -274,15 +291,17 @@ export function Issue() {
       title: issue.key,
       search: false,
       items: [
+        { id: MORE_COPY_LINK, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
+        { id: MORE_COPY_KEY, label: 'Copy key', lead: <Icon name="hash" size="sm" /> },
+        { id: MORE_COPY_BRANCH, label: 'Copy branch name', lead: <Icon name="git-branch" size="sm" /> },
         ...(phone
           ? [
-              { id: MORE_COPY_LINK, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
-              { id: MORE_COPY_KEY, label: 'Copy key', lead: <Icon name="hash" size="sm" /> },
-              { id: MORE_COPY_BRANCH, label: 'Copy branch name', lead: <Icon name="git-branch" size="sm" /> },
+              { id: MORE_ADD_RELATION, label: 'Add relation', lead: <Icon name="plus" size="sm" /> },
+              { id: MORE_LINK_PR, label: 'Link pull request', lead: <Icon name="plus" size="sm" /> },
             ]
           : []),
-        ...(phone && canPause
-          ? [{ id: MORE_PAUSE, label: paused ? 'Resume issue' : 'Pause issue', lead: <Icon name={paused ? 'play' : 'pause'} size="sm" /> }]
+        ...(canPause
+          ? [{ id: MORE_PAUSE, label: paused ? 'Resume issue' : 'Pause issue', lead: <Icon name={paused ? 'play' : 'pause'} size="sm" />, hint: phone ? undefined : 'P' }]
           : []),
         { id: MORE_DELETE, label: 'Delete issue', lead: <Icon name="trash-2" size="sm" />, hint: phone ? undefined : '⌘⌫' },
       ],
@@ -291,13 +310,16 @@ export function Issue() {
         if (id === MORE_COPY_LINK) copyLink()
         else if (id === MORE_COPY_KEY) copyKey()
         else if (id === MORE_COPY_BRANCH) copyBranch()
+        // The picker closes itself after this returns, so a second one waits a beat.
+        else if (id === MORE_ADD_RELATION) setTimeout(() => addRelation(anchor, issue.key))
+        else if (id === MORE_LINK_PR) openPasteRow(issue.key)
         else if (id === MORE_PAUSE) pause()
         else if (id === MORE_DELETE) remove()
       },
     })
   }
   const copyButton = (icon: string, label: string, onClick: () => void) => (
-    <button type="button" className="icon-btn hide-m copy-btn" onClick={onClick} data-tip={label} aria-label={label}>
+    <button type="button" className="icon-btn ghost hide-m copy-btn" onClick={onClick} data-tip={label} aria-label={label}>
       <Icon name={icon} />
     </button>
   )
@@ -312,9 +334,6 @@ export function Issue() {
             {copyButton('link', 'Copy link', copyLink)}
             {copyButton('hash', 'Copy key', copyKey)}
             {copyButton('git-branch', 'Copy branch name', copyBranch)}
-            <button className="icon-btn more" onClick={(e) => openMore(e.currentTarget)} title="More" aria-label="More" aria-haspopup="menu">
-              <Icon name="ellipsis" />
-            </button>
           </>
         }
       />

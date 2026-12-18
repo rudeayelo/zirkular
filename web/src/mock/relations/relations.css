@@ -45,10 +45,7 @@
 .rl-add .i,.rl-add-row .i{color:var(--t4)}
 
 /* rail sections */
-.rl-sec{margin:20px 0 0}
-.rl-sec-h{display:flex;align-items:center;gap:8px;min-height:26px}
-.rl-sec-h h3{font-size:12.5px;font-weight:500;color:var(--t3);margin:0}
-.rl-sec-h .mock-pill{height:16px;font-size:10.5px;padding:0 5px}
+.rail-hd .mock-pill{height:16px;font-size:10.5px;padding:0 5px}
 .rl-plus{all:unset;box-sizing:border-box;margin-left:auto;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--t3);cursor:pointer}
 .rl-plus:hover{background:var(--hover);color:var(--t1)}
 .rl-group{margin-top:6px}
@@ -63,7 +60,6 @@
 .rl-out{opacity:0;transition:opacity .12s;width:12px!important;height:12px!important}
 .rl-rel-row:hover .rl-out{opacity:1}
 .rl-add-row{margin-left:0;padding:0 8px;width:100%}
-.rl-kind-dot{width:6px;height:6px;border-radius:50%;background:var(--t4)}
 .rl-paste{padding:2px 0 0}
 .rl-paste input{display:block;width:100%;height:30px;border:1px solid var(--line2);border-radius:7px;padding:0 9px;font:13px var(--font);color:var(--t1);background:#fff;transition:border-color .15s,box-shadow .15s}
 .rl-paste input:focus{outline:0;border-color:#c9c9cf;box-shadow:0 0 0 3px #f1f1f3}
@@ -79,9 +75,9 @@
 
 /* a phone has no rail: the two rail sections sit under the sub-issues */
 .rl-mobile{display:none}
+.rl-mobile:empty{display:none!important}
 @media (max-width:760px){
   .rl-mobile{display:block;margin-top:8px;border-top:1px solid var(--line);padding-top:4px}
-  .rl-sec{margin-top:14px}
   .rl-sub-row{min-height:44px}
   .rl-hit{width:44px;height:44px;margin:-10px}
   .rl-sub-row{grid-template-columns:24px 54px minmax(0,1fr) 24px;column-gap:10px}

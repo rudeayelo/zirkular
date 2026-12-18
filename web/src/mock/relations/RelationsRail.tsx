@@ -5,8 +5,9 @@ import { path } from '../../shell/routes'
 import { Icon, StatusIcon } from '../../ui/icons'
 import { openMenu, type MenuItem } from '../../ui/menu'
 import { MockPill } from '../MockPill'
+import { RailSection } from '../../views/issue/Rail'
 import { linkIssues, markDuplicate, unlink } from './actions'
-import { linkProblem, relationsOf, type Link as IssueLink, type LinkKind } from './model'
+import { linkProblemNote, relationsOf, type Link as IssueLink, type LinkKind } from './model'
 import { useRelations } from './store'
 import './relations.css'
 
@@ -41,25 +42,26 @@ function issueItems(r: Replica, links: IssueLink[], kind: Kind, me: string): Men
     .sort((a, b) => b.updated_at - a.updated_at)
     .map((i) => {
       const l = asLink(kind, me, i.key)
-      const problem = linkProblem(links, r, l.kind, l.from, l.to)
+      const problem = linkProblemNote(links, r, l.kind, l.from, l.to)
       return {
         id: i.key,
         label: `${i.key} ${i.title}`,
         lead: <StatusIcon status={i.status} />,
         disabled: !!problem,
-        reason: problem ?? undefined,
+        reason: problem?.line,
+        note: problem?.note,
       }
     })
 }
 
 /** Step one: which relation. Step two: which issue, searched by key or title. */
-function addRelation(anchor: Element, me: string) {
+function openKindMenu(anchor: Element, me: string) {
   openMenu(anchor, {
     sig: `rel-kind:${me}`,
     kind: 'pick',
     title: 'Add relation',
     search: false,
-    items: KINDS.map((k) => ({ id: k.id, label: k.menu, lead: <span className="rl-kind-dot" /> })),
+    items: KINDS.map((k) => ({ id: k.id, label: k.menu })),
     selected: () => [],
     onPick: (id) => setTimeout(() => pickIssue(anchor, me, id as Kind)),
   })
@@ -103,8 +105,11 @@ function RelRow({ issueKey, remove }: { issueKey: string; remove: () => void }) 
   )
 }
 
-/** The rail section after Project: the four relations, each with its issues. */
-export function RelationsRail({ issueKey }: { issueKey: string }) {
+/** Opens the two steps (kind, then issue) of a new relation: the plus of the section, and "Add relation" in the phone's More sheet. */
+export const addRelation = (anchor: Element, me: string) => openKindMenu(anchor, me)
+
+/** The rail section after Project: the four relations, each with its issues. On a phone it shows only when it has some. */
+export function RelationsRail({ issueKey, hideEmpty }: { issueKey: string; hideEmpty?: boolean }) {
   const links = useRelations((s) => s.links)
   const rel = relationsOf(links, issueKey)
   const groups: { label: string; keys: string[]; link: (other: string) => IssueLink }[] = [
@@ -115,17 +120,21 @@ export function RelationsRail({ issueKey }: { issueKey: string }) {
     { label: 'Duplicated by', keys: rel.duplicatedBy, link: (o) => ({ kind: 'duplicate', from: o, to: issueKey }) },
   ]
   const shown = groups.filter((g) => g.keys.length)
+  if (hideEmpty && !shown.length) return null
   return (
-    <section className="rl-sec" aria-label="Relations">
-      <div className="rl-sec-h">
-        <h3>Relations</h3>
-        <MockPill issue={MOCK_ISSUE} />
-        {shown.length > 0 && (
-          <button className="rl-plus" aria-label="Add relation" title="Add relation" onClick={(e) => addRelation(e.currentTarget, issueKey)}>
-            <Icon name="plus" size="sm" />
-          </button>
-        )}
-      </div>
+    <RailSection
+      title="Relations"
+      aside={
+        <>
+          <MockPill issue={MOCK_ISSUE} />
+          {shown.length > 0 && (
+            <button className="rl-plus" aria-label="Add relation" title="Add relation" onClick={(e) => addRelation(e.currentTarget, issueKey)}>
+              <Icon name="plus" size="sm" />
+            </button>
+          )}
+        </>
+      }
+    >
       {shown.map((g) => (
         <div className="rl-group" key={g.label}>
           <div className="rl-group-l">{g.label}</div>
@@ -140,6 +149,6 @@ export function RelationsRail({ issueKey }: { issueKey: string }) {
           Add relation
         </button>
       )}
-    </section>
+    </RailSection>
   )
 }

@@ -64,16 +64,28 @@ export function openBlockers(links: Link[], r: Replica, key: string): string[] {
   })
 }
 
-/** Why `from` and `to` cannot be linked this way, as one calm line; null when they can. */
-export function linkProblem(links: Link[], r: Replica, kind: LinkKind, from: string, to: string): string | null {
-  if (from === to) return 'An issue cannot link to itself'
-  if (links.some((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from))) return 'Already linked'
+const PROBLEMS = {
+  itself: { line: 'An issue cannot link to itself', note: 'This issue' },
+  linked: { line: 'Already linked', note: 'Already linked' },
+  levels: { line: 'Sub-issues go one level only', note: 'One level only' },
+  taken: { line: 'Already a sub-issue of another issue', note: 'Sub-issue' },
+  project: { line: 'Sub-issues stay in the same project', note: 'Other project' },
+}
+
+/** Why `from` and `to` cannot be linked this way, as one calm line and as the two words a picker row shows; null when they can. */
+export function linkProblemNote(links: Link[], r: Replica, kind: LinkKind, from: string, to: string): { line: string; note: string } | null {
+  if (from === to) return PROBLEMS.itself
+  if (links.some((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from))) return PROBLEMS.linked
   if (kind !== 'sub') return null
-  if (parentOf(links, from) || subIssues(links, to).length) return 'Sub-issues go one level only'
-  if (parentOf(links, to)) return 'Already a sub-issue of another issue'
-  if (r.issues[from]?.project_id !== r.issues[to]?.project_id) return 'Sub-issues stay in the same project'
+  if (parentOf(links, from) || subIssues(links, to).length) return PROBLEMS.levels
+  if (parentOf(links, to)) return PROBLEMS.taken
+  if (r.issues[from]?.project_id !== r.issues[to]?.project_id) return PROBLEMS.project
   return null
 }
+
+/** Why `from` and `to` cannot be linked this way, as one calm line; null when they can. */
+export const linkProblem = (links: Link[], r: Replica, kind: LinkKind, from: string, to: string): string | null =>
+  linkProblemNote(links, r, kind, from, to)?.line ?? null
 
 /**
  * Closing a parent takes its open sub-issues with it, except those a human may not move:

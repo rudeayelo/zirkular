@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { create } from 'zustand'
+import { RailSection } from '../../views/issue/Rail'
 import { AvLink, NameLink } from '../../ui/people'
 import { Icon } from '../../ui/icons'
 import { abs, rel } from '../../ui/time'
@@ -12,21 +14,30 @@ import './relations.css'
 const MOCK_ISSUE = 'ZIR-22'
 const NO_PRS: never[] = []
 
-/** The rail section "Pull requests": paste a URL, it renders from the URL alone. */
-export function PullRequestsRail({ issueKey }: { issueKey: string }) {
+/** Which issue's paste row is open. The phone's More sheet opens it for a section that is hidden while empty. */
+const usePasteRow = create<{ issue: string | null }>(() => ({ issue: null }))
+export const openPasteRow = (issue: string) => usePasteRow.setState({ issue })
+
+/** The rail section "Pull requests": paste a URL, it renders from the URL alone. On a phone it shows only with links or while pasting. */
+export function PullRequestsRail({ issueKey, hideEmpty }: { issueKey: string; hideEmpty?: boolean }) {
   const prs = useRelations((s) => s.prs[issueKey] ?? NO_PRS)
-  const [adding, setAdding] = useState(false)
+  const adding = usePasteRow((s) => s.issue === issueKey)
+  const setAdding = (open: boolean) => usePasteRow.setState((s) => (open ? { issue: issueKey } : s.issue === issueKey ? { issue: null } : s))
+  if (hideEmpty && !prs.length && !adding) return null
   return (
-    <section className="rl-sec" aria-label="Pull requests">
-      <div className="rl-sec-h">
-        <h3>Pull requests</h3>
-        <MockPill issue={MOCK_ISSUE} />
-        {prs.length > 0 && !adding && (
-          <button className="rl-plus" aria-label="Link a pull request" title="Link a pull request" onClick={() => setAdding(true)}>
-            <Icon name="plus" size="sm" />
-          </button>
-        )}
-      </div>
+    <RailSection
+      title="Pull requests"
+      aside={
+        <>
+          <MockPill issue={MOCK_ISSUE} />
+          {prs.length > 0 && !adding && (
+            <button className="rl-plus" aria-label="Link a pull request" title="Link a pull request" onClick={() => setAdding(true)}>
+              <Icon name="plus" size="sm" />
+            </button>
+          )}
+        </>
+      }
+    >
       {prs.map((p) => (
         <PrRow key={p.url} issueKey={issueKey} url={p.url} />
       ))}
@@ -40,7 +51,7 @@ export function PullRequestsRail({ issueKey }: { issueKey: string }) {
           </button>
         )
       )}
-    </section>
+    </RailSection>
   )
 }
 

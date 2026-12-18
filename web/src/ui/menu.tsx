@@ -16,6 +16,8 @@ export type MenuItem = {
   /** Shown but not pickable. `reason` is its tooltip. */
   disabled?: boolean
   reason?: string
+  /** A short gray line at the right of the row, where a touch screen has no tooltip to read. */
+  note?: string
 }
 
 export type MenuConfig = {
@@ -291,8 +293,9 @@ export function MenuRow({
       }}
     >
       {multi && <span className={'mcheck' + (on ? ' on' : '')}>{on && <Icon name="check" />}</span>}
-      <span className="mi-lead">{x.lead}</span>
+      {x.lead && <span className="mi-lead">{x.lead}</span>}
       <span className="mi-l">{x.label}</span>
+      {x.note && <span className="mi-note">{x.note}</span>}
       {!multi && on ? (
         <Icon name="check" size="sm" className="mi-on" />
       ) : x.hint && showHint ? (
