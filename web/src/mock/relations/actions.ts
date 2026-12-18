@@ -9,6 +9,9 @@ import { closePlan, isFinished, linkProblem, type Link, type LinkKind } from './
 import { parsePullRequest } from './pullRequests'
 import { newNoteId, useRelations } from './store'
 
+/** A sub-issue is planned work, not parked work: it starts in Todo. */
+export const NEW_SUB_STATUS: Status = 'todo'
+
 const view = () => useReplica.getState().view
 const me = () => useSession.getState().member!.id
 const links = () => useRelations.getState().links
@@ -29,7 +32,7 @@ export const unlink = (link: Link) => useRelations.getState().removeLink(link)
 export async function addSubIssue(parentKey: string, title: string): Promise<string | null> {
   const parent = view().issues[parentKey]
   if (!parent) return null
-  const key = await createIssue({ project_id: parent.project_id, title, epic_id: parent.epic_id })
+  const key = await createIssue({ project_id: parent.project_id, title, epic_id: parent.epic_id, status: NEW_SUB_STATUS })
   if (key) useRelations.getState().addLink({ kind: 'sub', from: parentKey, to: key })
   return key
 }

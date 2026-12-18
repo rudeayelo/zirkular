@@ -4,7 +4,7 @@ import { issuesOf } from '../replica/select'
 export const PALETTE_ISSUES = 6
 export const PALETTE_ISSUES_SEARCHING = 12
 
-export type Command = { id: 'inbox' | 'my' | 'projects' | 'members' | 'new-issue' | 'new-project' | 'connect' | 'delete-issue' | 'edit-title' | 'edit-description' | 'create-epic'; label: string; icon: string; to?: string; hint?: string }
+export type Command = { id: 'inbox' | 'my' | 'projects' | 'members' | 'new-issue' | 'new-project' | 'connect' | 'delete-issue' | 'edit-title' | 'edit-description' | 'create-epic' | 'add-sub-issue'; label: string; icon: string; to?: string; hint?: string }
 
 const COMMANDS: Command[] = [
   { id: 'inbox', label: 'Go to Inbox', icon: 'inbox', to: '/inbox', hint: 'G I' },
@@ -22,17 +22,19 @@ const EDIT_ISSUE: Command[] = [
 ]
 const CREATE_EPIC: Command = { id: 'create-epic', label: 'Create epic', icon: 'layers' }
 
+const ADD_SUB_ISSUE: Command = { id: 'add-sub-issue', label: 'Add sub-issue', icon: 'plus' }
+
 const DELETE_ISSUE: Command = { id: 'delete-issue', label: 'Delete issue', icon: 'trash-2', hint: '⌘⌫' }
 
 /**
  * What the palette lists for a query: commands, issues (latest first), and people when searching.
- * "Delete issue" and the edit commands are offered only while an issue is open (`openIssue`),
+ * "Delete issue", "Add sub-issue" and the edit commands are offered only while an issue is open (`openIssue`),
  * "Create epic" only inside a project (`projectId`).
  */
 export function paletteResults(r: Replica, query: string, openIssue?: string | null, projectId?: string | null) {
   const q = query.toLowerCase().trim()
     const issueOpen = !!openIssue && !!r.issues[openIssue]
-  const offered = [...COMMANDS, ...(projectId ? [CREATE_EPIC] : []), ...(issueOpen ? [...EDIT_ISSUE, DELETE_ISSUE] : [])]
+  const offered = [...COMMANDS, ...(projectId ? [CREATE_EPIC] : []), ...(issueOpen ? [...EDIT_ISSUE, ADD_SUB_ISSUE, DELETE_ISSUE] : [])]
   const commands = offered.filter((c) => !q || c.label.toLowerCase().includes(q))
   const issues = issuesOf(r)
     .filter((i) => !q || i.key.toLowerCase().includes(q) || i.title.toLowerCase().includes(q))

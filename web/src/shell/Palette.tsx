@@ -8,6 +8,7 @@ import { paletteResults, type Command } from './paletteItems'
 import { path } from './routes'
 import { startEditing } from '../editor/editing'
 import { openNewEpic } from './epics'
+import { startSubIssue } from '../mock/relations'
 import { removeIssue } from '../views/removeIssue'
 import { requestNewIssue } from './Topbar'
 
@@ -35,6 +36,7 @@ export function Palette() {
     close()
     if (c.to) void navigate(c.to)
     else if (c.id === 'delete-issue' && openIssue) removeIssue(openIssue, navigate)
+    else if (c.id === 'add-sub-issue' && openIssue) startSubIssue(openIssue)
     else if (c.id === 'edit-title') startEditing('title')
     else if (c.id === 'edit-description') startEditing('description')
     else if (c.id === 'create-epic' && projectId) openNewEpic({ projectId, anchor: document.querySelector('.epic-add') })

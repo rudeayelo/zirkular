@@ -7,7 +7,7 @@ export { RelationsHost } from './CloseConfirm'
 export { openPasteRow, PrActivity, PullRequestsRail } from './PullRequests'
 export { RelationMarks } from './RelationMarks'
 export { addRelation, RelationsRail } from './RelationsRail'
-export { RelationsTop, SubIssues } from './SubIssues'
+export { RelationsTop, startSubIssue, SubIssues } from './SubIssues'
 
 /**
  * Under the description: the sub-issues, and on a phone (where the rail is hidden) the two

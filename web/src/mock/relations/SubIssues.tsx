@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { create } from 'zustand'
 import { Link, useNavigate } from 'react-router'
 import { useReplica } from '../../replica/store'
 import { path } from '../../shell/routes'
@@ -6,13 +7,24 @@ import { Icon, StatusIcon } from '../../ui/icons'
 import { AvById } from '../../ui/people'
 import { MenuButton } from '../../views/IssueRow'
 import { MockPill } from '../MockPill'
-import { addSubIssue, unlink } from './actions'
+import { showToast } from '../../ui/toast'
+import { addSubIssue, NEW_SUB_STATUS, unlink } from './actions'
 import { RIcon } from './icons'
 import { openBlockers, parentOf, progress, subIssues } from './model'
 import { useRelations } from './store'
 import './relations.css'
 
 const MOCK_ISSUE = 'ZIR-26'
+
+/** Which issue page has its "new sub-issue" row open, so the palette can open it too. */
+const useSubAdd = create<{ issue: string | null; set: (issue: string | null) => void }>((set) => ({ issue: null, set: (issue) => set({ issue }) }))
+
+/** The palette's "Add sub-issue": opens the title row on the issue page, unless this is itself a sub-issue. */
+export function startSubIssue(issueKey: string) {
+  const parent = parentOf(useRelations.getState().links, issueKey)
+  if (parent) return showToast(`${issueKey} is a sub-issue of ${parent}. Sub-issues go one level deep.`, 'x')
+  useSubAdd.getState().set(issueKey)
+}
 
 /** "Sub-issue of ZIR-26 › title" above the title, and the quiet "Blocked by" line. */
 export function RelationsTop({ issueKey }: { issueKey: string }) {
@@ -62,7 +74,8 @@ export function RelationsTop({ issueKey }: { issueKey: string }) {
 export function SubIssues({ issueKey }: { issueKey: string }) {
   const links = useRelations((s) => s.links)
   const view = useReplica((s) => s.view)
-  const [adding, setAdding] = useState(false)
+  const adding = useSubAdd((s) => s.issue === issueKey)
+  const setAdding = (on: boolean) => useSubAdd.getState().set(on ? issueKey : null)
   const [pending, setPending] = useState<string[]>([])
   if (parentOf(links, issueKey)) return null
   const keys = subIssues(links, issueKey).filter((k) => view.issues[k])
@@ -97,11 +110,12 @@ export function SubIssues({ issueKey }: { issueKey: string }) {
       )}
       <div className="rl-sub-list">
         {keys.map((k) => (
-          <SubRow key={k} issueKey={k} />
+          <SubRow key={k} parentKey={issueKey} issueKey={k} />
         ))}
         {pending.map((t, i) => (
           <div className="rl-sub-row pending" key={`p${i}`}>
-            <StatusIcon status="backlog" />
+            <span />
+            <StatusIcon status={NEW_SUB_STATUS} />
             <span className="rl-title">{t}</span>
           </div>
         ))}
@@ -120,7 +134,7 @@ export function SubIssues({ issueKey }: { issueKey: string }) {
   )
 }
 
-function SubRow({ issueKey }: { issueKey: string }) {
+function SubRow({ parentKey, issueKey }: { parentKey: string; issueKey: string }) {
   const navigate = useNavigate()
   const issue = useReplica((s) => s.view.issues[issueKey])
   if (!issue) return null
@@ -133,18 +147,26 @@ function SubRow({ issueKey }: { issueKey: string }) {
         if (!(e.target as Element).closest('a,button')) void navigate(path.issue(issueKey))
       }}
     >
-      <MenuButton kind="status" issueKey={issueKey} className="rl-hit" title="Change status" label={`Status of ${issueKey}. Change`}>
-        <StatusIcon status={issue.status} />
-      </MenuButton>
       <Link to={path.issue(issueKey)} className="rl-key">
         {issueKey}
       </Link>
+      <MenuButton kind="status" issueKey={issueKey} className="rl-hit" title="Change status" label={`Status of ${issueKey}. Change`}>
+        <StatusIcon status={issue.status} />
+      </MenuButton>
       <Link to={path.issue(issueKey)} className="rl-title">
         {issue.title}
       </Link>
       <MenuButton kind="assignee" issueKey={issueKey} className="rl-hit av-hit" title="Change assignee" label={`Assignee of ${issueKey}. Change`}>
         <AvById id={issue.assignee_id} size="s16" />
       </MenuButton>
+      <button
+        className="rl-x"
+        aria-label={`Remove ${issueKey} from ${parentKey}`}
+        title="Remove from this issue"
+        onClick={() => unlink({ kind: 'sub', from: parentKey, to: issueKey })}
+      >
+        <Icon name="x" size="sm" />
+      </button>
     </div>
   )
 }
@@ -156,7 +178,8 @@ function NewSubRow({ onAdd, onClose }: { onAdd: (title: string) => void; onClose
   useEffect(() => ref.current?.focus(), [])
   return (
     <div className="rl-sub-row new">
-      <StatusIcon status="backlog" />
+      <span />
+      <StatusIcon status={NEW_SUB_STATUS} />
       <input
         ref={ref}
         value={title}

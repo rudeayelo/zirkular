@@ -34,14 +34,14 @@ function CloseConfirm({ ask }: { ask: CloseAsk }) {
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
   }, [])
-  const verb = ask.status === 'canceled' ? 'Cancel' : 'Close'
+  const result = ask.status === 'canceled' ? 'Canceled' : 'Done'
   return (
     <>
       <div className="scrim" onClick={dismissCloseAsk} />
-      <div className="modal modal-sm dialog-sheet" role="alertdialog" aria-modal="true" aria-label={`${verb} ${ask.key}`}>
+      <div className="modal modal-sm dialog-sheet" role="alertdialog" aria-modal="true" aria-label={`Mark ${ask.key} ${result}`}>
         <div className="confirm-body">
           <h3>
-            {verb} {ask.key}? <MockPill issue="ZIR-26" />
+            Mark {ask.key} {result}? <MockPill issue="ZIR-26" />
           </h3>
           <p>
             <b>{title}</b> has open sub-issues. {sentence(ask)} You can undo it.
@@ -50,10 +50,10 @@ function CloseConfirm({ ask }: { ask: CloseAsk }) {
         <div className="modal-f">
           <span style={{ flex: 1 }} />
           <button className="btn" onClick={dismissCloseAsk}>
-            Cancel
+            Keep open
           </button>
           <button className="btn primary" autoFocus onClick={() => void confirmClose(ask)}>
-            {verb} {ask.key} <kbd className="key-hint">↵</kbd>
+            Mark {result} <kbd className="key-hint">↵</kbd>
           </button>
         </div>
       </div>

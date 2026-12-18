@@ -59,6 +59,12 @@ describe('paletteResults', () => {
     expect(paletteResults(r, 'edit', 'ZIR-1').commands.map((c) => c.id)).toEqual(['edit-title', 'edit-description'])
   })
 
+  it('offers Add sub-issue only while an issue is open', () => {
+    const r = replica([issue(1, 'Fix login', 1)])
+    expect(paletteResults(r, 'sub-issue').commands).toEqual([])
+    expect(paletteResults(r, 'sub-issue', 'ZIR-1').commands.map((c) => c.id)).toEqual(['add-sub-issue'])
+  })
+
   it('offers Create epic only inside a project', () => {
     const r = replica([])
     expect(paletteResults(r, 'epic').commands).toEqual([])
