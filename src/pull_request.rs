@@ -177,14 +177,14 @@ mod tests {
         let a = "https://github.com/o/r/pull/1".to_string();
         let b = "https://github.com/o/r/pull/2".to_string();
         let list = apply_changes(
-            &[a.clone()],
+            std::slice::from_ref(&a),
             &[b.clone(), "https://www.github.com/o/r/pull/2/files".into()],
             &[],
         )
         .unwrap();
         assert_eq!(list, [a.clone(), b.clone()]);
         let list = apply_changes(&list, &[], &["http://github.com/o/r/pull/1".into()]).unwrap();
-        assert_eq!(list, [b.clone()]);
+        assert_eq!(list, std::slice::from_ref(&b));
         // Removing what is not there changes nothing.
         assert_eq!(
             apply_changes(&list, &[], &["https://github.com/o/r/pull/9".into()]).unwrap(),
@@ -192,7 +192,7 @@ mod tests {
         );
         // Removing and adding one link in one call keeps it.
         assert_eq!(
-            apply_changes(&list, &[b.clone()], &[b.clone()]).unwrap(),
+            apply_changes(&list, std::slice::from_ref(&b), std::slice::from_ref(&b)).unwrap(),
             [b]
         );
     }
