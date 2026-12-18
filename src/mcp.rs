@@ -283,11 +283,13 @@ struct PullRequestChanges {
     remove: Vec<String>,
 }
 
-/// What `key` is to the issue you update.
+/// A relation from the issue you update to `key`.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum RelationArg {
+    /// The issue you update blocks `key`.
     Blocks,
+    /// The issue you update waits for `key`.
     BlockedBy,
     Relates,
     /// The updated issue is a duplicate of `key` and is canceled.
@@ -301,7 +303,7 @@ enum RelationArg {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LinkArg {
-    /// What `key` is to the updated issue: it blocks, is blocked by, relates to, is duplicated by... see the values.
+    /// Relation from the issue you update to `key`: `blocked_by` = this issue waits for `key`; `blocks` = `key` waits for this issue; `parent` = `key` is this issue's parent; `sub_issue` = `key` is its sub-issue.
     relation: RelationArg,
     /// The other issue, in the same project.
     key: String,
