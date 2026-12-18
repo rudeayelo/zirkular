@@ -270,7 +270,7 @@ button.chip:focus-visible{outline:2px solid #8e8e98;outline-offset:1px}
 .mi-on{color:var(--t1)}
 .mcheck{width:15px;height:15px;border-radius:4px;border:1.5px solid #c4c4ca;display:grid;place-items:center;flex:none;transition:background .1s,border-color .1s}
 .mcheck.on{background:var(--ink);border-color:var(--ink);color:#fff}
-.mcheck .i{width:11px;height:11px;stroke-width:3}
+.mcheck .i{width:9px;height:9px;stroke-width:3}
 .menu-empty{padding:14px 10px;color:var(--t3);font-size:var(--fs-sm);text-align:center}
 .menu.mmention{width:220px}
 .menu-scrim{position:fixed;inset:0;z-index:79;background:rgba(24,24,27,.18);animation:fade .16s var(--ease)}
