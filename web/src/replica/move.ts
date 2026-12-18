@@ -1,14 +1,19 @@
 import type { IssuePatch, MoveBody } from '../api'
 import { byRank } from './select'
 import { rankFor, slotRange, type Placement } from './rank'
-import type { Replica, Status } from './types'
+import type { Issue, Replica, Status } from './types'
 
 /** Where a card or row was dropped: its status, the lane's own fields, and the neighbors. */
 export type Drop = Placement & {
   status: Status
   /** What the lane the drop landed in sets: an epic or an assignee. */
   lane?: Pick<IssuePatch, 'epic_id' | 'assignee_id'>
+  /** The project of the lane the drop landed in, when the lane stands for one. */
+  project?: string
 }
+
+/** Moving an issue between projects does not exist: a project lane takes only its own issues. */
+export const staysInProject = (issue: Pick<Issue, 'project_id'>, project?: string) => !project || issue.project_id === project
 
 export type MovePlan = {
   /** The one `move` call, if the issue changes status or place. */
@@ -25,7 +30,7 @@ export type MovePlan = {
  */
 export function planMove(r: Replica, key: string, drop: Drop): MovePlan | null {
   const issue = r.issues[key]
-  if (!issue) return null
+  if (!issue || !staysInProject(issue, drop.project)) return null
   const statusChanged = drop.status !== issue.status
   const column = Object.values(r.issues)
     .filter((i) => i.project_id === issue.project_id && i.status === drop.status && i.key !== key)

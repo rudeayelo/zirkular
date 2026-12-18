@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Issue } from '../replica/types'
-import { applyFilters, hasFilters, NONE, NO_FILTERS, toggled } from './filters'
+import { applyFilters, hasFilters, NONE, NO_FILTERS, toggled, useFilters } from './filters'
 
 const issue = (key: string, over: Partial<Issue>): Issue => ({ key, assignee_id: null, epic_id: null, labels: [], ...over }) as Issue
 
@@ -36,5 +36,20 @@ describe('hasFilters', () => {
   it('is true once any kind has a value', () => {
     expect(hasFilters(NO_FILTERS)).toBe(false)
     expect(hasFilters(toggled(NO_FILTERS, 'assignee', 'm_ane'))).toBe(true)
+  })
+})
+
+describe('the selection of the all-projects page', () => {
+  it('is kept under its own scope, apart from every project page', () => {
+    useFilters.setState({ byProject: {} })
+    const { toggle, clear } = useFilters.getState()
+    toggle('all', 'assignee', 'm_ane')
+    toggle('all', 'label', 'backend')
+    toggle('p1', 'label', 'design')
+    expect(useFilters.getState().byProject.all).toEqual({ epic: [], assignee: ['m_ane'], label: ['backend'] })
+    expect(applyFilters(issues, useFilters.getState().byProject.all!).map((i) => i.key)).toEqual(['Z-1'])
+    clear('all')
+    expect(useFilters.getState().byProject.all).toEqual(NO_FILTERS)
+    expect(useFilters.getState().byProject.p1!.label).toEqual(['design'])
   })
 })
