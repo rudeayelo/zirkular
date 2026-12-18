@@ -44,6 +44,9 @@ enum ActorSpec {
     Member(usize),
     /// Not a member at all.
     Ghost,
+    /// Whoever owns the n-th project, when it is a personal one: the owner is
+    /// the only one who can invite agents, so runs need to reach that often.
+    OwnerOf(usize),
 }
 
 /// What a human sends to answer a request.
@@ -85,6 +88,14 @@ enum CommandSpec {
     },
     DeleteProject {
         project: usize,
+    },
+    InviteAgent {
+        project: usize,
+        member: usize,
+    },
+    RemoveAgent {
+        project: usize,
+        member: usize,
     },
     CreateEpic {
         project: usize,
@@ -323,6 +334,7 @@ fn actor_spec() -> impl Strategy<Value = ActorSpec> {
         3 => Just(ActorSpec::System),
         6 => (0..8usize).prop_map(ActorSpec::Member),
         1 => Just(ActorSpec::Ghost),
+        4 => (0..8usize).prop_map(ActorSpec::OwnerOf),
     ]
 }
 
@@ -347,6 +359,8 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
         1 => (index(), prop::option::of(text()))
             .prop_map(|(project, name)| CommandSpec::UpdateProject { project, name }),
         1 => index().prop_map(|project| CommandSpec::DeleteProject { project }),
+        3 => (index(), index()).prop_map(|(project, member)| CommandSpec::InviteAgent { project, member }),
+        1 => (index(), index()).prop_map(|(project, member)| CommandSpec::RemoveAgent { project, member }),
         2 => (index(), title(), prop::option::of(text()))
             .prop_map(|(project, name, description)| CommandSpec::CreateEpic { project, name, description }),
         2 => (index(), prop::option::of(text()), prop::option::of(text()))
@@ -515,7 +529,8 @@ fn setup() -> Vec<Step> {
         by(
             ActorSpec::Member(1),
             CommandSpec::CreateIssue {
-                project: 0,
+                // After the personal projects of Ada and Bot.
+                project: 2,
                 title: "First".into(),
                 description: None,
                 status: None,
@@ -683,6 +698,20 @@ impl CommandSpec {
                 name: name.clone(),
             },
             CommandSpec::DeleteProject { project: p } => Command::DeleteProject { id: project(*p) },
+            CommandSpec::InviteAgent {
+                project: p,
+                member: m,
+            } => Command::InviteProjectAgent {
+                project_id: project(*p),
+                member: member(*m),
+            },
+            CommandSpec::RemoveAgent {
+                project: p,
+                member: m,
+            } => Command::RemoveProjectAgent {
+                project_id: project(*p),
+                member: member(*m),
+            },
             CommandSpec::CreateEpic {
                 project: p,
                 name,
@@ -898,6 +927,10 @@ impl Step {
                 return Actor::Member(asked.to.clone());
             }
         }
+        if let ActorSpec::OwnerOf(n) = &self.actor {
+            let owner = nth(&world.projects, *n).and_then(|p| p.owner_id.clone());
+            return owner.map_or(Actor::System, Actor::Member);
+        }
         self.actor.resolve(&world.members)
     }
 }
@@ -907,6 +940,7 @@ impl ActorSpec {
         match self {
             ActorSpec::System => Actor::System,
             ActorSpec::Ghost => Actor::Member(NOBODY.into()),
+            ActorSpec::OwnerOf(_) => Actor::System,
             ActorSpec::Member(_) if members.is_empty() => Actor::System,
             ActorSpec::Member(n) => Actor::Member(members[n % members.len()].id.clone()),
         }
@@ -1559,7 +1593,18 @@ proptest! {
         let added = added_by_run(&events);
         for event in events.iter().filter(|e| e.kind == events::ISSUE_TEXT_SETTLED && e.payload["field"] == "description") {
             let named: BTreeSet<String> = event.payload["mentions"].as_array().into_iter().flatten().map(|v| v.as_str().unwrap().to_string()).collect();
-            prop_assert_eq!(Some(&named), added.get(&event.seq), "mentions of run closed at {}", event.seq);
+            // In a personal project a mention reaches only those who can see it.
+            let expected: Option<BTreeSet<String>> = added.get(&event.seq).map(|added| {
+                added
+                    .iter()
+                    .filter(|m| {
+                        let hidden = store.hidden_from(m).unwrap();
+                        !event.issue_key.as_deref().is_some_and(|key| hidden.issue(key))
+                    })
+                    .cloned()
+                    .collect()
+            });
+            prop_assert_eq!(Some(&named), expected.as_ref(), "mentions of run closed at {}", event.seq);
         }
 
         let live = state(&store);
@@ -1671,6 +1716,67 @@ proptest! {
                 "{id} has an event after its delete"
             );
         }
+    }
+
+    /// Law 15. Personal projects: every member has one, nobody deletes it, and
+    /// nothing in it reaches a member who is neither its owner nor an agent the
+    /// owner invited: not in the stream, the feed or the snapshot. Only the
+    /// owner and their agents are ever assigned or asked in it. The one who was
+    /// invited and removed keeps what they were told while they were in.
+    #[test]
+    fn law_15_personal_projects(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let world = store.snapshot().unwrap();
+        let events = log(&store);
+
+        for member in &world.members {
+            let owned = world.projects.iter().filter(|p| p.owner_id.as_deref() == Some(&member.id)).count();
+            prop_assert_eq!(owned, 1, "{} has {} personal projects", member.name, owned);
+        }
+        for project in world.projects.iter().filter(|p| p.owner_id.is_some()) {
+            prop_assert!(
+                !events.iter().any(|e| e.kind == events::PROJECT_DELETED && e.payload["id"] == project.id.as_str()),
+                "personal project {} was deleted", project.key
+            );
+            for agent in &project.agents {
+                let kind = world.members.iter().find(|m| &m.id == agent).map(|m| m.kind);
+                prop_assert_eq!(kind, Some(Kind::Agent), "a non-agent is invited");
+            }
+            let may_see = |id: &str| project.owner_id.as_deref() == Some(id) || project.agents.iter().any(|a| a == id);
+            for issue in world.issues.iter().filter(|i| i.project_id == project.id) {
+                prop_assert!(issue.assignee_id.as_deref().is_none_or(may_see), "{} is assigned to a stranger", issue.key);
+            }
+            for request in &world.requests {
+                if issue(&world, &request.issue_key).is_some_and(|i| i.project_id == project.id) {
+                    prop_assert!(may_see(&request.to), "{} asks a stranger", request.issue_key);
+                }
+            }
+
+            let ever_in = |id: &str| {
+                may_see(id)
+                    || events.iter().any(|e| e.kind == events::PROJECT_AGENT_INVITED
+                        && e.payload["id"] == project.id.as_str() && e.payload["member"] == id)
+            };
+            let prefix = format!("{}-", project.key);
+            for member in world.members.iter().filter(|m| !ever_in(&m.id)) {
+                let (streamed, _) = store.events_after_for(&member.id, 0, ALL).unwrap();
+                prop_assert!(!streamed.iter().any(|e| e.issue_key.as_deref().is_some_and(|k| k.starts_with(&prefix))
+                    || e.payload["id"] == project.id.as_str()), "the stream of {} has {}", member.name, project.key);
+                let fed = store.feed(&member.id, 0, ALL).unwrap().events;
+                prop_assert!(!fed.iter().any(|e| e.issue_key.as_deref().is_some_and(|k| k.starts_with(&prefix))), "the feed of {} has {}", member.name, project.key);
+                let seen = store.snapshot_for(&member.id).unwrap();
+                prop_assert!(seen.projects.iter().all(|p| p.id != project.id), "the snapshot of {} has {}", member.name, project.key);
+                prop_assert!(seen.issues.iter().all(|i| i.project_id != project.id), "issues of {} reach {}", project.key, member.name);
+                prop_assert!(seen.epics.iter().all(|e| e.project_id != project.id));
+                prop_assert!(seen.comments.iter().all(|c| !c.issue_key.starts_with(&prefix)));
+                prop_assert!(seen.requests.iter().all(|r| !r.issue_key.starts_with(&prefix)));
+            }
+        }
+        // The same members see the same, whichever way the state is read.
+        let live: Vec<_> = world.members.iter().map(|m| store.snapshot_for(&m.id).unwrap()).collect();
+        store.rebuild_projections().unwrap();
+        let rebuilt: Vec<_> = world.members.iter().map(|m| store.snapshot_for(&m.id).unwrap()).collect();
+        prop_assert_eq!(serde_json::to_value(&live).unwrap(), serde_json::to_value(&rebuilt).unwrap());
     }
 
     /// Law 11. Keys: an issue key is `<project key>-<n>`, numbers run 1, 2, 3...
@@ -1882,6 +1988,8 @@ fn outcome_shape(result: &Result<Vec<Event>, Error>) -> String {
                 if e.kind.ends_with(".created") || e.kind == events::MEMBER_JOINED {
                     if let Some(fields) = payload.as_object_mut() {
                         fields.remove("id");
+                        // A personal project is owned by the member who just joined.
+                        fields.remove("owner_id");
                     }
                 }
                 format!("{} {:?} {payload}", e.kind, e.issue_key)
@@ -1893,6 +2001,29 @@ fn outcome_shape(result: &Result<Vec<Event>, Error>) -> String {
 
 /// The step as a live human and as a live agent, each in the same state (the
 /// attempts are rolled back). `None` when they got the same result.
+/// What is in a personal project depends on who may see it, which is not the
+/// same for a human and an agent by design (law 15 covers it), so parity
+/// does not apply to a command that names something in one.
+fn in_a_personal_project(world: &Snapshot, command: &Command) -> bool {
+    let named = format!("{command:?}");
+    let personal: Vec<&zirkular::model::Project> = world
+        .projects
+        .iter()
+        .filter(|p| p.owner_id.is_some())
+        .collect();
+    let in_one = |project_id: &str| personal.iter().any(|p| p.id == project_id);
+    personal.iter().any(|p| {
+        named.contains(&format!("\"{}\"", p.id)) || named.contains(&format!("\"{}-", p.key))
+    }) || world
+        .epics
+        .iter()
+        .any(|e| in_one(&e.project_id) && named.contains(&format!("\"{}\"", e.id)))
+        || world.requests.iter().any(|r| {
+            named.contains(&format!("\"{}\"", r.id))
+                && issue(world, &r.issue_key).is_some_and(|i| in_one(&i.project_id))
+        })
+}
+
 fn parity_difference(store: &SqliteStore, step: &Step, index: usize) -> Option<String> {
     let world = store.snapshot().unwrap();
     let codes = store.codes().unwrap();
@@ -1914,6 +2045,8 @@ fn parity_difference(store: &SqliteStore, step: &Step, index: usize) -> Option<S
         CommandSpec::ClaimIssue { .. }
             | CommandSpec::ReleaseIssue { .. }
             | CommandSpec::ResolveRequest { .. }
+            | CommandSpec::InviteAgent { .. }
+            | CommandSpec::RemoveAgent { .. }
     );
     // A status change of an issue assigned to one of the two is the case where
     // who acts decides the result: only the assignee may make it (law 13).
@@ -1936,7 +2069,12 @@ fn parity_difference(store: &SqliteStore, step: &Step, index: usize) -> Option<S
         let command = step
             .command
             .resolve(&world, &codes, &actor, &format!("parity {index}"));
-        if human_only(&command) || about_a_member || about_a_holder || about_the_assignee {
+        if human_only(&command)
+            || about_a_member
+            || about_a_holder
+            || about_the_assignee
+            || in_a_personal_project(&world, &command)
+        {
             return None;
         }
         let mut result = None;
