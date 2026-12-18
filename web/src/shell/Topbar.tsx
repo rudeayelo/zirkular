@@ -29,7 +29,7 @@ export function Topbar({ crumbs, right, back, root }: Props) {
   )
 }
 
-export const Sep = () => <span className="sep hide-m">/</span>
+export const Sep = () => <span className="sep hide-m">›</span>
 
 /** The sidebar `+` creates issues on a desktop; this is the labeled way in on a phone, where there is no sidebar. */
 export function NewIssueButton({ iconOnly = false }: { /** On a phone, a bar that is already full keeps just the plus. */ iconOnly?: boolean }) {

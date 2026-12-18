@@ -21,12 +21,11 @@ export function Palette() {
   const projectId = matchPath('/project/:id/*', here)?.params.id ?? (openIssue ? useReplica.getState().view.issues[openIssue]?.project_id : null) ?? null
   const close = () => useUi.getState().setPalette(false)
   const view = useReplica((s) => s.view)
-  const unclaimedOnly = useUi((s) => s.unclaimedOnly)
   const [query, setQuery] = useState('')
   const [sel, setSel] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const { commands, issues, members } = useMemo(() => paletteResults(view, query, openIssue, unclaimedOnly, projectId), [view, query, openIssue, unclaimedOnly, projectId])
+  const { commands, issues, members } = useMemo(() => paletteResults(view, query, openIssue, projectId), [view, query, openIssue, projectId])
 
   const go = (to: string) => {
     close()
@@ -39,7 +38,6 @@ export function Palette() {
     else if (c.id === 'edit-title') startEditing('title')
     else if (c.id === 'edit-description') startEditing('description')
     else if (c.id === 'create-epic' && projectId) openNewEpic({ projectId, anchor: document.querySelector('.epic-add') })
-    else if (c.id === 'unclaimed') useUi.getState().toggleUnclaimedOnly()
     else if (c.id === 'new-project') useUi.getState().setNewProject(true)
     else if (c.id === 'connect') useUi.getState().setConnect(true)
     else requestNewIssue()

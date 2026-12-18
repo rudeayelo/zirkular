@@ -62,7 +62,7 @@ describe('paletteResults', () => {
   it('offers Create epic only inside a project', () => {
     const r = replica([])
     expect(paletteResults(r, 'epic').commands).toEqual([])
-    expect(paletteResults(r, 'epic', null, false, 'p').commands.map((c) => c.id)).toEqual(['create-epic'])
+    expect(paletteResults(r, 'epic', null, 'p').commands.map((c) => c.id)).toEqual(['create-epic'])
   })
 
   it('offers Delete issue only while an issue is open', () => {
@@ -80,11 +80,5 @@ describe('paletteResults', () => {
     const ids = (q: string) => paletteResults(replica([]), q).commands.map((c) => c.id)
     expect(ids('go to projects')).toEqual(['projects'])
     expect(ids('create project')).toEqual(['new-project'])
-  })
-
-  it('offers to show unclaimed issues, and to bring the claimed ones back once that is on', () => {
-    const labels = (on: boolean) => paletteResults(replica([]), 'claimed', null, on).commands.map((c) => c.label)
-    expect(labels(false)).toEqual(['Show unclaimed'])
-    expect(labels(true)).toEqual(['Show claimed too'])
   })
 })

@@ -81,9 +81,6 @@ type UiState = {
   toggleSection: (id: string) => void
   answeredOpen: boolean
   toggleAnswered: () => void
-  /** The project page hides issues someone is handling now. */
-  unclaimedOnly: boolean
-  toggleUnclaimedOnly: () => void
   palette: boolean
   setPalette: (open: boolean) => void
   connect: boolean
@@ -138,8 +135,6 @@ export const useUi = create<UiState>((set, get) => ({
   toggleProject: (id) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !s.projOpen[id] } })),
   answeredOpen: false,
   toggleAnswered: () => set((s) => ({ answeredOpen: !s.answeredOpen })),
-  unclaimedOnly: false,
-  toggleUnclaimedOnly: () => set((s) => ({ unclaimedOnly: !s.unclaimedOnly })),
   palette: false,
   setPalette: (palette) => set({ palette }),
   connect: false,
