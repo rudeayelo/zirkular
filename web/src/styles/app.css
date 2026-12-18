@@ -242,7 +242,7 @@ button.chip:focus-visible{outline:2px solid #8e8e98;outline-offset:1px}
 .menu-search .i{color:var(--t3)}
 .menu-search input{flex:1;min-width:0;border:0;font:13px var(--font);color:var(--t1);background:none;height:100%}
 .menu-search input::placeholder{color:var(--t4)}
-.menu-list{max-height:300px;overflow:auto;padding:4px}
+.menu-list{position:relative;max-height:300px;overflow:auto;padding:4px}
 .menu-g{font-size:11.5px;color:var(--t3);font-weight:500;padding:8px 8px 3px}
 .mi{display:flex;align-items:center;gap:9px;height:32px;padding:0 8px;border-radius:7px;cursor:pointer;color:var(--t1)}
 .mi.active{background:var(--hover)}
@@ -706,10 +706,11 @@ a.pick{text-decoration:none}
 .epic-add:hover{background:var(--hover);color:var(--t1)}
 .epic-add:focus-visible{outline:2px solid #8e8e98}
 .epic-add .i{width:13px;height:13px}
-.epic-head{flex:none;display:flex;flex-direction:column;gap:2px;padding:2px 18px 14px}
-.epic-row{display:flex;align-items:center;gap:16px;min-width:0}
-.epic-row .epic-name{flex:0 1 auto;min-width:0}
-.epic-name{font-size:15px;font-weight:600;letter-spacing:-.005em;color:var(--t1)}
+.epic-head{flex:none;display:flex;flex-direction:column;gap:6px;padding:0 18px 10px}
+.epic-head.bare{display:none}
+.ptab-edit{box-sizing:border-box;height:26px;width:160px;padding:0 11px;border:0;border-radius:13px;background:#fff;box-shadow:inset 0 0 0 1px #b4b4bb,0 0 0 3px #f1f1f3;font:500 12.5px var(--font);color:var(--t1);outline:0}
+.epic-prog.phone-only{display:none}
+.view-ctl .epic-prog{margin-right:8px}
 .epic-desc{font-size:13px;color:var(--t3)}
 .epic-desc.ep-view{white-space:normal;overflow:visible;text-overflow:clip}
 /* The prompt to describe an empty epic shows only when the header is hovered or reached by keyboard. */
@@ -734,10 +735,11 @@ a.pick{text-decoration:none}
 /* Same rule as the issue description: a touch screen zooms into a field under 16px when it gets focus. */
 @media (pointer:coarse){.ep-edit,.ep-desc-in,.epic-pop input.title-in{font-size:16px}}
 @media (max-width:760px){
-  .epic-head{padding:2px 14px 12px}
-  .epic-row{flex-direction:column;align-items:flex-start;gap:2px}
-  .epic-row .epic-name{max-width:100%}
-  .epic-prog{order:3;margin:6px 0 0}
+  .epic-head{padding:0 14px 10px}
+  .epic-head.bare:has(.epic-prog){display:flex}
+  .epic-head.bare .epic-desc{display:none}
+  .epic-prog.desktop-only{display:none}
+  .epic-prog.phone-only{display:flex;margin:0}
   .epic-desc.empty{display:none}
   .btn.icon-only-m .lbl{display:none}
   .btn.icon-only-m{width:32px;padding:0;justify-content:center}
@@ -784,11 +786,11 @@ a.pick{text-decoration:none}
 /* 8. Epics as pill tabs; 6 and 7. Filter and Display at the right of the same row. */
 .view-head{padding:10px 14px 8px 16px;gap:8px}
 .ptabs{display:flex;align-items:center;gap:4px}
-.ptabs button{all:unset;box-sizing:border-box;height:26px;padding:0 11px;border-radius:13px;border:1px solid transparent;font-size:12.5px;font-weight:500;color:var(--t3);cursor:pointer;white-space:nowrap;flex:none;display:inline-flex;align-items:center;transition:background .15s var(--ease),color .15s var(--ease)}
+.ptabs button{all:unset;box-sizing:border-box;height:26px;padding:0 11px;border-radius:13px;border:1px solid var(--line);font-size:12.5px;font-weight:500;color:var(--t3);cursor:pointer;white-space:nowrap;flex:none;display:inline-flex;align-items:center;transition:background .15s var(--ease),color .15s var(--ease)}
 .ptabs button:hover{background:var(--hover);color:var(--t1)}
 .ptabs button.on{background:var(--sel);border-color:var(--line2);color:var(--t1)}
 .ptabs button:focus-visible{outline:2px solid #8e8e98;outline-offset:1px}
-.ptabs .ptab-add{width:26px;padding:0;justify-content:center;color:var(--t4)}
+.ptabs .ptab-add{width:26px;padding:0;justify-content:center;color:var(--t4);border-color:transparent}
 .view-ctl{margin-left:auto;display:flex;align-items:center;gap:2px;flex:none}
 .btn.view-btn{height:28px;padding:0 9px;gap:6px;color:var(--t2);font-weight:500;font-size:12.5px}
 .btn.view-btn .i{color:var(--t3)}
@@ -809,11 +811,11 @@ a.pick{text-decoration:none}
 .pop-sheet{left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));top:auto;width:auto;max-width:none;border-radius:16px;padding:4px 12px 14px;animation:up .26s var(--ease)}
 .pop .msheet-h{padding:12px 4px 8px}
 .disp-layout{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
-.disp-layout button{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0 10px;border:1px solid var(--line2);border-radius:9px;cursor:pointer;color:var(--t3);font-size:12.5px;font-weight:500;transition:background .15s var(--ease),border-color .15s var(--ease)}
+.disp-layout button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:7px;height:32px;border:1px solid var(--line2);border-radius:16px;cursor:pointer;color:var(--t3);font-size:12.5px;font-weight:500;transition:background .15s var(--ease),border-color .15s var(--ease)}
 .disp-layout button:hover{background:var(--wash)}
 .disp-layout button.on{background:var(--hover);border-color:#b4b4bb;color:var(--t1)}
 .disp-layout button:focus-visible{outline:2px solid #8e8e98;outline-offset:1px}
-.disp-layout .i{width:18px;height:18px}
+.disp-layout .i{width:16px;height:16px}
 .disp-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px;padding:0 4px;font-size:13px;color:var(--t2)}
 .disp-opts{display:inline-flex;gap:2px;padding:2px;background:var(--hover);border-radius:8px}
 .disp-opts button{all:unset;box-sizing:border-box;height:24px;padding:0 10px;border-radius:6px;font-size:12.5px;color:var(--t3);cursor:pointer}
@@ -835,14 +837,21 @@ button.disp-switch:focus-visible{outline:2px solid #8e8e98}
   .btn.view-btn .lbl{display:none}
   .btn.view-btn .i{width:18px;height:18px}
   .btn.view-btn .view-badge{position:absolute;top:6px;right:4px}
-  .ptabs button{height:32px;padding:0 13px;border-radius:16px;font-size:13.5px}
+  .ptabs button{height:32px;padding:0 13px;border-radius:16px;font-size:13.5px;position:relative}
   .ptabs .ptab-add{width:32px}
   .fchips{padding:0 12px 8px}
-  .chip.fchip{height:32px;font-size:13px;padding:0 10px}
+  .chip.fchip{height:32px;font-size:13px;padding:0 10px;position:relative}
   .icon-btn.crumb-more{width:36px;height:36px}
-  .disp-layout button{padding:16px 0 14px;font-size:14px}
+  .disp-layout button{height:40px;font-size:14px}
   .disp-row,button.disp-switch{min-height:46px;font-size:15px}
-  .disp-opts button{height:34px;padding:0 13px;font-size:14px}
+  .disp-opts button{height:34px;padding:0 13px;font-size:14px;position:relative}
+  /* visible sizes stay; the tappable area reaches 44px */
+  .ptabs button::after,.chip.fchip::after{content:"";position:absolute;inset:-6px -2px}
+  .disp-opts button::after{content:"";position:absolute;inset:-5px 0}
+  .group-h .group-add::after{inset:-9px}
+  .mprops .chip::after{content:"";position:absolute;inset:-4px -2px}
+  .send{position:relative}
+  .send::after{content:"";position:absolute;inset:-4px}
   .sw{width:36px;height:20px;border-radius:10px}
   .sw::after{width:16px;height:16px}
   .sw.on::after{transform:translateX(16px)}

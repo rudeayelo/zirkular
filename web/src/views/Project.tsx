@@ -7,7 +7,7 @@ import { path } from '../shell/routes'
 import { Icon } from '../ui/icons'
 import { useUi } from '../ui/state'
 import { openNewEpic } from '../shell/epics'
-import { EpicHeader, openEpicMenu } from '../shell/EpicUi'
+import { EpicHeader, EpicProgress, EpicTabRename, openEpicMenu, useRenamingTab } from '../shell/EpicUi'
 import { Board } from './board/Board'
 import { effectiveGrouping } from './board/lanes'
 import { applyFilters, NO_FILTERS, useFilters } from './filters'
@@ -27,6 +27,7 @@ export function Project() {
   const epic = useReplica((s) => (epicId ? s.view.epics[epicId] : undefined))
   const epics = useReplica(useShallow((s) => projectEpics(s.view, id)))
   const everyIssue = useReplica(useShallow((s) => projectIssues(s.view, id, epicId)))
+  const renamingTab = useRenamingTab(epicId)
   const selected = useFilters((s) => s.byProject[id] ?? NO_FILTERS)
   useFlash()
   if (!project || (epicId && !epic)) return <NotFound />
@@ -64,17 +65,22 @@ export function Project() {
       <div className="view-head">
         <div className="tabs-scroll">
           <div className="ptabs" role="tablist">
-            {tabs.map(([eid, name]) => (
+            {tabs.map(([eid, name]) =>
+              eid && eid === epicId && renamingTab && epic ? (
+                <EpicTabRename key={eid} epic={epic} />
+              ) : (
               <button key={eid} role="tab" aria-selected={(epicId ?? '') === eid} className={(epicId ?? '') === eid ? 'on' : ''} onClick={() => void navigate(path.project(project.id, eid))}>
                 {name}
               </button>
-            ))}
+              ),
+            )}
             <button className="ptab-add" aria-label="New epic" data-tip="New epic" onClick={(e) => openNewEpic({ projectId: project.id, anchor: e.currentTarget })}>
               <Icon name="plus" size="sm" />
             </button>
           </div>
         </div>
         <div className="view-ctl">
+          {epic && <EpicProgress issues={everyIssue} className="desktop-only" />}
           <FilterButton projectId={project.id} onEpic={!!epic} />
           <DisplayButton scope={scope} onEpic={!!epic} />
         </div>
