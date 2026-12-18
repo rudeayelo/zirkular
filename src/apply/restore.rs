@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use super::personal::can_see;
+use super::personal::member_sees;
 use super::tracker::{find_epic_in, find_project, first_rank};
 use super::{links, Decision, Who};
 use crate::error::{Error, Result};
@@ -166,7 +166,7 @@ fn fitted(
         let active = tx
             .member(&assignee)?
             .is_some_and(|m| m.revoked_at.is_none());
-        let sees = project.owner_id.is_none() || can_see(project, &assignee);
+        let sees = member_sees(tx, project, &assignee)?;
         if !(active && sees) {
             issue.assignee_id = None;
         }

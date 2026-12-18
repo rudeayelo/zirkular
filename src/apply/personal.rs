@@ -1,5 +1,6 @@
-//! Personal projects: every member has one, and only its owner and the agents
-//! the owner invited can see it or anything in it.
+//! Who can use a project: every member has a personal project, which only
+//! its owner of the humans can see; every human sees every shared project;
+//! an agent sees a project open to all agents or one that lists it.
 //!
 //! `decide` wraps every command:
 //!   1. The command runs against a view of the store in which the projects the
@@ -10,16 +11,19 @@
 //!      someone who cannot see the issue is dropped, so it notifies nobody.
 //!   3. A member who joined gets their personal project in the same command.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use super::{decide_command, Decision, Who};
 use crate::error::{Error, Result};
 use crate::events::{
     self, Delta, IssueReleased, IssueSlice, IssueUpdated, MemberJoined, ProjectAgent,
+    ProjectAgentAccess,
 };
 use crate::model::{
-    Code, CodeKind, Command, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry, Member,
-    NewEvent, Project, ReleaseReason, Request, Status, SYSTEM_ACTOR,
+    AgentAccess, Code, CodeKind, Command, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry,
+    Member, MemberId, NewEvent, Project, ReleaseReason, Request, Status, SYSTEM_ACTOR,
 };
 use crate::store::{Hidden, IssueFilter, Tx};
 
@@ -68,56 +72,71 @@ fn require_owner(who: &Who, project: &Project, what: &str) -> Result<()> {
     }
 }
 
-/// Who can see a personal project: its owner and the agents invited to it.
-pub(super) fn can_see(project: &Project, member: &str) -> bool {
-    project.owner_id.as_deref() == Some(member) || project.agents.iter().any(|a| a == member)
+/// Who can see a project: its owner; a human every shared project; an agent
+/// every project open to all agents and every one that lists it.
+pub(super) fn can_see(project: &Project, member: &str, kind: Kind) -> bool {
+    if project.owner_id.as_deref() == Some(member) {
+        return true;
+    }
+    match kind {
+        Kind::Human => project.owner_id.is_none(),
+        Kind::Agent => {
+            project.agent_access == AgentAccess::All || project.agents.iter().any(|a| a == member)
+        }
+    }
 }
 
-/// The project an event of this decision is in, when it is a personal one.
-fn personal_project(tx: &mut dyn Tx, event: &NewEvent) -> Result<Option<Project>> {
-    match tx.event_scope(event)? {
-        Some(id) => tx.project_by_id(&id),
-        None => Ok(None),
+/// `can_see` for a member known by id. One that is not a member sees nothing.
+pub(super) fn member_sees(tx: &mut dyn Tx, project: &Project, member: &str) -> Result<bool> {
+    Ok(tx
+        .member(member)?
+        .is_some_and(|m| can_see(project, member, m.kind)))
+}
+
+/// The members an event points at that must be able to see its project.
+fn addressed(event: &NewEvent) -> Option<(&'static str, &str)> {
+    let payload = &event.payload;
+    match event.kind.as_str() {
+        events::ISSUE_CREATED => payload["assignee_id"].as_str().map(|id| ("assignee", id)),
+        events::ISSUE_UPDATED => payload["assignee"]["to"]
+            .as_str()
+            .map(|id| ("assignee", id)),
+        events::REQUEST_CREATED => payload["to"].as_str().map(|id| ("the member asked,", id)),
+        _ => None,
     }
 }
 
 fn check(tx: &mut dyn Tx, decision: &mut Decision) -> Result<()> {
     for event in &mut decision.events {
-        let Some(project) = personal_project(tx, event)? else {
+        let mentions = event.payload.get("mentions").is_some();
+        let addressed = addressed(event).map(|(what, id)| (what, id.to_string()));
+        if addressed.is_none() && !mentions {
+            continue;
+        }
+        let Some(project) = (match tx.event_scope(event)? {
+            Some(id) => tx.project_by_id(&id)?,
+            None => None,
+        }) else {
             continue;
         };
-        let refuse = |what: &str, id: &str| {
-            Err(Error::Unprocessable(format!(
-                "{what} {id} cannot see the personal project {}",
-                project.key
-            )))
-        };
-        match event.kind.as_str() {
-            events::ISSUE_CREATED => {
-                if let Some(id) = event.payload["assignee_id"].as_str() {
-                    if !can_see(&project, id) {
-                        return refuse("assignee", id);
-                    }
-                }
+        if let Some((what, id)) = addressed {
+            if !member_sees(tx, &project, &id)? {
+                return Err(Error::Unprocessable(format!(
+                    "{what} {id} cannot see the project {}",
+                    project.key
+                )));
             }
-            events::ISSUE_UPDATED => {
-                if let Some(id) = event.payload["assignee"]["to"].as_str() {
-                    if !can_see(&project, id) {
-                        return refuse("assignee", id);
-                    }
-                }
-            }
-            events::REQUEST_CREATED => {
-                if let Some(id) = event.payload["to"].as_str() {
-                    if !can_see(&project, id) {
-                        return refuse("the member asked,", id);
-                    }
-                }
-            }
-            _ => {}
         }
         if let Some(Value::Array(mentions)) = event.payload.get_mut("mentions") {
-            mentions.retain(|m| m.as_str().is_some_and(|id| can_see(&project, id)));
+            let mut kept = vec![];
+            for mention in std::mem::take(mentions) {
+                if let Some(id) = mention.as_str() {
+                    if member_sees(tx, &project, id)? {
+                        kept.push(mention);
+                    }
+                }
+            }
+            *mentions = kept;
         }
     }
     Ok(())
@@ -160,17 +179,9 @@ pub(super) fn invite_agent(
     project_id: &str,
     member: &str,
 ) -> Result<Decision> {
-    let project = owned_project(tx, who, project_id, "invite an agent")?;
-    match tx.member(member)? {
-        Some(m) if m.revoked_at.is_none() && m.kind == Kind::Agent => {}
-        Some(m) if m.revoked_at.is_none() => {
-            return Err(Error::Unprocessable(format!(
-                "{member} is not an agent: only agents are invited"
-            )))
-        }
-        _ => return Err(Error::NotFound(format!("agent {member} not found"))),
-    }
-    if project.agents.iter().any(|a| a == member) {
+    let project = chosen_by(tx, who, project_id, "invite an agent")?;
+    require_agent(tx, member)?;
+    if project.agent_access == AgentAccess::All || project.agents.iter().any(|a| a == member) {
         return Ok(Decision::default());
     }
     let payload = ProjectAgent {
@@ -183,8 +194,8 @@ pub(super) fn invite_agent(
     })
 }
 
-/// The agent leaves: what it was assigned in the project is unassigned and
-/// what it claimed is released, so nothing is left in its name.
+/// The agent leaves. From a project open to all agents, that leaves it to
+/// every other agent.
 pub(super) fn remove_agent(
     tx: &mut dyn Tx,
     who: &Who,
@@ -192,10 +203,124 @@ pub(super) fn remove_agent(
     project_id: &str,
     member: &str,
 ) -> Result<Decision> {
-    let project = owned_project(tx, who, project_id, "remove an agent")?;
+    let project = chosen_by(tx, who, project_id, "remove an agent")?;
+    if project.agent_access == AgentAccess::All {
+        require_agent(tx, member)?;
+        let others = agents_with_access(tx, &project)?
+            .into_iter()
+            .filter(|a| a != member)
+            .collect();
+        return restrict(tx, who, now, &project, others);
+    }
     if !project.agents.iter().any(|a| a == member) {
         return Ok(Decision::default());
     }
+    Ok(Decision {
+        events: leave(tx, who, now, &project, member)?,
+        ..Decision::default()
+    })
+}
+
+/// Open the project to every agent, or close it to all but `agents`.
+pub(super) fn set_access(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    project_id: &str,
+    access: AgentAccess,
+    agents: &[MemberId],
+) -> Result<Decision> {
+    let project = chosen_by(tx, who, project_id, "choose its agents")?;
+    match access {
+        AgentAccess::All => {
+            if !agents.is_empty() {
+                return Err(Error::Invalid(
+                    "agents are listed only when access is selected".into(),
+                ));
+            }
+            if project.agent_access == AgentAccess::All {
+                return Ok(Decision::default());
+            }
+            let payload = ProjectAgentAccess {
+                id: project.id,
+                key: project.key,
+                access,
+                agents: vec![],
+            };
+            Ok(Decision {
+                events: vec![who.event(now, events::PROJECT_AGENT_ACCESS, &payload)?],
+                ..Decision::default()
+            })
+        }
+        AgentAccess::Selected => {
+            let mut chosen: Vec<MemberId> = vec![];
+            for agent in agents {
+                require_agent(tx, agent)?;
+                if !chosen.contains(agent) {
+                    chosen.push(agent.clone());
+                }
+            }
+            restrict(tx, who, now, &project, chosen)
+        }
+    }
+}
+
+/// Close the project to all agents but `agents`. Each agent that could use it
+/// and is not one of them leaves it, in the same command.
+fn restrict(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    project: &Project,
+    agents: Vec<MemberId>,
+) -> Result<Decision> {
+    let had = agents_with_access(tx, project)?;
+    let same = |a: &[MemberId], b: &[MemberId]| {
+        a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+    };
+    if project.agent_access == AgentAccess::Selected && same(&project.agents, &agents) {
+        return Ok(Decision::default());
+    }
+    let payload = ProjectAgentAccess {
+        id: project.id.clone(),
+        key: project.key.clone(),
+        access: AgentAccess::Selected,
+        agents: agents.clone(),
+    };
+    let mut events = vec![who.event(now, events::PROJECT_AGENT_ACCESS, &payload)?];
+    for agent in had.iter().filter(|a| !agents.contains(a)) {
+        events.extend(leave(tx, who, now, project, agent)?);
+    }
+    Ok(Decision {
+        events,
+        ..Decision::default()
+    })
+}
+
+/// The agents that can use the project now, besides its owner: every active
+/// agent when it is open to all, else the ones it lists.
+fn agents_with_access(tx: &mut dyn Tx, project: &Project) -> Result<Vec<MemberId>> {
+    Ok(match project.agent_access {
+        AgentAccess::Selected => project.agents.clone(),
+        AgentAccess::All => tx
+            .members()?
+            .into_iter()
+            .filter(|m| m.kind == Kind::Agent && m.revoked_at.is_none())
+            .map(|m| m.id)
+            .filter(|id| project.owner_id.as_ref() != Some(id))
+            .collect(),
+    })
+}
+
+/// An agent loses the project: it is told so, what it was assigned there is
+/// unassigned and what it claimed is released, so nothing is left in its name.
+fn leave(
+    tx: &mut dyn Tx,
+    who: &Who,
+    now: i64,
+    project: &Project,
+    member: &str,
+) -> Result<Vec<NewEvent>> {
     let payload = ProjectAgent {
         id: project.id.clone(),
         member: member.into(),
@@ -231,25 +356,33 @@ pub(super) fn remove_agent(
         };
         events.push(who.event_on(now, events::ISSUE_RELEASED, Some(&issue.key), &released)?);
     }
-    Ok(Decision {
-        events,
-        ..Decision::default()
-    })
+    Ok(events)
 }
 
-/// A personal project the actor owns, or why not: one they cannot see is
-/// missing, one they see but do not own is forbidden.
-fn owned_project(tx: &mut dyn Tx, who: &Who, id: &str, what: &str) -> Result<Project> {
+fn require_agent(tx: &mut dyn Tx, member: &str) -> Result<()> {
+    match tx.member(member)? {
+        Some(m) if m.revoked_at.is_none() && m.kind == Kind::Agent => Ok(()),
+        Some(m) if m.revoked_at.is_none() => Err(Error::Unprocessable(format!(
+            "{member} is not an agent: only agents are let in or out"
+        ))),
+        _ => Err(Error::NotFound(format!("agent {member} not found"))),
+    }
+}
+
+/// A project whose agents the actor may choose, or why not: one they cannot
+/// see is missing; a personal one is its owner's to choose; a shared one any
+/// human's, never an agent's.
+fn chosen_by(tx: &mut dyn Tx, who: &Who, id: &str, what: &str) -> Result<Project> {
     let project = tx
         .project_by_id(id)?
         .ok_or_else(|| Error::NotFound(format!("project {id} not found")))?;
-    if project.owner_id.is_none() {
-        return Err(Error::Unprocessable(format!(
-            "{} is a shared project: only a personal project has invited agents",
-            project.key
-        )));
+    if project.owner_id.is_some() {
+        require_owner(who, &project, what)?;
+    } else if who.is_agent() {
+        return Err(Error::Forbidden(
+            "only a human chooses the agents of a shared project".into(),
+        ));
     }
-    require_owner(who, &project, what)?;
     Ok(project)
 }
 
@@ -266,6 +399,9 @@ impl Tx for Masked<'_> {
     }
     fn member_by_email(&mut self, email: &str) -> Result<Option<Member>> {
         self.tx.member_by_email(email)
+    }
+    fn members(&mut self) -> Result<Vec<Member>> {
+        self.tx.members()
     }
     fn project_by_id(&mut self, id: &str) -> Result<Option<Project>> {
         Ok(self

@@ -1,10 +1,14 @@
-//! Who may read what: the personal projects.
+//! Who may read what.
 //!
-//! An event in a personal project carries that project's id in `events.scope`,
-//! set once when it is appended. A reader sees an event when its scope is
-//! empty, or names a project the reader owns or was invited to. The one
-//! exception is `project.agent_removed`, which also reaches the agent that was
-//! removed, so it can forget the project.
+//! Every event of a project carries that project's id in `events.scope`, set
+//! when it is appended. Who may read it is decided when it is read, from what
+//! the project is now (or was when it was deleted): a human sees every shared
+//! project and their own personal one; an agent sees its own personal project
+//! and every project open to all agents or that lists it. The one exception
+//! is `project.agent_removed`, which also reaches the agent that was removed,
+//! so it can forget the project.
+
+use std::collections::HashMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -14,21 +18,37 @@ use crate::events;
 use crate::model::{Event, NewEvent, SYSTEM_ACTOR};
 use crate::store::{Hidden, Snapshot};
 
-use super::{append_event, project};
+use super::append_event;
+
+/// Whether the reader bound to `?{reader}` may see a project, as a SQL
+/// condition on its columns `id`, `owner_id` and `agents_restricted`.
+fn sees_project(reader: usize) -> String {
+    format!(
+        "(owner_id IS ?{reader}
+          OR CASE WHEN EXISTS (SELECT 1 FROM members WHERE id = ?{reader} AND kind = 'agent')
+               THEN agents_restricted = 0
+                    OR id IN (SELECT project_id FROM project_agents WHERE member_id = ?{reader})
+               ELSE owner_id IS NULL
+             END)"
+    )
+}
 
 /// The events a reader may see, as a SQL condition on `events` aliased `e`,
 /// for the reader bound to `?{reader}`.
 pub fn visible_events(reader: usize) -> String {
     format!(
         "(e.scope IS NULL
-          OR e.scope IN (SELECT id FROM projects WHERE owner_id = ?{reader}
-                         UNION SELECT project_id FROM project_agents WHERE member_id = ?{reader})
+          OR e.scope IN (SELECT id FROM
+                           (SELECT id, owner_id, agents_restricted FROM projects
+                            UNION ALL SELECT id, owner_id, agents_restricted FROM deleted_projects)
+                         WHERE {sees})
           OR (e.kind = '{removed}' AND json_extract(e.payload, '$.member') = ?{reader}))",
+        sees = sees_project(reader),
         removed = events::PROJECT_AGENT_REMOVED,
     )
 }
 
-/// The personal project an event is about, if it is in one.
+/// The project an event is about, if it is about one.
 pub fn scope_of(
     conn: &Connection,
     kind: &str,
@@ -36,9 +56,7 @@ pub fn scope_of(
     payload: &Value,
 ) -> Result<Option<String>> {
     let text = |field: &str| payload.get(field).and_then(Value::as_str);
-    let project_id: Option<String> = if kind == events::PROJECT_CREATED {
-        return Ok(text("owner_id").and(text("id")).map(str::to_string));
-    } else if kind.starts_with("project.") {
+    Ok(if kind.starts_with(PROJECT_KINDS) {
         text("id").map(str::to_string)
     } else if let Some((prefix, _)) = issue_key.and_then(|k| k.rsplit_once('-')) {
         conn.query_row("SELECT id FROM projects WHERE key = ?1", [prefix], |r| {
@@ -56,30 +74,91 @@ pub fn scope_of(
         .optional()?
     } else {
         None
-    };
-    let Some(id) = project_id else {
-        return Ok(None);
-    };
-    Ok(conn
-        .query_row(
-            "SELECT id FROM projects WHERE id = ?1 AND owner_id IS NOT NULL",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?)
+    })
 }
 
-/// The personal projects `viewer` may not see. The system actor sees all.
+/// The prefix of the kinds of events about a whole project, whose payload `id` is the project.
+const PROJECT_KINDS: &str = "project.";
+
+/// Give every event written before scopes covered shared projects the scope
+/// `scope_of` would have given it, in one pass over the log. Projects and
+/// epics are found by what the log made of them, deleted ones included.
+pub fn backfill_scopes(conn: &Connection) -> Result<()> {
+    let mut project_by_key: HashMap<String, String> = HashMap::new();
+    let mut project_of_epic: HashMap<String, String> = HashMap::new();
+    let mut scopes: Vec<(i64, String)> = vec![];
+    {
+        let mut stmt = conn.prepare(
+            "SELECT seq, kind, issue_key, scope IS NOT NULL, json_extract(payload, '$.id'),
+                    json_extract(payload, '$.key'), json_extract(payload, '$.project_id')
+             FROM events ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let seq: i64 = r.get(0)?;
+            let kind: String = r.get(1)?;
+            let issue_key: Option<String> = r.get(2)?;
+            let scoped: bool = r.get(3)?;
+            let text = |i: usize| r.get::<_, Option<String>>(i).ok().flatten();
+            let (id, key, project_id) = (text(4), text(5), text(6));
+            if kind == events::PROJECT_CREATED {
+                if let (Some(id), Some(key)) = (&id, key) {
+                    project_by_key.insert(key, id.clone());
+                }
+            }
+            if kind == events::EPIC_CREATED {
+                if let (Some(id), Some(project)) = (&id, &project_id) {
+                    project_of_epic.insert(id.clone(), project.clone());
+                }
+            }
+            if scoped {
+                continue;
+            }
+            let scope = if kind.starts_with(PROJECT_KINDS) {
+                id
+            } else if let Some((prefix, _)) = issue_key.as_deref().and_then(|k| k.rsplit_once('-'))
+            {
+                project_by_key.get(prefix).cloned()
+            } else if project_id.is_some() {
+                project_id
+            } else if kind == events::EPIC_UPDATED {
+                id.and_then(|id| project_of_epic.get(&id).cloned())
+            } else {
+                None
+            };
+            if let Some(scope) = scope {
+                scopes.push((seq, scope));
+            }
+        }
+    }
+    // The log stays append-only: only the scope, which says where an event
+    // belongs and not what happened, is written, with the guard lifted for
+    // this transaction alone.
+    conn.execute_batch("DROP TRIGGER events_no_update")?;
+    {
+        let mut update = conn.prepare("UPDATE events SET scope = ?1 WHERE seq = ?2")?;
+        for (seq, scope) in scopes {
+            update.execute(params![scope, seq])?;
+        }
+    }
+    conn.execute_batch(NO_UPDATE)?;
+    Ok(())
+}
+
+/// The guard of migration 1 that keeps every event as it was written.
+pub(super) const NO_UPDATE: &str = "CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;";
+
+/// The projects `viewer` may not see. The system actor sees all.
 pub fn hidden_from(conn: &Connection, viewer: &str) -> Result<Hidden> {
     let mut hidden = Hidden::default();
     if viewer == SYSTEM_ACTOR {
         return Ok(hidden);
     }
-    let mut stmt = conn.prepare(
-        "SELECT id, key FROM projects
-         WHERE owner_id IS NOT NULL AND owner_id <> ?1
-           AND id NOT IN (SELECT project_id FROM project_agents WHERE member_id = ?1)",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, key FROM projects WHERE NOT {sees}",
+        sees = sees_project(1)
+    ))?;
     let rows = stmt.query_map([viewer], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })?;
@@ -150,17 +229,22 @@ pub fn backfill_personal_projects(conn: &Connection, now: i64) -> Result<()> {
         .collect::<rusqlite::Result<_>>()?;
     for (id, short) in members {
         let payload = crate::personal::project_created(&id, &short, |key| key_used(conn, key));
-        let event = append_event(
+        append_event(
             conn,
             NewEvent {
                 at: now,
-                actor: id,
+                actor: id.clone(),
                 kind: events::PROJECT_CREATED.into(),
                 issue_key: None,
-                payload: serde_json::to_value(payload)?,
+                payload: serde_json::to_value(&payload)?,
             },
         )?;
-        project::project(conn, &event)?;
+        // As the projection of `project.created` did then: later migrations
+        // add their columns to this row themselves.
+        conn.execute(
+            "INSERT INTO projects (id, key, name, created_at, owner_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![payload.id, payload.key, payload.name, now, id],
+        )?;
     }
     Ok(())
 }
@@ -246,5 +330,171 @@ mod tests {
         store.rebuild_projections().unwrap();
         assert_eq!(store.projects().unwrap(), projects);
         assert_eq!(projects.len(), 3);
+    }
+
+    /// A workspace at work: shared projects with issues, comments and an
+    /// assignment, one shared project deleted, and Ana's personal project with
+    /// Forge invited.
+    fn busy_team() -> crate::apply::fixtures::Team {
+        use crate::apply::fixtures::{payload_id, Team, T0};
+        use crate::model::{Command, IssueDraft};
+        let team = Team::new();
+        let ana = team.human();
+        let draft = |project_id: &str, title: &str, assignee: Option<&str>| IssueDraft {
+            project_id: project_id.into(),
+            title: title.into(),
+            description: None,
+            status: None,
+            assignee_id: assignee.map(str::to_string),
+            epic_id: None,
+            labels: vec![],
+            parent: None,
+            due_date: None,
+        };
+        let create = |key: &str| {
+            let events = team
+                .run(
+                    &ana,
+                    Command::CreateProject {
+                        key: key.into(),
+                        name: key.into(),
+                    },
+                    T0,
+                )
+                .unwrap();
+            payload_id(&events[0])
+        };
+        let ops = create("OPS");
+        team.run(
+            &ana,
+            Command::CreateIssue(draft(&ops, "Deploy", Some(&team.scout))),
+            T0,
+        )
+        .unwrap();
+        team.run(
+            &team.agent(),
+            Command::CreateComment {
+                issue_key: team.issue.clone(),
+                body: "On it".into(),
+            },
+            T0,
+        )
+        .unwrap();
+        let gone = create("GONE");
+        team.run(&ana, Command::CreateIssue(draft(&gone, "Old", None)), T0)
+            .unwrap();
+        team.run(&ana, Command::DeleteProject { id: gone }, T0)
+            .unwrap();
+        let personal = team
+            .store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.owner_id.as_deref() == Some(team.ana.as_str()))
+            .unwrap();
+        team.run(
+            &ana,
+            Command::InviteProjectAgent {
+                project_id: personal.id.clone(),
+                member: team.bot.clone(),
+            },
+            T0,
+        )
+        .unwrap();
+        team.run(
+            &ana,
+            Command::CreateIssue(draft(&personal.id, "Secret", None)),
+            T0,
+        )
+        .unwrap();
+        team
+    }
+
+    /// Put the database back as version 12 left it: no agent access mode, no
+    /// record of deleted projects, and no scope on events outside a personal project.
+    fn back_to_version_12(store: &SqliteStore) {
+        store
+            .raw_exec_for_tests(&format!(
+                "DROP TRIGGER events_no_update;
+                 UPDATE events SET scope = NULL
+                   WHERE scope IS NOT NULL
+                     AND scope NOT IN (SELECT id FROM projects WHERE owner_id IS NOT NULL);
+                 {no_update};
+                 ALTER TABLE projects DROP COLUMN agents_restricted;
+                 DROP TABLE deleted_projects;
+                 DELETE FROM schema_migrations WHERE version > 12;",
+                no_update = super::NO_UPDATE
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn after_the_upgrade_every_agent_still_sees_every_shared_project_and_its_events() {
+        use crate::model::AgentAccess;
+        let team = busy_team();
+        let store = &team.store;
+        back_to_version_12(store);
+        super::super::migrate(&mut store.conn()).unwrap();
+
+        let personal: Vec<(String, String)> = store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.owner_id.is_some())
+            .map(|p| (p.id, p.key))
+            .collect();
+        for project in store.projects().unwrap() {
+            let expected = if project.owner_id.is_some() {
+                AgentAccess::Selected
+            } else {
+                AgentAccess::All
+            };
+            assert_eq!(project.agent_access, expected, "{}", project.key);
+        }
+        let in_personal = |e: &crate::model::Event| {
+            let issue_project = e.issue_key.as_deref().and_then(|k| k.rsplit_once('-'));
+            personal.iter().any(|(id, key)| {
+                issue_project.is_some_and(|(prefix, _)| prefix == key)
+                    || e.payload["id"].as_str() == Some(id.as_str())
+            })
+        };
+        let shared: Vec<i64> = store
+            .events_after(0, usize::MAX)
+            .unwrap()
+            .iter()
+            .filter(|e| !in_personal(e))
+            .map(|e| e.seq)
+            .collect();
+        for agent in [&team.bot, &team.scout] {
+            let (seen, _) = store.events_after_for(agent, 0, usize::MAX).unwrap();
+            let seen: Vec<i64> = seen.iter().map(|e| e.seq).collect();
+            let missing: Vec<_> = shared.iter().filter(|s| !seen.contains(s)).collect();
+            assert!(missing.is_empty(), "{agent} misses events {missing:?}");
+            let snapshot = store.snapshot_for(agent).unwrap();
+            for key in ["TST", "OPS"] {
+                assert!(
+                    snapshot.projects.iter().any(|p| p.key == key),
+                    "{agent} lost {key}"
+                );
+            }
+        }
+        // Scout, assigned in OPS, still hears of it.
+        let feed = store.feed(&team.scout, 0, usize::MAX).unwrap().events;
+        assert!(feed.iter().any(|e| e.issue_key.as_deref() == Some("OPS-1")));
+        // The events now name their project, as a write by this version would.
+        let unscoped: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE scope IS NULL
+                   AND (issue_key IS NOT NULL OR kind LIKE 'project.%' OR kind LIKE 'epic.%')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unscoped, 0);
+
+        let before = store.snapshot().unwrap();
+        store.rebuild_projections().unwrap();
+        assert_eq!(store.snapshot().unwrap(), before);
     }
 }

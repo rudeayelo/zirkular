@@ -208,6 +208,11 @@ fn decide_command(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Re
         Command::RemoveProjectAgent { project_id, member } => {
             personal::remove_agent(tx, who, now, project_id, member)
         }
+        Command::SetProjectAgentAccess {
+            project_id,
+            access,
+            agents,
+        } => personal::set_access(tx, who, now, project_id, *access, agents),
         Command::CreateEpic {
             project_id,
             name,
