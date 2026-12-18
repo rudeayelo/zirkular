@@ -75,7 +75,7 @@ type UiState = {
   toggleTlOrder: () => void
   /** Which projects are open in the sidebar. */
   projOpen: Record<string, boolean>
-  toggleProject: (id: string) => void
+  toggleProject: (id: string, wasOpen: boolean) => void
   /** Sidebar sections folded by the user ("projects", "workspace"). */
   sectionsClosed: Record<string, boolean>
   toggleSection: (id: string) => void
@@ -132,7 +132,7 @@ export const useUi = create<UiState>((set, get) => ({
       return { sectionsClosed }
     }),
   projOpen: {},
-  toggleProject: (id) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !s.projOpen[id] } })),
+  toggleProject: (id, wasOpen) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !wasOpen } })),
   answeredOpen: false,
   toggleAnswered: () => set((s) => ({ answeredOpen: !s.answeredOpen })),
   palette: false,

@@ -202,12 +202,13 @@ export function Sidebar() {
           <Icon name="plus" size="sm" />
         </button>
       </div>
-      {!sectionsClosed[SECTION_PROJECTS] && sortedProjects(view).map((p, k) => {
-        // Like the prototype: the first project starts open.
-        const open = projOpen[p.id] ?? k === 0
+      {!sectionsClosed[SECTION_PROJECTS] && sortedProjects(view).map((p, k, all) => {
+        // Until the user folds one: the project on screen is open, or the first when none is.
+        const current = on(path.project(p.id), true)
+        const open = projOpen[p.id] ?? (current || (k === 0 && !all.some((q) => on(path.project(q.id), true))))
         return (
           <div key={p.id} style={{ display: 'contents' }}>
-            <ProjectRow project={p} open={open} active={on(path.project(p.id), true)} onToggle={() => toggleProject(p.id)} />
+            <ProjectRow project={p} open={open} active={current} onToggle={() => toggleProject(p.id, open)} />
             {open &&
               projectEpics(view, p.id).map((e) => <EpicRow key={e.id} epic={e} active={on(path.project(p.id, e.id), true)} />)}
           </div>
