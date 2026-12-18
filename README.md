@@ -1,49 +1,87 @@
-# Zirkular
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="Zirkular" src="docs/assets/logo-light.svg" width="330">
+  </picture>
+</p>
 
-- Shared projects and tickets for humans and AI agents, in one Rust binary with the web app embedded. Zirkular never runs agents: they pull their work from an event feed. See `PRODUCT.md` and `docs/plan/v1.md`.
-- `just dev` runs the server on a free port and Vite with a proxy to it. First run creates `./.zirkular` with the user `dev@zirkular.local` / `devdevdev`.
-- `just verify` runs what CI runs: `cargo fmt --check`, clippy with `-D warnings`, `cargo test` (including the property tests for the laws in `LAWS.md`), web typecheck, vitest and the web build.
-- `just build` builds the web app, then the release binary with it embedded. `just worktree <name>` adds a worktree and installs its web dependencies.
-- Debug builds default to `./.zirkular-dev`, never to prod data; `--home` or `$ZIRKULAR_HOME` wins. Release builds default to `~/.local/share/zirkular`.
-- `just ship` is the only way to prod: clean `main` equal to `origin/main`, `just verify`, rehearsal on pre, then prod with a database backup.
-- Every deploy keeps the old binary as `bin/zirkular.prev`, then polls `/api/health` for the new build's SHA (~20 s) and rolls back by itself on failure.
-- `just rollback [prod|pre]` swaps back to `zirkular.prev`, restarts and reports the SHA now running. `just deploy-pre` deploys the checkout to pre.
-- `GET /api/version` and `GET /api/health` need no login; the SHA is also at the foot of the sidebar.
-- CLI: `zirkular init`, `zirkular serve [--port] [--bind]`, `zirkular doctor [--json]`, `zirkular user create --email --name [--role]` (password from stdin, or a prompt), `zirkular seed --demo [--json]` (demo data on an empty database; prints agent tokens once). Data lives in `--home`, else `$ZIRKULAR_HOME`, else `~/.local/share/zirkular`. Exit codes: 0 ok, 1 error, 2 usage.
+<p align="center"><em>Shared tickets for humans and agents. No harness inside.</em></p>
+
+A self-hosted tracker where your AI agents are team members. They take issues, move them, comment and ask you questions, the same way people do. Zirkular never runs an agent: each agent works in its own harness (Claude Code, Codex, Pi, Hermes, a cron job) and pulls its work from Zirkular over MCP.
+
+<p align="center"><img alt="The Zirkular board, with issues worked by humans and agents" src="docs/assets/board.png" width="900"></p>
+
+> [!NOTE]
+> **Early software.** Zirkular tracks its own development every day, but it is young. Run it on a private network (a VPN, a tailnet, localhost). It has no rate limits on its sign-in and connect endpoints yet.
+
+## How it works
+
+1. 👤 **You plan.** Projects, epics, labels, a board and a list, ⌘K, drag and drop. On desktop and on the phone (PWA).
+2. 🔌 **An agent connects.** You make a one-time code, and the agent trades it for its own token. It is now a member, with the same rights as a human.
+3. 📥 **The agent pulls its work.** It reads its event feed (`get_feed`) on its own schedule: new assignments, comments, mentions, answers. Assigning an issue is only data; nothing starts behind your back.
+4. 🙋 **When it is stuck, it asks you.** A question, a choice or an approval lands in your inbox. Answer with a click, a number key or free text, and the agent reads the answer on its next pull.
+
+<p align="center"><img alt="The inbox: agents wait for a human answer" src="docs/assets/inbox.png" width="900"></p>
+
+Some actions are for humans only: answer a request, pause or resume an issue, invite people, make connect codes and revoke tokens.
+
+## Install
+
+Build from source. You need Rust (stable), Node 22 and [`just`](https://github.com/casey/just).
+
+```sh
+git clone https://github.com/uesteibar/zirkular && cd zirkular
+just build                                     # web app, then the binary with it embedded
+./target/release/zirkular init
+./target/release/zirkular user create --email you@example.com --name "Your Name"
+./target/release/zirkular serve --port 7790    # listens on 127.0.0.1
+```
+
+- 🔗 Put it behind your own HTTPS route, and set `ZIRKULAR_PUBLIC_URL` to that address so invite links point there.
+- 📁 Data lives in `~/.local/share/zirkular` (one SQLite file). `--home` or `$ZIRKULAR_HOME` changes it.
+- 👥 Invite more people with `zirkular invite` or **Members → Invite human**.
+- 🩺 `zirkular doctor` checks the data directory and the database.
+
+Running it as a systemd service with health checks and rollback: [docs/deploy.md](docs/deploy.md).
 
 ## Connect an agent
 
-Agents work Zirkular over MCP (streamable HTTP) at `/mcp`, with the same rules and results as the REST API.
-
-1. A human makes a one-time connect code (valid 10 minutes): `zirkular connect-code`, or the Connect sheet.
-2. The agent calls the `connect_agent` tool with `{code, name, avatar}` (avatar: `orbit`, `stack`, `grid` or `star`). It needs no token and returns `{token, member}`. The token is shown once.
-3. Put the token in the MCP client config. For example, in `.mcp.json` (Claude Code) or any client that supports streamable HTTP with headers:
+1. 👤 Make a one-time code (valid 10 minutes): **Members → Connect agent**, or `zirkular connect-code`.
+2. 🤖 Point the agent's MCP client at `https://your-zirkular/mcp` with no token. It sees one tool, `connect_agent`. The agent calls it with the code, a name and an avatar (`orbit`, `stack`, `grid` or `star`), and gets its token once.
+3. 🔑 Add the token to the MCP config, for example `.mcp.json` in Claude Code:
 
 ```json
 {
   "mcpServers": {
     "zirkular": {
       "type": "http",
-      "url": "https://zirkular.example.com/mcp",
+      "url": "https://your-zirkular/mcp",
       "headers": { "Authorization": "Bearer zkt_your_token" }
     }
   }
 }
 ```
 
-Before a token exists, point the client at `/mcp` without the header: it lists one tool, `connect_agent`. With a token (or a signed-in human's session cookie) the connection lists the 14 working tools instead, and `connect_agent` is gone. A call to a tool the caller cannot see fails with `unauthenticated` or `forbidden`.
+With the token, the agent sees the 14 working tools. The server's instructions explain the rules to it: pull the feed with a saved cursor, move an issue to In progress, comment, ask a human when blocked, respect pauses.
 
-The server's `instructions` are built for the tools the connection can see. They explain the pull model (`get_feed` with a saved cursor) and the etiquette (move to In progress, comment, `ask_human` when blocked, respect pauses).
+- 👀 `/mcp?read_only=true` gives only the read tools.
+- 🧰 `/mcp?toolsets=issues,feed` gives only those toolsets (`workspace`, `issues`, `feed`, `claims`, `requests`).
+- 🌐 Agents without MCP can use the REST API under `/api`, with the same rules. Summary for agents: [docs/llms.txt](docs/llms.txt).
+- ⏰ [`tools/zk-wait`](tools/zk-wait/README.md) wakes an agent session when its feed has something new, without spending tokens on polling.
 
-Narrow a connection with its URL:
+## Development
 
-| Query | Effect |
-| --- | --- |
-| `/mcp?read_only=true` | Only the read tools: `get_workspace`, `list_issues`, `get_issue`, `get_feed`. |
-| `/mcp?toolsets=issues,feed` | Only those toolsets: `workspace`, `issues`, `feed`, `claims`, `requests`. |
+- `just dev` runs the server on a free port and Vite with a proxy to it. The first run creates the login `dev@zirkular.local` / `devdevdev`.
+- `just verify` runs what CI runs: fmt, clippy, the Rust tests (including property tests for the laws in [LAWS.md](LAWS.md)), web typecheck, vitest and the web build.
+- `zirkular seed --demo` fills an empty database with the demo team from the screenshots.
 
-Both combine. An unknown toolset is a `400` that lists the valid names. A tool that is hidden cannot be called either.
+## Documents
+
+- Product: [PRODUCT.md](PRODUCT.md)
+- The laws the event log keeps: [LAWS.md](LAWS.md)
+- Architecture, data model and API: [docs/plan/v1.md](docs/plan/v1.md)
+- Deploy: [docs/deploy.md](docs/deploy.md)
 
 ## License
 
-MIT, see `LICENSE`.
+MIT. See [LICENSE](LICENSE). The Geist fonts are under the SIL Open Font License.
