@@ -1,5 +1,4 @@
 import { deleteIssue } from '../replica/actions'
-import { useReplica } from '../replica/store'
 import { path } from '../shell/routes'
 import { copyText } from '../ui/clipboard'
 import { showToast } from '../ui/toast'

@@ -12,11 +12,11 @@ import { Icon, StatusIcon } from '../ui/icons'
 import { openMenu } from '../ui/menu'
 import { Av, AvLink, Mention, NameLink, useMember } from '../ui/people'
 import { Rich } from '../ui/rich'
-import { isMobile } from '../ui/state'
+import { isMobile, useUi } from '../ui/state'
 import { abs, rel, relLong, useNow } from '../ui/time'
 import { BacklinkLine } from '../mock/backlinks/BacklinkLine'
 import { useBacklinks } from '../mock/backlinks/useBacklinks'
-import { withBacklinks } from '../mock/backlinks/backlinks'
+import { orderedActivity } from '../mock/activityOrder'
 import { showToast } from '../ui/toast'
 import { MenuButton } from './IssueRow'
 import { NotFound } from './NotFound'
@@ -29,7 +29,7 @@ import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
 import { isPersonalId } from '../mock/personal/logic'
-import { addRelation, openPasteRow, PrActivity, PullRequestsRail, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
+import { addRelation, openPasteRow, PrLine, PullRequestsRail, useRelations, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
 
 const MORE_COPY_LINK = 'copy-link'
 const MORE_COPY_KEY = 'copy-key'
@@ -229,6 +229,9 @@ export function Issue() {
   const assignee = useMember(issue?.assignee_id)
   const canPause = useReplica((s) => pauseOffered(s.view, key))
   const backlinks = useBacklinks(key)
+  const notes = useRelations((s) => s.notes)
+  const tlOrder = useUi((s) => s.tlOrder)
+  const toggleOrder = useUi((s) => s.toggleTlOrder)
   useNow()
   useEffect(() => {
     void loadHistory(key)
@@ -236,7 +239,10 @@ export function Issue() {
   }, [key])
   if (!issue || !project) return <NotFound />
 
-  const items = withBacklinks(activityItems(history ?? []), backlinks)
+  const newest = tlOrder === 'newest'
+  const orderLabel = newest ? 'Newest first' : 'Oldest first'
+  const items = orderedActivity(activityItems(history ?? []), backlinks, notes.filter((n) => n.issue === key), tlOrder)
+  const composer = <Composer issueKey={issue.key} />
   const back = epic ? path.project(project.id, epic.id) : path.project(project.id)
   const paused = !!issue.paused_by
   const pause = () => void togglePause(issue.key)
@@ -362,10 +368,22 @@ export function Issue() {
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
+                  <button
+                    className="btn ghost tl-order"
+                    onClick={toggleOrder}
+                    aria-label={`Order: ${orderLabel.toLowerCase()}. Change for every issue`}
+                    title="Change the order for every issue"
+                  >
+                    <Icon name="arrow-down-up" size="sm" />
+                    {orderLabel}
+                  </button>
                 </div>
-                <div className="tl-list">
+                {newest && composer}
+                <div className={'tl-list' + (newest ? ' newest' : '')}>
                   {items.map((item, k) =>
-                    item.kind === 'backlink' ? (
+                    item.kind === 'pr' ? (
+                      <PrLine key={item.note.id} note={item.note} />
+                    ) : item.kind === 'backlink' ? (
                       <BacklinkLine key={`b-${item.link.from}-${item.link.where}`} link={item.link} />
                     ) : item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
@@ -375,9 +393,8 @@ export function Issue() {
                       <Line key={`${item.ev.seq || 'l' + k}-${item.change.t}-${k}`} item={item} />
                     ),
                   )}
-                  <PrActivity issueKey={issue.key} newest={false} />
                 </div>
-                <Composer issueKey={issue.key} />
+                {!newest && composer}
               </section>
             </div>
           </div>

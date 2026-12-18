@@ -8,7 +8,7 @@ import { MockPill } from '../MockPill'
 import { linkPullRequest, unlinkPullRequest } from './actions'
 import { GithubMark, RIcon } from './icons'
 import { parsePullRequest } from './pullRequests'
-import { useRelations } from './store'
+import { useRelations, type PrNote } from './store'
 import './relations.css'
 
 const MOCK_ISSUE = 'ZIR-22'
@@ -127,26 +127,20 @@ function PasteRow({ issueKey, onClose }: { issueKey: string; onClose: () => void
   )
 }
 
-/** "Unai linked PR uesteibar/zirkular #12" lines, in the activity of the issue. */
-export function PrActivity({ issueKey, newest }: { issueKey: string; newest: boolean }) {
-  const notes = useRelations((s) => s.notes)
-  const mine = notes.filter((n) => n.issue === issueKey)
+/** "Unai linked PR uesteibar/zirkular #12" line, in the activity of the issue. */
+export function PrLine({ note: n }: { note: PrNote }) {
   return (
-    <>
-      {(newest ? [...mine].reverse() : mine).map((n) => (
-          <div className="ev" key={n.id}>
-            <AvLink id={n.actor} />
-            <span className="ev-in">
-              <NameLink id={n.actor} /> {n.verb} PR{' '}
-              <a className="rl-ev-pr" href={n.url} target="_blank" rel="noopener noreferrer">
-                {n.label}
-              </a>{' '}
-              <span className="t" data-tip={abs(n.at)}>
-                · {rel(n.at)}
-              </span>
-            </span>
-          </div>
-        ))}
-    </>
+    <div className="ev">
+      <AvLink id={n.actor} />
+      <span className="ev-in">
+        <NameLink id={n.actor} /> {n.verb} PR{' '}
+        <a className="rl-ev-pr" href={n.url} target="_blank" rel="noopener noreferrer">
+          {n.label}
+        </a>{' '}
+        <span className="t" data-tip={abs(n.at)}>
+          · {rel(n.at)}
+        </span>
+      </span>
+    </div>
   )
 }
