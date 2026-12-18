@@ -83,8 +83,8 @@
   .rl-mobile{display:block;margin-top:8px;border-top:1px solid var(--line);padding-top:4px}
   .rl-sec{margin-top:14px}
   .rl-sub-row{min-height:44px}
-  .rl-hit{width:36px;height:36px;margin:-6px}
-  .rl-sub-row{grid-template-columns:24px 54px minmax(0,1fr) 28px}
+  .rl-hit{width:44px;height:44px;margin:-10px}
+  .rl-sub-row{grid-template-columns:24px 54px minmax(0,1fr) 24px;column-gap:10px}
   .rl-rel-link{height:44px}
   .rl-x{width:44px;height:44px;opacity:1}
   .rl-plus{width:44px;height:44px;margin:-10px -8px -10px auto}
