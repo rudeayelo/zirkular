@@ -12,6 +12,17 @@ export const LAYOUT_KEY = 'zk-layout'
 export const GROUP_KEY = 'zk-group'
 export type Layout = 'list' | 'board'
 
+/** Sidebar sections the user folded, by section id. */
+export const SECTIONS_CLOSED_KEY = 'zk-sections-closed'
+function storedClosedSections(): Record<string, boolean> {
+  try {
+    const v: unknown = JSON.parse(stored(SECTIONS_CLOSED_KEY, '{}'))
+    return v && typeof v === 'object' ? (v as Record<string, boolean>) : {}
+  } catch {
+    return {}
+  }
+}
+
 function stored(key: string, fallback: string) {
   try {
     return localStorage.getItem(key) ?? fallback
@@ -65,6 +76,9 @@ type UiState = {
   /** Which projects are open in the sidebar. */
   projOpen: Record<string, boolean>
   toggleProject: (id: string) => void
+  /** Sidebar sections folded by the user ("projects", "workspace"). */
+  sectionsClosed: Record<string, boolean>
+  toggleSection: (id: string) => void
   answeredOpen: boolean
   toggleAnswered: () => void
   /** The project page hides issues someone is handling now. */
@@ -113,6 +127,13 @@ export const useUi = create<UiState>((set, get) => ({
     remember(TL_ORDER_KEY, tlOrder)
     set({ tlOrder })
   },
+  sectionsClosed: storedClosedSections(),
+  toggleSection: (id) =>
+    set((s) => {
+      const sectionsClosed = { ...s.sectionsClosed, [id]: !s.sectionsClosed[id] }
+      remember(SECTIONS_CLOSED_KEY, JSON.stringify(sectionsClosed))
+      return { sectionsClosed }
+    }),
   projOpen: {},
   toggleProject: (id) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !s.projOpen[id] } })),
   answeredOpen: false,
