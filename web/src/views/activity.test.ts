@@ -111,3 +111,17 @@ describe('mentions in the activity', () => {
     expect(withMentions([comment(10)], [mention(50), mention(60, 'ZIR-4')]).map((i) => i.kind)).toEqual(['comment', 'mention', 'mention'])
   })
 })
+
+describe('link lines', () => {
+  const link = (kind: string, removed = false) => ev(removed ? 'issue.unlinked' : 'issue.linked', { kind, from: 'ZIR-1', to: 'ZIR-2' })
+
+  it('has one line for a link added and one for a link removed, relations and sub-issues alike', () => {
+    const items = activityItems([link('blocks'), link('parent'), link('relates', true), link('duplicate_of', true)])
+    expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([
+      { t: 'link', kind: 'blocks', to: 'ZIR-2', removed: false },
+      { t: 'link', kind: 'parent', to: 'ZIR-2', removed: false },
+      { t: 'link', kind: 'relates', to: 'ZIR-2', removed: true },
+      { t: 'link', kind: 'duplicate_of', to: 'ZIR-2', removed: true },
+    ])
+  })
+})

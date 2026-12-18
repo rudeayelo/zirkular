@@ -1,6 +1,6 @@
 import { foldTextEdits } from '../replica/coalesce'
 import { KIND } from '../replica/reducer'
-import type { LogEvent, Mention, Status } from '../replica/types'
+import type { LinkKind, LogEvent, Mention, Status } from '../replica/types'
 
 export type Change =
   | { t: 'created' }
@@ -9,6 +9,7 @@ export type Change =
   | { t: 'epic'; to: string | null }
   | { t: 'label'; label: string; removed: boolean }
   | { t: 'pr'; url: string; removed: boolean }
+  | { t: 'link'; kind: LinkKind; to: string; removed: boolean }
   | { t: 'title'; from: string }
   | { t: 'description'; from: string }
   | { t: 'paused' }
@@ -72,6 +73,11 @@ export function activityItems(rawHistory: LogEvent[]): ActivityItem[] {
       case KIND.issueReleased: {
         const change = claimChange(ev, claims[claims.indexOf(ev) - 1])
         return change ? [{ kind: 'line', ev, change }] : []
+      }
+      case KIND.issueLinked:
+      case KIND.issueUnlinked: {
+        const p = ev.payload as { kind: LinkKind; to: string }
+        return [{ kind: 'line', ev, change: { t: 'link', kind: p.kind, to: p.to, removed: ev.kind === KIND.issueUnlinked } }]
       }
       case KIND.issueCreated:
         return [{ kind: 'line', ev, change: { t: 'created' } }]

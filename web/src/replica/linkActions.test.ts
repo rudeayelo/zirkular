@@ -70,6 +70,24 @@ describe('linking', () => {
     expect(links()).toEqual([])
     expect(send).toHaveBeenCalledWith('ZIR-2', { remove_links: [{ relation: 'parent', key: 'ZIR-1' }] })
   })
+
+  it('offers Undo after an unlink, and Undo puts the link back', async () => {
+    given([created(1), created(2)], [sub(1, 2)])
+    const send = vi.spyOn(api, 'updateIssue').mockResolvedValue(written)
+    await unlinkIssues(sub(1, 2))
+    const toast = useToast.getState().toast!
+    expect(toast.message).toBe('ZIR-2 removed from ZIR-1')
+    toast.undo!()
+    await vi.waitFor(() => expect(links()).toEqual([sub(1, 2)]))
+    expect(send).toHaveBeenLastCalledWith('ZIR-2', { add_links: [{ relation: 'parent', key: 'ZIR-1' }] })
+  })
+
+  it('says nothing and offers nothing when the removal fails', async () => {
+    given([created(1), created(2)], [sub(1, 2)])
+    vi.spyOn(api, 'updateIssue').mockRejectedValue(new Error('no'))
+    await unlinkIssues(sub(1, 2))
+    expect(useToast.getState().toast?.undo).toBeUndefined()
+  })
 })
 
 describe('sub-issues', () => {

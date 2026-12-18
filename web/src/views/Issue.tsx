@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { togglePause } from '../replica/actions'
 import { pauseOffered, pendingOnIssue, STATUS_LABEL } from '../replica/select'
 import { loadHistory, useReplica } from '../replica/store'
-import type { Issue as IssueT, LogEvent } from '../replica/types'
+import type { Issue as IssueT, LinkKind, LogEvent } from '../replica/types'
 import { Sep, Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
 import { copyText } from '../ui/clipboard'
@@ -43,6 +43,17 @@ const MORE_LINK_PR = 'link-pr'
 const MORE_DELETE = 'delete'
 
 const Time = ({ at }: { at: number }) => <span className="t" data-tip={abs(at)}>· {rel(at)}</span>
+
+/** The link was written from this issue's side: `to` is the other one. */
+function linkVerb(kind: LinkKind, removed: boolean): string {
+  const verbs: Record<LinkKind, [string, string]> = {
+    blocks: ['marked it as blocking', 'no longer blocks'],
+    relates: ['related it to', 'unrelated it from'],
+    duplicate_of: ['marked it a duplicate of', 'removed the duplicate mark of'],
+    parent: ['made it a sub-issue of', 'removed it from'],
+  }
+  return verbs[kind][removed ? 1 : 0]
+}
 
 function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
   const { ev, change } = item
@@ -119,6 +130,13 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
       )
       break
     }
+    case 'link':
+      body = (
+        <>
+          {who} {linkVerb(change.kind, change.removed)} <Link to={path.issue(change.to)} className="pr-ev">{change.to}</Link>
+        </>
+      )
+      break
     case 'title':
       body = (
         <>

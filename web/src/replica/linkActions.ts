@@ -38,8 +38,28 @@ export async function linkIssues(kind: LinkKind, from: string, to: string): Prom
   return commit([linkEvent(KIND.issueLinked, link)], () => api.updateIssue(from, { add_links: [ref(link)] }))
 }
 
-export const unlinkIssues = (link: IssueLink): Promise<boolean> =>
-  commit([linkEvent(KIND.issueUnlinked, link)], () => api.updateIssue(link.from, { remove_links: [ref(link)] }))
+/** What was removed, read from the issue that was updated. */
+function unlinkedLine(l: IssueLink): string {
+  switch (l.kind) {
+    case LINK.parent:
+      return `${l.from} removed from ${l.to}`
+    case LINK.blocks:
+      return `${l.from} no longer blocks ${l.to}`
+    case LINK.duplicateOf:
+      return `${l.from} is no longer a duplicate of ${l.to}`
+    default:
+      return `${l.from} no longer related to ${l.to}`
+  }
+}
+
+/** Takes the link away at once. The toast has an Undo that puts it back, as delete and close do. */
+export async function unlinkIssues(link: IssueLink): Promise<boolean> {
+  const ok = await commit([linkEvent(KIND.issueUnlinked, link)], () => api.updateIssue(link.from, { remove_links: [ref(link)] }))
+  if (ok) {
+    showToast(unlinkedLine(link), 'link', () => void commit([linkEvent(KIND.issueLinked, link)], () => api.updateIssue(link.from, { add_links: [ref(link)] })))
+  }
+  return ok
+}
 
 /** A new issue in the parent's project and epic, linked under it. Resolves to its key, or null after a toast. */
 export async function addSubIssue(parentKey: string, title: string): Promise<string | null> {

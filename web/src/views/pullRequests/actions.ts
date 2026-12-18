@@ -1,6 +1,7 @@
 import { updateIssue } from '../../replica/actions'
 import { useReplica } from '../../replica/store'
-import { changePullRequests, MAX_PULL_REQUESTS, normalizePullRequest } from './links'
+import { showToast } from '../../ui/toast'
+import { changePullRequests, describePullRequest, MAX_PULL_REQUESTS, normalizePullRequest } from './links'
 
 export const NOT_A_PULL_REQUEST = 'That is not a pull request link'
 export const ALREADY_LINKED = 'Already linked'
@@ -17,4 +18,9 @@ export function linkPullRequest(issueKey: string, raw: string): string | null {
   return null
 }
 
-export const unlinkPullRequest = (issueKey: string, url: string) => updateIssue(issueKey, { pull_requests: { remove: [url] } })
+/** Unlinks at once; the toast's Undo links it again. */
+export async function unlinkPullRequest(issueKey: string, url: string): Promise<boolean> {
+  const ok = await updateIssue(issueKey, { pull_requests: { remove: [url] } })
+  if (ok) showToast(`Unlinked ${describePullRequest(url).label} from ${issueKey}`, 'link', () => void updateIssue(issueKey, { pull_requests: { add: [url] } }))
+  return ok
+}
