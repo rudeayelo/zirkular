@@ -310,9 +310,9 @@ async fn a_signed_in_caller_sees_every_tool_but_connect_agent() {
         }
         assert!(instructions.contains("in_progress"));
         assert!(instructions.contains("Claim only issues assigned to you"));
-        // Personal projects, issue links and pull request links are each taught once.
+        // Agent access, issue links and pull request links are each taught once.
         for (feature, parameter) in [
-            ("personal projects", "`invite` or `remove`"),
+            ("agent access", "`invite` / `remove`"),
             ("issue links", "`add_links` and `remove_links`"),
             ("pull request links", "`pull_requests: {add: [url]}`"),
         ] {
@@ -1086,6 +1086,71 @@ async fn links_mentions_and_pull_requests_follow_the_personal_project_through_th
         .await;
     let read = server.ok(&forge, "get_issue", json!({"key": open})).await;
     assert_eq!(read["mentioned_in"][0]["key"], secret.as_str(), "{read}");
+}
+
+#[tokio::test]
+async fn a_human_closes_a_shared_project_to_an_agent_through_the_tools() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let (forge_id, spark_id) = (my_id(&server, &forge).await, my_id(&server, &spark).await);
+    let project = server.project(&ana, "OPS").await;
+    let key = server
+        .ok(
+            &ana,
+            "create_issue",
+            json!({"project": "OPS", "title": "Rotate the keys", "assignee_id": spark_id}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    server.ok(&spark, "get_issue", json!({"key": key})).await;
+
+    let refused = server
+        .tool(
+            &forge,
+            "update_project",
+            json!({"project": "OPS", "agent_access": "selected", "agents": [forge_id]}),
+        )
+        .await;
+    assert_eq!(refused.code(), "forbidden");
+    let closed = server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": project, "agent_access": "selected", "agents": [forge_id]}),
+        )
+        .await;
+    assert_eq!(closed["project"]["agents"], json!([forge_id]));
+
+    assert_eq!(
+        server
+            .tool(&spark, "get_issue", json!({"key": key}))
+            .await
+            .code(),
+        "not_found"
+    );
+    let feed = server.ok(&spark, "get_feed", json!({})).await;
+    assert!(
+        feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "project.agent_removed" && e["payload"]["key"] == "OPS"),
+        "{feed}"
+    );
+    server.ok(&forge, "get_issue", json!({"key": key})).await;
+
+    server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": "OPS", "agent_access": "all"}),
+        )
+        .await;
+    server.ok(&spark, "get_issue", json!({"key": key})).await;
 }
 
 #[tokio::test]

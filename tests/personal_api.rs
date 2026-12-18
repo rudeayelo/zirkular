@@ -720,3 +720,146 @@ async fn an_update_answers_with_its_links_and_its_pull_requests() {
         "{body}"
     );
 }
+
+/// A shared project with one issue assigned to Cy; Ana and Bo are humans.
+struct Shared {
+    ana: Client,
+    bo: Client,
+    bot: Client,
+    cy: Client,
+    path: String,
+    key: String,
+}
+
+async fn shared() -> Shared {
+    let bot = Client::app();
+    let ana = bot.human("Ana Maria");
+    let bo = bot.human("Bo");
+    let cy = bot.another("Cy");
+    let (status, body) = ana
+        .post("/api/projects", json!({"key": "OPS", "name": "Ops"}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["project"]["id"].as_str().unwrap().to_string();
+    let key = ana.issue(&id, "Rotate the keys", "todo").await;
+    let (status, body) = ana
+        .patch(&format!("/api/issues/{key}"), json!({"assignee_id": cy.id}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Shared {
+        ana,
+        bo,
+        bot,
+        cy,
+        path: format!("/api/projects/{id}"),
+        key,
+    }
+}
+
+/// The project at `path` in the list `of` sees, if it sees it.
+async fn listed(of: &Client, path: &str) -> Option<Value> {
+    let (_, projects) = of.get("/api/projects").await;
+    let id = path.rsplit('/').next().unwrap();
+    projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .cloned()
+}
+
+#[tokio::test]
+async fn a_human_closes_a_shared_project_to_an_agent_who_then_finds_nothing_and_is_told() {
+    let s = shared().await;
+    assert_eq!(listed(&s.cy, &s.path).await.unwrap()["agent_access"], "all");
+
+    // Agents never choose; any human does.
+    let (status, body) = s
+        .bot
+        .patch(
+            &s.path,
+            json!({"agent_access": "selected", "agents": [s.bot.id]}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{body}"
+    );
+    let (status, body) =
+        s.bo.patch(
+            &s.path,
+            json!({"agent_access": "selected", "agents": [s.bot.id]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"]["agent_access"], "selected");
+    assert_eq!(body["project"]["agents"], json!([s.bot.id]));
+
+    assert!(listed(&s.cy, &s.path).await.is_none());
+    assert!(listed(&s.bot, &s.path).await.is_some());
+    for path in [
+        format!("{}/epics", s.path),
+        format!("/api/issues/{}", s.key),
+    ] {
+        let (status, body) = s.cy.get(&path).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (StatusCode::NOT_FOUND, "not_found"),
+            "{path}"
+        );
+        assert_eq!(s.bot.get(&path).await.0, StatusCode::OK, "{path}");
+    }
+    let (_, issue) = s.ana.get(&format!("/api/issues/{}", s.key)).await;
+    assert!(issue["issue"]["assignee_id"].is_null(), "{issue}");
+    let (_, feed) = s.cy.get("/api/me/events").await;
+    let removed: Vec<&Value> = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "project.agent_removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "{feed}");
+    assert_eq!(removed[0]["payload"]["member"], s.cy.id.as_str());
+    let (_, snapshot) = s.cy.get("/api/snapshot").await;
+    assert!(!snapshot.to_string().contains("Rotate the keys"));
+
+    // A list goes only with `selected`.
+    let (status, body) = s
+        .ana
+        .patch(&s.path, json!({"agent_access": "all", "agents": [s.cy.id]}))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::BAD_REQUEST, "invalid"),
+        "{body}"
+    );
+
+    let (status, body) = s.ana.patch(&s.path, json!({"agent_access": "all"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["project"].get("agents").is_none(), "{body}");
+    assert_eq!(
+        s.cy.get(&format!("/api/issues/{}", s.key)).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn taking_one_agent_out_of_an_open_project_leaves_it_to_all_the_others_at_once() {
+    let s = shared().await;
+    let (status, body) = s.ana.patch(&s.path, json!({"remove": [s.cy.id]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"]["agent_access"], "selected");
+    assert_eq!(body["project"]["agents"], json!([s.bot.id]));
+    assert!(listed(&s.cy, &s.path).await.is_none());
+    // The agent left out cannot be given work there; a human still can.
+    let issue = format!("/api/issues/{}", s.key);
+    let (status, body) = s.ana.patch(&issue, json!({"assignee_id": s.cy.id})).await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable"),
+        "{body}"
+    );
+    let (status, body) = s.ana.patch(&issue, json!({"assignee_id": s.bo.id})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
