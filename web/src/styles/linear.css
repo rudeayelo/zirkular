@@ -154,3 +154,8 @@ button.group-fold:focus-visible{outline:2px solid #8e8e98;outline-offset:2px}
   .group-h{margin:0 8px}
   .k-main .st-btn{margin-top:0}
 }
+
+/* sheets ride above the on-screen keyboard (--kb, --vvh are set from visualViewport) */
+.menu.msheet{bottom:calc(8px + var(--kb,0px) + env(safe-area-inset-bottom))}
+.menu.msheet{display:flex;flex-direction:column;max-height:calc(var(--vvh,100dvh) - 16px)}
+.msheet .menu-list{flex:1 1 auto;min-height:0;max-height:min(52dvh,calc(var(--vvh,100dvh) - 150px))}

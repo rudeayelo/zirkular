@@ -5,7 +5,7 @@ import { Icon } from '../ui/icons'
 import { Av } from '../ui/people'
 import { openMenu, type MenuItem } from '../ui/menu'
 import { PopoverButton } from '../ui/popover'
-import { useUi, type Layout } from '../ui/state'
+import { isMobile, useUi, type Layout } from '../ui/state'
 import { GROUPINGS, GROUPING_LABEL, type Grouping } from './board/lanes'
 import { doneKey, canceledKey } from './board/lanes'
 import { FILTER_KINDS, hasFilters, NO_FILTERS, NONE, useFilters, type FilterKind } from './filters'
@@ -83,7 +83,7 @@ export function FilterButton({ projectId, onEpic }: { projectId: string; onEpic:
       className={'btn ghost view-btn' + (count ? ' has' : '')}
       aria-haspopup="dialog"
       aria-label="Filter"
-      data-tip="Filter"
+      data-tip={isMobile() ? undefined : 'Filter'}
       onClick={(e) => {
         ;(document.activeElement as HTMLElement | null)?.blur?.()
         openFilterMenu(e.currentTarget, projectId, onEpic)

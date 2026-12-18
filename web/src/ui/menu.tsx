@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { useReplica } from '../replica/store'
 import { Icon } from './icons'
 import { isMobile } from './state'
+import { trackKeyboard } from './viewport'
 
 export type MenuItem = {
   id: string
@@ -58,6 +59,8 @@ const MENTION_HOSTS = '#comment, .ed-desc'
 export function openMenu(anchor: Element, cfg: MenuConfig) {
   const { lastClosed } = useMenu.getState()
   if (lastClosed && lastClosed.sig === cfg.sig && Date.now() - lastClosed.at < REOPEN_GUARD_MS) return
+  // A picker takes over the keyboard: a field behind it would keep the keyboard up for the wrong thing.
+  if (isMobile() && cfg.kind !== 'mention' && document.activeElement instanceof HTMLElement) document.activeElement.blur()
   const current = cfg.startOnSelected ? cfg.selected()[0] : undefined
   const active = Math.max(0, current === undefined ? 0 : cfg.items.findIndex((x) => x.id === current))
   useMenu.setState({ menu: { ...cfg, anchor: anchor.getBoundingClientRect(), q: '', active } })
@@ -188,11 +191,20 @@ function MenuView({ menu }: { menu: OpenMenu }) {
     return () => document.removeEventListener('pointerdown', onDown, true)
   }, [menu.kind])
 
+  // The sheet rides above the keyboard, so it follows the visual viewport.
+  useEffect(() => (sheet && ref.current ? trackKeyboard(ref.current) : undefined), [sheet])
+
   useEffect(() => {
-    const onResize = () => menu.kind !== 'mention' && closeMenu()
+    // The keyboard changes the height only; a changed width is a rotation, and the sheet is stale.
+    let width = window.innerWidth
+    const onResize = () => {
+      if (menu.kind === 'mention' || (sheet && window.innerWidth === width)) return
+      width = window.innerWidth
+      closeMenu()
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [menu.kind])
+  }, [menu.kind, sheet])
 
   let lastGroup: string | undefined
   const cls = ['menu', sheet && 'msheet', menu.kind === 'mention' && 'mmention', pos?.up && 'up'].filter(Boolean).join(' ')
