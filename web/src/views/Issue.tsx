@@ -401,7 +401,7 @@ export function Issue() {
                 <div className={'tl-list' + (newest ? ' newest' : '')}>
                   {items.map((item, k) =>
                     item.kind === 'mention' ? (
-                      <MentionLine key={`m-${item.mention.from}-${item.mention.comment_id ?? 'description'}`} mention={item.mention} />
+                      <MentionLine key={`m-${item.mention.from}`} mention={item.mention} />
                     ) : item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
                     ) : item.kind === 'request' ? (

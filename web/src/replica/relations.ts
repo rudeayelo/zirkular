@@ -113,7 +113,13 @@ export function closePlan(r: Replica, parent: string, me: string): { close: Issu
   }
 }
 
-/** Where `key` is named: in the description or a comment of another issue that still exists, oldest first. */
+/** The issues that name `key` in their description or a comment and still exist: one entry each, the latest mention, oldest first. */
 export function mentionsOf(r: Replica, key: string): Mention[] {
-  return r.mentions.filter((m) => m.to === key && exists(r, m.from)).sort((a, b) => a.at - b.at)
+  const latest = new Map<string, Mention>()
+  for (const m of r.mentions) {
+    if (m.to !== key || !exists(r, m.from)) continue
+    const seen = latest.get(m.from)
+    if (!seen || m.at >= seen.at) latest.set(m.from, m)
+  }
+  return [...latest.values()].sort((a, b) => a.at - b.at)
 }

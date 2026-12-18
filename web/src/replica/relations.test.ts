@@ -147,4 +147,18 @@ describe('mentionsOf', () => {
     const r = replica([issue(1), issue(2), issue(3)], [], [mention('ZIR-3', 'ZIR-1', 9), mention('ZIR-2', 'ZIR-1', 5), mention('ZIR-2', 'ZIR-3', 1), mention('ZIR-8', 'ZIR-1', 2)])
     expect(mentionsOf(r, 'ZIR-1').map((m) => m.from)).toEqual(['ZIR-2', 'ZIR-3'])
   })
+
+  it('shows one entry per issue, with the latest mention', () => {
+    const mention = (from: string, to: string, at: number, actor = 'h', comment_id: string | null = null): Mention => ({ from, to, comment_id, actor, at })
+    const r = replica(
+      [issue(1), issue(2), issue(3)],
+      [],
+      [mention('ZIR-2', 'ZIR-1', 5, 'h'), mention('ZIR-3', 'ZIR-1', 6), mention('ZIR-2', 'ZIR-1', 9, 'a', 'c1'), mention('ZIR-2', 'ZIR-1', 7, 'h', 'c2')],
+    )
+    const found = mentionsOf(r, 'ZIR-1')
+    expect(found.map((m) => [m.from, m.at, m.actor])).toEqual([
+      ['ZIR-3', 6, 'h'],
+      ['ZIR-2', 9, 'a'],
+    ])
+  })
 })
