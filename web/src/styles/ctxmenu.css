@@ -8,7 +8,13 @@
 @keyframes ctxsubl{from{opacity:0;transform:translateX(4px)}}
 .ctx-list{max-height:none;overflow:visible}
 .ctx-group + .ctx-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--line)}
-.ctx .mi.open:not(.active){background:var(--wash)}
+.ctx:not(.ctx-sub) .mi.active{background:var(--sel)}
+.ctx:not(.ctx-sub) .mi.open:not(.active){background:var(--hover)}
+.ctx .mi-hint{font:500 11.5px var(--font);color:var(--t4);margin-left:auto}
+.ctx .mi-hint + .ctx-chev{margin-left:0}
+.ctx-h{display:flex;gap:8px;min-width:0}
+.ctx-h-k{flex:none;color:var(--t3);font-weight:500}
+.ctx-h-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ctx-chev{color:var(--t4);margin-right:-2px}
 .ctx-foot{display:flex;justify-content:flex-end;padding:6px 10px 8px;border-top:1px solid var(--line)}
 .ctx-q{outline:0}

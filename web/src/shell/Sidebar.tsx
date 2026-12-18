@@ -18,7 +18,7 @@ import { useEpicUi } from './epics'
 import { EpicRenameRow, openEpicMenu } from './EpicUi'
 import { openProjectMenu, useRowMenu } from './projectMenu'
 import { isPersonalId } from '../mock/personal/logic'
-import { PersonalProjectRow } from '../mock/personal/PersonalProject'
+import { personalProject, PersonalProjectRow } from '../mock/personal/PersonalProject'
 
 /** A counter that nudges whenever its number changes. */
 export function Count({ n }: { n: number }) {
@@ -165,6 +165,8 @@ export function Sidebar() {
   const { projOpen, toggleProject, setPalette, sectionsClosed } = useUi()
   const inbox = useInboxCount()
   const on = (p: string, end = false) => !!matchPath({ path: p, end }, pathname)
+  const personal = personalProject(view.projects)
+  const shared = sortedProjects(view).filter((p) => !isPersonalId(p.id))
   const cls = (active: boolean, extra = '') => `nav-item${extra}${active ? ' on' : ''}`
 
   return (
@@ -189,7 +191,6 @@ export function Sidebar() {
         <Icon name="user-round" />
         <span>My issues</span>
       </Link>
-      <PersonalProjectRow />
       <div className="side-sec">
         <SectionToggle id={SECTION_PROJECTS}>
           <Link className={'side-sec-link' + (on(path.projects, true) ? ' on' : '')} to={path.projects}>
@@ -205,18 +206,28 @@ export function Sidebar() {
           <Icon name="plus" size="sm" />
         </button>
       </div>
-      {!sectionsClosed[SECTION_PROJECTS] && sortedProjects(view).filter((p) => !isPersonalId(p.id)).map((p, k, all) => {
-        // Until the user folds one: the project on screen is open, or the first when none is.
-        const current = on(path.project(p.id), true)
-        const open = projOpen[p.id] ?? (current || (k === 0 && !all.some((q) => on(path.project(q.id), true))))
-        return (
-          <div key={p.id} style={{ display: 'contents' }}>
-            <ProjectRow project={p} open={open} active={current} onToggle={() => toggleProject(p.id, open)} />
-            {open &&
-              projectEpics(view, p.id).map((e) => <EpicRow key={e.id} epic={e} active={on(path.project(p.id, e.id), true)} />)}
-          </div>
-        )
-      })}
+      {!sectionsClosed[SECTION_PROJECTS] && (
+        <>
+          {personal && (
+            <>
+              <PersonalGroup project={personal} />
+              {shared.length > 0 && <div className="side-div" role="separator" />}
+            </>
+          )}
+          {shared.map((p, k) => {
+            // Until the user folds one: the project on screen is open, or the first when none is.
+            const current = on(path.project(p.id), true)
+            const open = projOpen[p.id] ?? (current || (k === 0 && !shared.some((q) => on(path.project(q.id), true))))
+            return (
+              <div key={p.id} style={{ display: 'contents' }}>
+                <ProjectRow project={p} open={open} active={current} onToggle={() => toggleProject(p.id, open)} />
+                {open &&
+                  projectEpics(view, p.id).map((e) => <EpicRow key={e.id} epic={e} active={on(path.project(p.id, e.id), true)} />)}
+              </div>
+            )
+          })}
+        </>
+      )}
       <div className="side-sec">
         <SectionToggle id={SECTION_WORKSPACE}>Workspace</SectionToggle>
       </div>
@@ -230,6 +241,23 @@ export function Sidebar() {
         <AccountButton active={on(path.member(me.id))} />
       </div>
     </aside>
+  )
+}
+
+/** The personal project and its epics, ahead of the shared projects. Open by default, since it is the first place the owner works. */
+function PersonalGroup({ project }: { project: Project }) {
+  const view = useReplica((s) => s.view)
+  const { pathname } = useLocation()
+  const { projOpen, toggleProject } = useUi()
+  const open = projOpen[project.id] ?? true
+  return (
+    <>
+      <PersonalProjectRow open={open} onToggle={() => toggleProject(project.id, open)} />
+      {open &&
+        projectEpics(view, project.id).map((e) => (
+          <EpicRow key={e.id} epic={e} active={!!matchPath({ path: path.project(project.id, e.id), end: true }, pathname)} />
+        ))}
+    </>
   )
 }
 

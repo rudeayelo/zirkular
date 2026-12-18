@@ -6,7 +6,7 @@ import { useReplica } from '../../replica/store'
 import type { Project } from '../../replica/types'
 import { useSession } from '../../session'
 import { path } from '../../shell/routes'
-import { Icon } from '../../ui/icons'
+import { Chevron, Icon } from '../../ui/icons'
 import { IconMore } from '../../ui/icons-more'
 import { openMenu } from '../../ui/menu'
 import { AvById } from '../../ui/people'
@@ -14,7 +14,7 @@ import { useUi } from '../../ui/state'
 import '../../styles/personal.css'
 import { MockPill } from '../MockPill'
 import { isPersonalId } from './logic'
-import { activatePersonal, deactivatePersonal, setInvited, setInviting, usePersonal } from './store'
+import { activatePersonal, deactivatePersonal, setInvited, usePersonal } from './store'
 
 const TICKET = 'ZIR-20'
 const TOOLTIP = 'Only you can see this'
@@ -33,11 +33,11 @@ export function PersonalProjectHost() {
     activatePersonal(me)
     return deactivatePersonal
   }, [me?.id])
-  return <InviteAgentDialog />
+  return null
 }
 
 /** The row above the shared projects: the lock says who can see it, the menu renames it and invites agents. */
-export function PersonalProjectRow() {
+export function PersonalProjectRow({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const project = useReplica((s) => personalProject(s.view.projects))
   const renaming = useUi((s) => !!project && s.renaming === project.id)
   const { pathname } = useLocation()
@@ -47,6 +47,16 @@ export function PersonalProjectRow() {
   return (
     <div className="nav-row personal-row">
       <Link className={`nav-item${active ? ' on' : ''}`} to={path.project(project.id)} data-tip={TOOLTIP}>
+        <span
+          style={{ display: 'contents' }}
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            onToggle()
+          }}
+        >
+          <Chevron open={open} />
+        </span>
         <IconMore name="lock" />
         <span className="nav-name">{project.name}</span>
         <MockPill issue={TICKET} />
@@ -84,9 +94,62 @@ export function openPersonalMenu(project: Project, anchor: Element) {
     selected: () => [],
     onPick: (id) => {
       if (id === MENU_RENAME) useUi.getState().setRenaming(project.id)
-      else setInviting(true)
+      else openInviteMenu(anchor)
     },
   })
+}
+
+const AGENTS_GROUP = 'Agents'
+const MAX_HEADER_AVATARS = 4
+
+/** The standard multi-select picker: ticking an agent invites it at once, ticking it again takes it out. */
+export function openInviteMenu(anchor: Element) {
+  const agents = () =>
+    activeMembers(useReplica.getState().view, 'agent').map((a) => ({
+      id: a.id,
+      label: a.name,
+      lead: <AvById id={a.id} />,
+      group: AGENTS_GROUP,
+    }))
+  openMenu(anchor, {
+    sig: 'personal-invite',
+    kind: 'pick',
+    title: 'Invite agents',
+    multi: true,
+    items: agents(),
+    itemsNow: agents,
+    selected: () => usePersonal.getState().invited,
+    placeholder: 'Invite agents…',
+    onPick: (id) => {
+      const { invited } = usePersonal.getState()
+      setInvited(invited.includes(id) ? invited.filter((x) => x !== id) : [...invited, id])
+    },
+  })
+}
+
+/** In the project header: the agents that see this project, and a way to change who. */
+export function PersonalHeaderPeople({ projectId }: { projectId: string }) {
+  const invited = usePersonal((s) => s.invited)
+  const members = useReplica((s) => s.view.members)
+  if (!isPersonalId(projectId)) return null
+  const agents = invited.filter((id) => members[id] && !members[id].revoked_at)
+  const label = agents.length
+    ? `Only you and ${agents.map((id) => members[id]!.short).join(', ')} see this`
+    : TOOLTIP
+  return (
+    <button
+      className="personal-people"
+      data-tip={label}
+      aria-label={`${label}. Invite agents`}
+      aria-haspopup="menu"
+      onClick={(e) => openInviteMenu(e.currentTarget)}
+    >
+      {agents.slice(0, MAX_HEADER_AVATARS).map((id) => (
+        <AvById key={id} id={id} size="s16" />
+      ))}
+      {!agents.length && <Icon name="plug" size="sm" />}
+    </button>
+  )
 }
 
 /** The name becomes an input in place: Enter saves, Escape or leaving cancels. */
@@ -105,6 +168,7 @@ function PersonalRename({ project }: { project: Project }) {
   }
   return (
     <div className="nav-item renaming">
+      <span style={{ width: 14 }} />
       <IconMore name="lock" />
       <input
         ref={input}
@@ -122,60 +186,3 @@ function PersonalRename({ project }: { project: Project }) {
   )
 }
 
-/** Agents join the personal project by invite. Ticking one saves at once. */
-function InviteAgentDialog() {
-  const open = usePersonal((s) => s.inviting)
-  const invited = usePersonal((s) => s.invited)
-  const view = useReplica((s) => s.view)
-  const agents = activeMembers(view, 'agent')
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      setInviting(false)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open])
-  if (!open) return null
-  const toggle = (id: string) => setInvited(invited.includes(id) ? invited.filter((x) => x !== id) : [...invited, id])
-  return (
-    <>
-      <div className="scrim" onClick={() => setInviting(false)} />
-      <div className="modal modal-sm dialog-sheet" role="dialog" aria-modal="true" aria-label="Invite an agent">
-        <div className="confirm-body">
-          <h3>
-            Invite an agent <MockPill issue={TICKET} />
-          </h3>
-          <p>Only you see this project. An agent you invite sees it too.</p>
-        </div>
-        <div className="invite-agents" role="group" aria-label="Agents">
-          {agents.map((a) => {
-            const on = invited.includes(a.id)
-            return (
-              <button
-                key={a.id}
-                className="invite-agent"
-                role="checkbox"
-                aria-checked={on}
-                onClick={() => toggle(a.id)}
-              >
-                <span className={'mcheck' + (on ? ' on' : '')}>{on && <Icon name="check" />}</span>
-                <AvById id={a.id} />
-                <span className="invite-agent-name">{a.name}</span>
-              </button>
-            )
-          })}
-          {!agents.length && <div className="menu-empty">No agents in this workspace yet.</div>}
-        </div>
-        <div className="modal-f">
-          <span style={{ flex: 1 }} />
-          <button className="btn primary" autoFocus onClick={() => setInviting(false)}>
-            Done
-          </button>
-        </div>
-      </div>
-    </>
-  )
-}

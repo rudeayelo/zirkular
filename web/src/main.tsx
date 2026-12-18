@@ -9,7 +9,6 @@ import './styles/editor.css'
 import './styles/issue.css'
 import './styles/backlog.css'
 import './styles/inboxGroup.css'
-import './styles/linear.css'
 
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'

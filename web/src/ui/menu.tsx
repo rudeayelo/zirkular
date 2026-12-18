@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import { useReplica } from '../replica/store'
 import { Icon } from './icons'
+import { boundsFor, listHeightOnRow, popoverLeft } from './place'
 import { isMobile } from './state'
 import { trackKeyboard } from './viewport'
 
@@ -55,6 +56,8 @@ type MenuStore = {
 
 export const useMenu = create<MenuStore>(() => ({ menu: null, lastClosed: null }))
 
+/** The vertical padding of `.menu-list`. */
+const LIST_PAD_PX = 4
 const REOPEN_GUARD_MS = 250
 /** Where typing `@` opens the mention menu: a press there only closes it, and the caret stays. */
 const MENTION_HOSTS = '.ed-desc, .ed-comment'
@@ -127,7 +130,7 @@ function MenuView({ menu }: { menu: OpenMenu }) {
     if (sheet || !ref.current) return
     const { offsetWidth: w, offsetHeight: h } = ref.current
     const r = menu.anchor
-    const left = Math.min(Math.max(8, r.left), window.innerWidth - w - 8)
+    const left = menu.kind === 'mention' ? Math.min(Math.max(8, r.left), window.innerWidth - w - 8) : popoverLeft(r, w, boundsFor(r))
     let top = r.bottom + 6
     let up = false
     if (top + h > window.innerHeight - 8 && r.top - h - 6 > 8) {
@@ -143,6 +146,18 @@ function MenuView({ menu }: { menu: OpenMenu }) {
     if (sheet && document.activeElement instanceof HTMLElement) document.activeElement.blur()
     inputRef.current?.focus({ preventScroll: true })
   }, [])
+
+  // A long list is cut between two rows, never through one.
+  const list = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el || sheet) return
+    el.style.maxHeight = ''
+    const max = parseFloat(getComputedStyle(el).maxHeight)
+    const bottoms = [...el.querySelectorAll<HTMLElement>('.mi')].map((row) => row.offsetTop + row.offsetHeight)
+    const fit = listHeightOnRow(bottoms, max, LIST_PAD_PX)
+    if (fit !== undefined) el.style.maxHeight = fit + 'px'
+  }, [items.length, sheet])
 
   useEffect(() => {
     ref.current?.querySelector('.mi.active')?.scrollIntoView({ block: 'nearest' })
@@ -242,7 +257,7 @@ function MenuView({ menu }: { menu: OpenMenu }) {
             {menu.shortcut && !sheet && <kbd>{menu.shortcut}</kbd>}
           </div>
         )}
-        <div className="menu-list" role="listbox" aria-multiselectable={menu.multi || undefined}>
+        <div ref={list} className="menu-list" role="listbox" aria-multiselectable={menu.multi || undefined}>
           {items.map((x, k) => {
             const on = live.has(x.id)
             const head = x.group && x.group !== lastGroup ? <div className="menu-g">{x.group}</div> : null

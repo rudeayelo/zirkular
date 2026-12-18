@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './icons'
+import { boundsFor, popoverLeft } from './place'
 import { isMobile } from './state'
 
 type Props = {
@@ -13,7 +14,7 @@ type Props = {
 }
 
 /**
- * A button that opens a panel hanging from its right edge, or a bottom sheet on a phone.
+ * A button that opens a panel hanging from its trigger, 8 px inside the content panel, or a bottom sheet on a phone.
  * Escape and a press outside close it and the focus returns to the button.
  */
 export function PopoverButton({ icon, label, badge, title, children }: Props) {
@@ -31,7 +32,6 @@ export function PopoverButton({ icon, label, badge, title, children }: Props) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={label}
-        data-tip={isMobile() || open ? undefined : label}
         onClick={() => {
           // The keyboard of a field behind the panel must not stay up.
           ;(document.activeElement as HTMLElement | null)?.blur?.()
@@ -60,7 +60,7 @@ function Panel({ anchor, title, onClose, children }: { anchor: React.RefObject<H
     if (sheet || !ref.current || !anchor.current) return
     const r = anchor.current.getBoundingClientRect()
     const w = ref.current.offsetWidth
-    setPos({ left: Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)), top: r.bottom + 6 })
+    setPos({ left: popoverLeft(r, w, boundsFor(r)), top: r.bottom + 6 })
   }, [anchor, sheet])
 
   useEffect(() => {

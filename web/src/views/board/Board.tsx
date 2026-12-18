@@ -11,7 +11,7 @@ import { Av, AvById, useMember } from '../../ui/people'
 import { useUi } from '../../ui/state'
 import { abs, shortDate, useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
-import { RelationMarks } from '../../mock/relations/RelationMarks'
+import { ParentCrumb, RelationMarks, useHasMarks } from '../../mock/relations/RelationMarks'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
 /** Done sits narrow until opened; the gaps and the padding the grid adds are the prototype's. */
@@ -113,7 +113,7 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
                         {cell.length > 0 && (
                           <button className="done-sum" onClick={() => toggleDone(doneId)}>
                             {cell.length} done
-                            {doneRecent(cell, now) > 0 && <span> · {doneRecent(cell, now)} in the last 24h</span>}
+                            {doneRecent(cell, now) > 0 && <span>{doneRecent(cell, now)} in the last 24h</span>}
                           </button>
                         )}
                       </div>
@@ -157,7 +157,8 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
   const assignee = useMember(issue.assignee_id)
   const label = STATUS_LABEL[issue.status as Status]
   const showEpic = !!epic && !hideEpic
-  const hasMeta = !!issue.paused_by || waiting || showEpic || issue.labels.length > 0
+  const hasMarks = useHasMarks(issue.key)
+  const hasMeta = !!issue.paused_by || waiting || hasMarks || showEpic || issue.labels.length > 0
   return (
     <div
       className="kcard"
@@ -170,7 +171,7 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
     >
       <div className="k-top">
         <span className="key">{issue.key}</span>
-        <RelationMarks issueKey={issue.key} />
+        <ParentCrumb issueKey={issue.key} />
         <MenuButton
           kind="assignee"
           issueKey={issue.key}
@@ -196,6 +197,7 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
       </div>
       {hasMeta && (
         <div className="k-meta">
+          <RelationMarks issueKey={issue.key} />
           {issue.paused_by && <PausedMark issue={issue} />}
           {waiting && <WaitingMark issueKey={issue.key} />}
           {showEpic && (
