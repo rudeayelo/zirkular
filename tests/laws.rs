@@ -21,8 +21,9 @@ use zirkular::auth::hash_secret;
 use zirkular::events;
 use zirkular::model::{
     Actor, AnswerDraft, AnswerKind, Code, CodeKind, Command, Event, Issue, IssueDraft, IssuePatch,
-    Kind, LinkKind, LinkRef, Member, Relation, Request, RequestKind, RequestOption, RequestState, Resolution, Status,
-    DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS,
+    Kind, LinkKind, LinkRef, Member, Relation, Request, RequestKind, RequestOption, RequestState,
+    Resolution, Status, DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS,
+    MIN_CLAIM_TTL_SECS,
 };
 use zirkular::store::{Snapshot, SqliteStore, Store};
 use zirkular::Error;
@@ -625,7 +626,10 @@ impl CommandSpec {
             }
             nth(&own, n).map(|e| e.id.clone())
         };
-        let linked = |relation: Relation, n: usize| LinkRef { relation, key: issue(n) };
+        let linked = |relation: Relation, n: usize| LinkRef {
+            relation,
+            key: issue(n),
+        };
         let subject_project =
             |n: usize| nth(&world.issues, n).map_or(NOBODY.into(), |i| i.project_id.clone());
         // Existing labels, the odd ones in capitals (the store must find them

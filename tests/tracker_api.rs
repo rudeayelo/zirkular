@@ -1098,7 +1098,11 @@ async fn the_list_filters_on_blocked_and_on_parent() {
     )
     .await;
     let keys = |body: Value| -> Vec<String> {
-        body.as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string()).collect()
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_string())
+            .collect()
     };
     let list = |query: String| {
         let c = &c;
@@ -1108,8 +1112,12 @@ async fn the_list_filters_on_blocked_and_on_parent() {
     assert!(!list("blocked=false".into()).await.contains(&b));
     assert_eq!(list(format!("parent={a}")).await, vec![sub]);
 
-    c.patch(&format!("/api/issues/{a}"), json!({"status": "canceled"})).await;
-    assert!(list("blocked=true".into()).await.is_empty(), "canceled finishes a blocker");
+    c.patch(&format!("/api/issues/{a}"), json!({"status": "canceled"}))
+        .await;
+    assert!(
+        list("blocked=true".into()).await.is_empty(),
+        "canceled finishes a blocker"
+    );
     assert!(list("blocked=false".into()).await.contains(&loose));
 }
 
@@ -1122,11 +1130,28 @@ async fn an_issue_says_where_it_is_mentioned() {
         c.issue(&zir, "B", "todo").await,
         c.issue(&zir, "D", "todo").await,
     );
-    c.patch(&format!("/api/issues/{b}"), json!({"description": format!("after {a}")})).await;
-    c.post(&format!("/api/issues/{d}/comments"), json!({"body": format!("see {a}")})).await;
+    c.patch(
+        &format!("/api/issues/{b}"),
+        json!({"description": format!("after {a}")}),
+    )
+    .await;
+    c.post(
+        &format!("/api/issues/{d}/comments"),
+        json!({"body": format!("see {a}")}),
+    )
+    .await;
     let (_, body) = c.get(&format!("/api/issues/{a}")).await;
-    let from: Vec<&str> = body["mentioned_in"].as_array().unwrap().iter().map(|m| m["key"].as_str().unwrap()).collect();
+    let from: Vec<&str> = body["mentioned_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
     assert_eq!(from.len(), 2);
     assert!(from.contains(&b.as_str()) && from.contains(&d.as_str()));
-    assert!(body["mentioned_in"].as_array().unwrap().iter().any(|m| m["title"] == json!("D") && m["comment_id"].is_string()));
+    assert!(body["mentioned_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["title"] == json!("D") && m["comment_id"].is_string()));
 }

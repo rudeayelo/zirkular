@@ -59,7 +59,9 @@ mod tests {
 
     #[test]
     fn a_key_glued_to_other_text_names_nothing() {
-        for text in ["XZIR-1x", "zir-1", "ZIR-", "ZIR-1-2", "a_ZIR-1", "ZIR-1a", "Z-1", "-ZIR-1"] {
+        for text in [
+            "XZIR-1x", "zir-1", "ZIR-", "ZIR-1-2", "a_ZIR-1", "ZIR-1a", "Z-1", "-ZIR-1",
+        ] {
             assert!(issue_keys(text).is_empty(), "{text}");
         }
     }

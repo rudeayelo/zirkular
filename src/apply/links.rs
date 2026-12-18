@@ -123,7 +123,9 @@ pub(super) fn plan(
             .into_iter()
             .find(|l| same(l, &wanted));
         if let Some(link) = found {
-            planned.events.push(event(who, now, events::ISSUE_UNLINKED, &link)?);
+            planned
+                .events
+                .push(event(who, now, events::ISSUE_UNLINKED, &link)?);
             graph.added.retain(|l| *l != link);
             graph.removed.push(link);
         }
@@ -135,7 +137,9 @@ pub(super) fn plan(
         }
         check(tx, &graph, issue, &link)?;
         planned.made_duplicate |= link.kind == LinkKind::DuplicateOf;
-        planned.events.push(event(who, now, events::ISSUE_LINKED, &link)?);
+        planned
+            .events
+            .push(event(who, now, events::ISSUE_LINKED, &link)?);
         graph.added.push(link);
     }
     Ok(planned)
@@ -145,7 +149,11 @@ fn check(tx: &mut dyn Tx, graph: &Graph, issue: &Issue, link: &IssueLink) -> Res
     if link.from == link.to {
         return Err(Error::Invalid("an issue cannot link to itself".into()));
     }
-    let other_key = if link.from == issue.key { &link.to } else { &link.from };
+    let other_key = if link.from == issue.key {
+        &link.to
+    } else {
+        &link.from
+    };
     let other = find_issue(tx, other_key)?;
     if other.project_id != issue.project_id {
         return Err(Error::Invalid(
@@ -153,10 +161,9 @@ fn check(tx: &mut dyn Tx, graph: &Graph, issue: &Issue, link: &IssueLink) -> Res
         ));
     }
     let (from_links, to_links) = (graph.of(tx, &link.from)?, graph.of(tx, &link.to)?);
-    if from_links
-        .iter()
-        .any(|l| (l.from == link.to && l.to == link.from) || (l.from == link.from && l.to == link.to))
-    {
+    if from_links.iter().any(|l| {
+        (l.from == link.to && l.to == link.from) || (l.from == link.from && l.to == link.to)
+    }) {
         return Err(Error::Conflict(format!(
             "{} and {} are linked already",
             link.from, link.to
@@ -165,7 +172,9 @@ fn check(tx: &mut dyn Tx, graph: &Graph, issue: &Issue, link: &IssueLink) -> Res
     match link.kind {
         LinkKind::Parent => {
             let is_sub_issue = |links: &[IssueLink], key: &str| {
-                links.iter().any(|l| l.kind == LinkKind::Parent && l.from == key)
+                links
+                    .iter()
+                    .any(|l| l.kind == LinkKind::Parent && l.from == key)
             };
             if is_sub_issue(&to_links, &link.to) {
                 return Err(Error::Conflict(format!(
@@ -295,7 +304,13 @@ mod tests {
     }
 
     fn add(t: &Team, key: &str, relation: Relation, other: &str) -> crate::error::Result<()> {
-        update(t, &t.human(), key, patch_links(vec![link(relation, other)], vec![])).map(|_| ())
+        update(
+            t,
+            &t.human(),
+            key,
+            patch_links(vec![link(relation, other)], vec![]),
+        )
+        .map(|_| ())
     }
 
     fn status_of(t: &Team, key: &str) -> Status {
@@ -306,7 +321,13 @@ mod tests {
     fn a_link_is_logged_on_the_issue_that_names_it_and_read_from_both_ends() {
         let t = Team::new();
         let b = new_issue(&t, &project_id(&t), None);
-        let events = update(&t, &t.human(), &t.issue, patch_links(vec![link(Relation::Blocks, &b)], vec![])).unwrap();
+        let events = update(
+            &t,
+            &t.human(),
+            &t.issue,
+            patch_links(vec![link(Relation::Blocks, &b)], vec![]),
+        )
+        .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, events::ISSUE_LINKED);
         assert_eq!(events[0].issue_key.as_deref(), Some(t.issue.as_str()));
@@ -314,7 +335,10 @@ mod tests {
         for end in [&t.issue, &b] {
             let links = t.store.issue_links(end).unwrap();
             assert_eq!(links.len(), 1);
-            assert_eq!((links[0].kind, links[0].from.clone(), links[0].to.clone()), expected);
+            assert_eq!(
+                (links[0].kind, links[0].from.clone(), links[0].to.clone()),
+                expected
+            );
         }
     }
 
@@ -324,7 +348,10 @@ mod tests {
         let b = new_issue(&t, &project_id(&t), None);
         add(&t, &b, Relation::BlockedBy, &t.issue).unwrap();
         let links = t.store.issue_links(&b).unwrap();
-        assert_eq!((links[0].kind, links[0].from.as_str()), (LinkKind::Blocks, t.issue.as_str()));
+        assert_eq!(
+            (links[0].kind, links[0].from.as_str()),
+            (LinkKind::Blocks, t.issue.as_str())
+        );
     }
 
     #[test]
@@ -332,9 +359,21 @@ mod tests {
         let t = Team::new();
         let b = new_issue(&t, &project_id(&t), None);
         add(&t, &t.issue, Relation::Relates, &b).unwrap();
-        let again = update(&t, &t.human(), &b, patch_links(vec![link(Relation::Relates, &t.issue)], vec![])).unwrap();
+        let again = update(
+            &t,
+            &t.human(),
+            &b,
+            patch_links(vec![link(Relation::Relates, &t.issue)], vec![]),
+        )
+        .unwrap();
         assert!(again.is_empty());
-        let none = update(&t, &t.human(), &b, patch_links(vec![], vec![link(Relation::Blocks, &t.issue)])).unwrap();
+        let none = update(
+            &t,
+            &t.human(),
+            &b,
+            patch_links(vec![], vec![link(Relation::Blocks, &t.issue)]),
+        )
+        .unwrap();
         assert!(none.is_empty());
     }
 
@@ -343,7 +382,13 @@ mod tests {
         let t = Team::new();
         let b = new_issue(&t, &project_id(&t), None);
         add(&t, &t.issue, Relation::Blocks, &b).unwrap();
-        let events = update(&t, &t.human(), &b, patch_links(vec![], vec![link(Relation::BlockedBy, &t.issue)])).unwrap();
+        let events = update(
+            &t,
+            &t.human(),
+            &b,
+            patch_links(vec![], vec![link(Relation::BlockedBy, &t.issue)]),
+        )
+        .unwrap();
         assert_eq!(events[0].kind, events::ISSUE_UNLINKED);
         assert!(t.store.issue_links(&b).unwrap().is_empty());
     }
@@ -360,28 +405,70 @@ mod tests {
         let refused = |key: &str, relation: Relation, other: &str| {
             add(&t, key, relation, other).unwrap_err().code()
         };
-        assert_eq!(refused(&t.issue, Relation::Blocks, &t.issue), "invalid", "itself");
-        assert_eq!(refused(&t.issue, Relation::Blocks, "TST-99"), "not_found", "unknown");
-        assert_eq!(refused(&t.issue, Relation::Relates, &elsewhere), "invalid", "other project");
+        assert_eq!(
+            refused(&t.issue, Relation::Blocks, &t.issue),
+            "invalid",
+            "itself"
+        );
+        assert_eq!(
+            refused(&t.issue, Relation::Blocks, "TST-99"),
+            "not_found",
+            "unknown"
+        );
+        assert_eq!(
+            refused(&t.issue, Relation::Relates, &elsewhere),
+            "invalid",
+            "other project"
+        );
 
         add(&t, &t.issue, Relation::Blocks, &b).unwrap();
-        assert_eq!(refused(&b, Relation::Blocks, &t.issue), "conflict", "already linked, other way");
-        assert_eq!(refused(&t.issue, Relation::Relates, &b), "conflict", "already linked, other kind");
+        assert_eq!(
+            refused(&b, Relation::Blocks, &t.issue),
+            "conflict",
+            "already linked, other way"
+        );
+        assert_eq!(
+            refused(&t.issue, Relation::Relates, &b),
+            "conflict",
+            "already linked, other kind"
+        );
 
         add(&t, &b, Relation::Blocks, &c).unwrap();
-        assert_eq!(refused(&c, Relation::Blocks, &t.issue), "conflict", "a cycle of blockers");
+        assert_eq!(
+            refused(&c, Relation::Blocks, &t.issue),
+            "conflict",
+            "a cycle of blockers"
+        );
     }
 
     #[test]
     fn sub_issues_go_one_level_deep_and_have_one_parent() {
         let t = Team::new();
         let pid = project_id(&t);
-        let (b, c, d) = (new_issue(&t, &pid, None), new_issue(&t, &pid, None), new_issue(&t, &pid, None));
+        let (b, c, d) = (
+            new_issue(&t, &pid, None),
+            new_issue(&t, &pid, None),
+            new_issue(&t, &pid, None),
+        );
         add(&t, &b, Relation::Parent, &t.issue).unwrap();
-        let refused = |key: &str, relation: Relation, other: &str| add(&t, key, relation, other).unwrap_err().code();
-        assert_eq!(refused(&c, Relation::Parent, &b), "conflict", "a parent that is a sub-issue");
-        assert_eq!(refused(&t.issue, Relation::Parent, &c), "conflict", "a sub-issue that has sub-issues");
-        assert_eq!(refused(&b, Relation::Parent, &d), "conflict", "a second parent");
+        let refused = |key: &str, relation: Relation, other: &str| {
+            add(&t, key, relation, other).unwrap_err().code()
+        };
+        assert_eq!(
+            refused(&c, Relation::Parent, &b),
+            "conflict",
+            "a parent that is a sub-issue"
+        );
+        assert_eq!(
+            refused(&t.issue, Relation::Parent, &c),
+            "conflict",
+            "a sub-issue that has sub-issues"
+        );
+        assert_eq!(
+            refused(&b, Relation::Parent, &d),
+            "conflict",
+            "a second parent"
+        );
         add(&t, &t.issue, Relation::SubIssue, &c).unwrap();
         assert_eq!(t.store.issue_links(&t.issue).unwrap().len(), 2);
     }
@@ -403,19 +490,50 @@ mod tests {
     fn closing_a_parent_closes_the_sub_issues_only_when_asked_and_not_an_agents() {
         let t = Team::new();
         let pid = project_id(&t);
-        let (mine, theirs, done) = (new_issue(&t, &pid, None), new_issue(&t, &pid, Some(&t.bot)), new_issue(&t, &pid, None));
+        let (mine, theirs, done) = (
+            new_issue(&t, &pid, None),
+            new_issue(&t, &pid, Some(&t.bot)),
+            new_issue(&t, &pid, None),
+        );
         for sub in [&mine, &theirs, &done] {
             add(&t, sub, Relation::Parent, &t.issue).unwrap();
         }
-        t.run(&t.human(), Command::MoveIssue { key: done.clone(), status: Some(Status::Done), before: None, after: None }, T0 + 5).unwrap();
+        t.run(
+            &t.human(),
+            Command::MoveIssue {
+                key: done.clone(),
+                status: Some(Status::Done),
+                before: None,
+                after: None,
+            },
+            T0 + 5,
+        )
+        .unwrap();
 
-        let plain = IssuePatch { status: Some(Status::Done), ..IssuePatch::default() };
+        let plain = IssuePatch {
+            status: Some(Status::Done),
+            ..IssuePatch::default()
+        };
         update(&t, &t.human(), &t.issue, plain).unwrap();
         assert_eq!(status_of(&t, &mine), Status::Todo, "not asked");
 
-        update(&t, &t.human(), &t.issue, IssuePatch { status: Some(Status::Canceled), close_sub_issues: true, ..IssuePatch::default() }).unwrap();
+        update(
+            &t,
+            &t.human(),
+            &t.issue,
+            IssuePatch {
+                status: Some(Status::Canceled),
+                close_sub_issues: true,
+                ..IssuePatch::default()
+            },
+        )
+        .unwrap();
         assert_eq!(status_of(&t, &mine), Status::Canceled);
-        assert_eq!(status_of(&t, &theirs), Status::Todo, "the agent keeps it open");
+        assert_eq!(
+            status_of(&t, &theirs),
+            Status::Todo,
+            "the agent keeps it open"
+        );
         assert_eq!(status_of(&t, &done), Status::Done, "already finished");
     }
 
@@ -427,8 +545,22 @@ mod tests {
         for sub in &subs {
             add(&t, sub, Relation::Parent, &t.issue).unwrap();
         }
-        update(&t, &t.human(), &t.issue, IssuePatch { status: Some(Status::Done), close_sub_issues: true, ..IssuePatch::default() }).unwrap();
-        let mut ranks: Vec<String> = subs.iter().chain([&t.issue]).map(|k| t.store.issue(k).unwrap().unwrap().rank).collect();
+        update(
+            &t,
+            &t.human(),
+            &t.issue,
+            IssuePatch {
+                status: Some(Status::Done),
+                close_sub_issues: true,
+                ..IssuePatch::default()
+            },
+        )
+        .unwrap();
+        let mut ranks: Vec<String> = subs
+            .iter()
+            .chain([&t.issue])
+            .map(|k| t.store.issue(k).unwrap().unwrap().rank)
+            .collect();
         ranks.sort();
         ranks.dedup();
         assert_eq!(ranks.len(), 4);
@@ -439,9 +571,19 @@ mod tests {
         let t = Team::new();
         let b = new_issue(&t, &project_id(&t), None);
         add(&t, &t.issue, Relation::Blocks, &b).unwrap();
-        update(&t, &t.human(), &b, IssuePatch { description: Some(format!("see {}", t.issue)), ..IssuePatch::default() }).unwrap();
+        update(
+            &t,
+            &t.human(),
+            &b,
+            IssuePatch {
+                description: Some(format!("see {}", t.issue)),
+                ..IssuePatch::default()
+            },
+        )
+        .unwrap();
         assert_eq!(t.store.issue_mentions(&t.issue).unwrap().len(), 1);
-        t.run(&t.human(), Command::DeleteIssue { key: b.clone() }, T0 + 20).unwrap();
+        t.run(&t.human(), Command::DeleteIssue { key: b.clone() }, T0 + 20)
+            .unwrap();
         assert!(t.store.issue_links(&t.issue).unwrap().is_empty());
         assert!(t.store.issue_mentions(&t.issue).unwrap().is_empty());
     }
@@ -451,19 +593,59 @@ mod tests {
         let t = Team::new();
         let pid = project_id(&t);
         let (b, c) = (new_issue(&t, &pid, None), new_issue(&t, &pid, None));
-        let say = |key: &str, text: &str| update(&t, &t.human(), key, IssuePatch { description: Some(text.into()), ..IssuePatch::default() }).unwrap();
+        let say = |key: &str, text: &str| {
+            update(
+                &t,
+                &t.human(),
+                key,
+                IssuePatch {
+                    description: Some(text.into()),
+                    ..IssuePatch::default()
+                },
+            )
+            .unwrap()
+        };
 
         say(&b, &format!("Needs {} first, not {}.", t.issue, b));
         let found = t.store.issue_mentions(&t.issue).unwrap();
-        assert_eq!((found.len(), found[0].from.as_str(), found[0].comment_id.clone()), (1, b.as_str(), None));
-        assert!(t.store.issue_mentions(&b).unwrap().is_empty(), "never itself");
+        assert_eq!(
+            (
+                found.len(),
+                found[0].from.as_str(),
+                found[0].comment_id.clone()
+            ),
+            (1, b.as_str(), None)
+        );
+        assert!(
+            t.store.issue_mentions(&b).unwrap().is_empty(),
+            "never itself"
+        );
 
-        t.run(&t.human(), Command::CreateComment { issue_key: c.clone(), body: format!("same as {} and {}", t.issue, b) }, T0 + 30).unwrap();
+        t.run(
+            &t.human(),
+            Command::CreateComment {
+                issue_key: c.clone(),
+                body: format!("same as {} and {}", t.issue, b),
+            },
+            T0 + 30,
+        )
+        .unwrap();
         assert_eq!(t.store.issue_mentions(&t.issue).unwrap().len(), 2);
-        assert!(t.store.issue_mentions(&t.issue).unwrap().iter().any(|m| m.from == c && m.comment_id.is_some()));
+        assert!(t
+            .store
+            .issue_mentions(&t.issue)
+            .unwrap()
+            .iter()
+            .any(|m| m.from == c && m.comment_id.is_some()));
 
         say(&b, "No keys now");
-        let left: Vec<String> = t.store.issue_mentions(&t.issue).unwrap().into_iter().map(|m| m.from).collect();
+        let left: Vec<String> = t
+            .store
+            .issue_mentions(&t.issue)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.from)
+            .collect();
         assert_eq!(left, [c]);
     }
 }

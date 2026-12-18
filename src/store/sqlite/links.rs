@@ -63,9 +63,12 @@ pub fn index_text(conn: &Connection, event: &Event) -> Result<()> {
 /// The description names exactly `text`'s keys: a key it dropped goes, a key it
 /// still names keeps the time it was first written.
 fn set_description_mentions(conn: &Connection, event: &Event, key: &str, text: &str) -> Result<()> {
-    let named: Vec<String> = issue_keys(text).into_iter().filter(|to| to != key).collect();
-    let mut stmt = conn
-        .prepare("SELECT to_key FROM issue_mentions WHERE from_key = ?1 AND comment_id = ?2")?;
+    let named: Vec<String> = issue_keys(text)
+        .into_iter()
+        .filter(|to| to != key)
+        .collect();
+    let mut stmt =
+        conn.prepare("SELECT to_key FROM issue_mentions WHERE from_key = ?1 AND comment_id = ?2")?;
     let had = stmt
         .query_map(params![key, IN_DESCRIPTION], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -166,8 +169,9 @@ fn link_from_row(r: &rusqlite::Row) -> rusqlite::Result<IssueLink> {
 
 /// Every link, oldest first.
 pub fn links(conn: &Connection) -> Result<Vec<IssueLink>> {
-    let mut stmt =
-        conn.prepare("SELECT kind, from_key, to_key FROM issue_links ORDER BY seq, kind, from_key, to_key")?;
+    let mut stmt = conn.prepare(
+        "SELECT kind, from_key, to_key FROM issue_links ORDER BY seq, kind, from_key, to_key",
+    )?;
     let rows = stmt.query_map([], link_from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

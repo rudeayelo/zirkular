@@ -9,8 +9,8 @@ use crate::events::{
     IssueRanked, IssueUpdated, LabelCreated, ProjectCreated, ProjectDeleted, ProjectUpdated,
 };
 use crate::model::{
-    sorted_labels, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry, MemberId, Project,
-    NewEvent, Status,
+    sorted_labels, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry, MemberId,
+    NewEvent, Project, Status,
 };
 use crate::rank;
 use crate::store::Tx;
@@ -415,7 +415,9 @@ impl LaneTops {
         };
         match at {
             Some(i) => self.0[i].1 = rank.clone(),
-            None => self.0.push(((project_id.to_string(), status), rank.clone())),
+            None => self
+                .0
+                .push(((project_id.to_string(), status), rank.clone())),
         }
         Ok(rank)
     }

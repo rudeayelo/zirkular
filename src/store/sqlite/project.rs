@@ -2,6 +2,7 @@
 
 use rusqlite::{params, Connection};
 
+use super::links;
 use crate::error::{Error, Result};
 use crate::events::{
     self, Change, CommentCreated, EpicCreated, EpicDeleted, EpicUpdated, IssueClaimed,
@@ -9,7 +10,6 @@ use crate::events::{
     MemberUpdated, ProjectCreated, ProjectDeleted, ProjectUpdated, RequestAnswered, RequestCreated,
     RequestResolved, ResolveOutcome, TextSettled,
 };
-use super::links;
 use crate::model::{Answer, AnswerVia, Event, RequestState, Withdrawal};
 
 /// Projection tables, children before parents, so they can be cleared in order.

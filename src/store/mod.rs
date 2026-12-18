@@ -5,8 +5,8 @@ pub mod sqlite;
 
 use crate::error::Result;
 use crate::model::{
-    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, LaneEntry, Mention, Member, MemberId, NewEvent,
-    Project, ProjectId, Request, RequestState, Status,
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, LaneEntry, Member, MemberId,
+    Mention, NewEvent, Project, ProjectId, Request, RequestState, Status,
 };
 
 pub use sqlite::SqliteStore;
