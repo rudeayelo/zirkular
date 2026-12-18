@@ -78,6 +78,10 @@
   .rl-sub-row:not(.pending):not(.new)>.rl-x{grid-area:x}
   .rl-sub-row.pending,.rl-sub-row.new{grid-template-columns:54px 24px minmax(0,1fr)}
   .rl-rel-link{height:44px}
+  /* Relations and Pull requests under the sub-issues: both start at the page edge, with one divider and one gap between sections */
+  .rl-phone .rail-hd,.rl-phone .rail-h{padding-left:0;margin-left:0}
+  .rl-phone .rl-rel-link,.rl-phone .rl-add-row,.rl-phone .rl-group-l{padding-left:0}
+  .rl-mobile .rail-sec+.rail-sec{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
   .rl-x{width:44px;height:44px;opacity:1}
   .rl-sub-row .rl-x{width:44px;height:44px;margin:0 -10px 0 8px}
   .rl-plus{width:44px;height:44px;margin:-10px -8px -10px auto}

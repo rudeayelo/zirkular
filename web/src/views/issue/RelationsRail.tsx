@@ -124,6 +124,7 @@ export function RelationsRail({ issueKey, hideEmpty }: { issueKey: string; hideE
   return (
     <RailSection
       title="Relations"
+      className={hideEmpty ? 'rl-phone' : undefined}
       aside={
         shown.length > 0 ? (
           <button className="rl-plus" aria-label="Add relation" title="Add relation" onClick={(e) => addRelation(e.currentTarget, issueKey)}>
