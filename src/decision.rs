@@ -436,7 +436,7 @@ struct Scale<'a> {
 impl Scale<'_> {
     fn check(&self, at: &str, kind: &str) -> Result<()> {
         let (min, max) = (float(self.min), float(self.max));
-        if !(min < max) {
+        if min >= max {
             return Err(invalid(format!(
                 "{at}: a {kind} needs min < max; you sent min {}, max {}",
                 self.min, self.max
@@ -444,7 +444,7 @@ impl Scale<'_> {
         }
         if let Some(step) = self.step {
             let s = float(step);
-            if !(s > 0.0 && s <= max - min) {
+            if s <= 0.0 || s > max - min {
                 return Err(invalid(format!(
                     "{at}: step must be above 0 and at most max - min ({}); you sent {step}",
                     max - min
