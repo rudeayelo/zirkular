@@ -1879,11 +1879,14 @@ async fn the_workspace_lists_who_can_see_a_personal_project_only_to_those_who_ca
         assert_eq!(seen["agents"], json!([forge_id]), "{seen}");
     }
     let workspace = server.ok(&spark, "get_workspace", json!({})).await;
-    assert!(!workspace.to_string().contains(&ana_id) || workspace["projects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|p| p["id"] != mine["id"]));
+    assert!(
+        !workspace.to_string().contains(&ana_id)
+            || workspace["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["id"] != mine["id"])
+    );
 }
 
 #[tokio::test]
@@ -1892,7 +1895,11 @@ async fn create_issue_takes_a_parent_the_same_through_the_tool_and_rest() {
     let forge = server.agent("Forge");
     let project = server.project(&forge, "ZIR").await;
     let parent = server
-        .ok(&forge, "create_issue", json!({"project": project, "title": "Parent"}))
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": project, "title": "Parent"}),
+        )
         .await["issue"]["key"]
         .as_str()
         .unwrap()
@@ -1924,7 +1931,10 @@ async fn create_issue_takes_a_parent_the_same_through_the_tool_and_rest() {
 
     // A parent that cannot take the link refuses the whole creation.
     let other = server.project(&forge, "OTH").await;
-    let before = server.ok(&forge, "list_issues", json!({})).await.to_string();
+    let before = server
+        .ok(&forge, "list_issues", json!({}))
+        .await
+        .to_string();
     let wrong_project = server
         .tool(
             &forge,
@@ -1942,5 +1952,11 @@ async fn create_issue_takes_a_parent_the_same_through_the_tool_and_rest() {
         )
         .await;
     assert_eq!(grandchild.code(), "conflict");
-    assert_eq!(server.ok(&forge, "list_issues", json!({})).await.to_string(), before);
+    assert_eq!(
+        server
+            .ok(&forge, "list_issues", json!({}))
+            .await
+            .to_string(),
+        before
+    );
 }
