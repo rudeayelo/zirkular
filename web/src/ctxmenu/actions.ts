@@ -3,7 +3,7 @@ import { useReplica } from '../replica/store'
 import { path } from '../shell/routes'
 import { copyText } from '../ui/clipboard'
 import { showToast } from '../ui/toast'
-import { branchName } from './branch'
+import { branchName } from '../views/issue/branch'
 
 async function copy(text: string, done: string, icon = 'check') {
   const ok = await copyText(text)
