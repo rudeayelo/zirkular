@@ -1083,6 +1083,28 @@ async fn links_are_named_through_update_and_read_back_on_both_issues() {
 }
 
 #[tokio::test]
+async fn an_update_answers_with_the_links_it_leaves() {
+    let c = Client::app();
+    let zir = c.project("ZIR").await;
+    let (a, b) = (
+        c.issue(&zir, "A", "todo").await,
+        c.issue(&zir, "B", "todo").await,
+    );
+    let (_, body) = c
+        .patch(
+            &format!("/api/issues/{b}"),
+            json!({"add_links": [{"relation": "blocked_by", "key": a}]}),
+        )
+        .await;
+    assert_eq!(body["blocked"], true, "{body}");
+    assert_eq!(body["blocked_by"][0]["key"], a.as_str(), "{body}");
+    let (_, plain) = c
+        .patch(&format!("/api/issues/{a}"), json!({"title": "A2"}))
+        .await;
+    assert_eq!(plain["blocks"][0]["key"], b.as_str(), "{plain}");
+}
+
+#[tokio::test]
 async fn the_list_filters_on_blocked_and_on_parent() {
     let c = Client::app();
     let zir = c.project("ZIR").await;

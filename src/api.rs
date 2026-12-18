@@ -539,7 +539,18 @@ async fn update_issue(
             },
         )
         .await?;
-    Ok(changed("issue", read_issue(&state, &key).await?, &events))
+    let store = state.store.clone();
+    let (issue, relations) = blocking(move || {
+        let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
+        let relations = relations::view(&*store, &issue)?;
+        Ok((issue, relations))
+    })
+    .await?;
+    let mut answer = changed("issue", issue, &events);
+    if let (Some(fields), Value::Object(links)) = (answer.0.as_object_mut(), relations) {
+        fields.extend(links);
+    }
+    Ok(answer)
 }
 
 #[derive(Deserialize)]
