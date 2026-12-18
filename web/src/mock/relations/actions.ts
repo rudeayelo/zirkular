@@ -120,7 +120,8 @@ export async function confirmClose(ask: CloseAsk) {
     ask.close.length ? `${count(ask.close.length)} closed too` : '',
     ask.stay.length ? stayClause(ask.stay) : '',
   ].filter(Boolean)
-  showToast(`${ask.key} closed. ${parts.join('. ')}.`, 'check', () => {
+  const outcome = ask.status === 'canceled' ? 'canceled' : 'marked Done'
+  showToast([`${ask.key} ${outcome}`, ...parts].join('. ') + '.', 'check', () => {
     for (const [k, status] of before) if (status) void updateIssueBypassingGate(k, status)
   })
 }
