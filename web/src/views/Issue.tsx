@@ -25,6 +25,7 @@ import { activityItems, type ActivityItem } from './activity'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
+import { PrActivity, PullRequestsRail, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
 
 const MORE_COPY = 'copy-link'
 const MORE_PAUSE = 'pause'
@@ -316,6 +317,7 @@ export function Issue() {
           <div className="issue-main">
             <div className="issue-inner">
               <Banners issue={issue} me={me} />
+              <RelationsTop issueKey={issue.key} />
               <TitleEdit key={`title-${issue.key}`} issue={issue} />
               <div className="mprops">
                 <MenuButton kind="status" issueKey={issue.key} className="chip">
@@ -337,6 +339,7 @@ export function Issue() {
                 </MenuButton>
               </div>
               <DescriptionEdit key={`description-${issue.key}`} issue={issue} />
+              <UnderDescription issueKey={issue.key} />
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
@@ -352,6 +355,7 @@ export function Issue() {
                 </div>
                 {newest && composer}
                 <div className={'tl-list' + (newest ? ' newest' : '')}>
+                  {newest && <PrActivity issueKey={issue.key} />}
                   {items.map((item, k) =>
                     item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
@@ -361,6 +365,7 @@ export function Issue() {
                       <Line key={`${item.ev.seq || 'l' + k}-${item.change.t}-${k}`} item={item} />
                     ),
                   )}
+                  {!newest && <PrActivity issueKey={issue.key} />}
                 </div>
                 {!newest && composer}
               </section>
@@ -413,6 +418,8 @@ export function Issue() {
                 </MenuButton>
               </div>
             </div>
+            <RelationsRail issueKey={issue.key} />
+            <PullRequestsRail issueKey={issue.key} />
             <hr />
             {canPause && (
               <>

@@ -31,10 +31,17 @@ function refusedAsOwned(issue: Issue, status: Status | undefined): boolean {
   return true
 }
 
+/**
+ * A seam for mocks (web/src/mock): they may take a status change over to ask first.
+ * Returns true when it did, and then nothing is sent from here.
+ */
+export const statusGate: { current: ((key: string, status: Status) => boolean) | null } = { current: null }
+
 export async function updateIssue(key: string, p: IssuePatch): Promise<boolean> {
   const issue = view().issues[key]
   if (!issue) return false
   if (refusedAsOwned(issue, p.status)) return false
+  if (p.status && statusGate.current?.(key, p.status)) return false
   const d = delta(issue, p)
   // Only what really changes goes out, like the server's own no-op rule.
   for (const f of Object.keys(d)) if (JSON.stringify(d[f]!.from) === JSON.stringify(d[f]!.to)) delete d[f]
@@ -200,6 +207,7 @@ export async function moveIssue(key: string, drop: Drop): Promise<boolean> {
   const plan = issue && planMove(view(), key, drop)
   if (!issue || !plan) return false
   if (refusedAsOwned(issue, plan.move?.status)) return false
+  if (plan.move?.status && statusGate.current?.(key, plan.move.status)) return false
   const local = []
   const changes = delta(issue, { ...plan.patch, ...(plan.move?.status ? { status: plan.move.status } : {}) })
   if (Object.keys(changes).length) local.push(localEvent(me(), KIND.issueUpdated, key, changes))
