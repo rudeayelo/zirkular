@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRequest, Block } from '../../replica/types'
-import { blockers, initialDraft, mayReopen, verdictOf, payloadOf, REOPEN_WINDOW_MS, summarize, type Draft } from './draft'
+import { blockers, formatValue, initialDraft, isPrefixUnit, mayReopen, verdictOf, payloadOf, REOPEN_WINDOW_MS, summarize, type Draft } from './draft'
 
 const ask = (blocks: Block[]): AgentRequest => ({
   id: 'r',
@@ -146,5 +146,12 @@ describe('verdictOf', () => {
   it('is nothing for an answer that decides nothing', () => {
     expect(verdictOf({ values: { c: { type: 'choice', option: 'a' } } })).toBeUndefined()
     expect(verdictOf({ words: 'Not now' })).toBeUndefined()
+  })
+})
+
+describe('unit placement', () => {
+  it('puts a currency before the number and any other unit after it, even a one-letter one', () => {
+    expect([isPrefixUnit('€'), isPrefixUnit('s'), isPrefixUnit(undefined)]).toEqual([true, false, false])
+    expect([formatValue(110, '€'), formatValue(2, 's'), formatValue(1500)]).toEqual(['€110', '2 s', '1,500'])
   })
 })

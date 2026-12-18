@@ -6,11 +6,13 @@ import { changeCount } from './diff'
 export type Draft = { values: Record<string, BlockValue | undefined>; words: string }
 
 const PREFIX_UNITS = new Set(['€', '$', '£'])
+/** A currency goes before the number; any other unit after it. */
+export const isPrefixUnit = (unit?: string) => !!unit && PREFIX_UNITS.has(unit)
 
 export const formatValue = (v: number, unit?: string) => {
   const n = v.toLocaleString('en')
   if (!unit) return n
-  return PREFIX_UNITS.has(unit) ? `${unit}${n}` : `${n} ${unit}`
+  return isPrefixUnit(unit) ? `${unit}${n}` : `${n} ${unit}`
 }
 
 export function initialValue(b: AnswerBlock): BlockValue | undefined {

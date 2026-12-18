@@ -5,7 +5,7 @@ import { Icon } from '../../ui/icons'
 import { useMember } from '../../ui/people'
 import { answerBlocks, approvalOf, ordered, sendsOnPick } from './blocks'
 import { changeCount, wordDiff } from './diff'
-import { formatValue, payloadOf, summarize } from './draft'
+import { formatValue, isPrefixUnit, payloadOf, summarize } from './draft'
 import type { Flow } from './flow'
 import { DemoFrame, Img } from './media'
 
@@ -144,7 +144,8 @@ export function RangeCtl({ b, flow }: { b: B<'range'>; flow: Flow }) {
   const lo = v?.type === 'range' ? v.min : b.min
   const hi = v?.type === 'range' ? v.max : b.max
   const put = (a: number, z: number) => flow.set(b.id, { type: 'range', min: clamp(snap(a, step, b.min), b.min, z), max: clamp(snap(z, step, b.min), a, b.max) })
-  const prefix = b.unit?.length === 1
+  const prefix = isPrefixUnit(b.unit)
+  const suffix = b.unit && !prefix ? <span>{b.unit}</span> : null
   const s = b.suggested
   return (
     <div className="rq-num">
@@ -153,12 +154,14 @@ export function RangeCtl({ b, flow }: { b: B<'range'>; flow: Flow }) {
           <span className="lbl">From</span>
           {prefix && <span>{b.unit}</span>}
           <input inputMode="decimal" value={lo} onChange={(e) => put(parse(e.target.value) || 0, hi)} aria-label="From" />
+          {suffix}
         </label>
         <span className="rq-dash">–</span>
         <label className="rq-num-field boxed">
           <span className="lbl">To</span>
           {prefix && <span>{b.unit}</span>}
           <input inputMode="decimal" value={hi} onChange={(e) => put(lo, parse(e.target.value) || 0)} aria-label="To" />
+          {suffix}
         </label>
         {s && (lo !== s[0] || hi !== s[1]) && (
           <button className="rq-link" onClick={() => put(s[0], s[1])}>
@@ -199,8 +202,8 @@ export function VariantsCtl({ b, flow, onOpen, layout = 'grid', keys = true }: {
         <div key={o.id} className={'rq-variant' + (sel === o.id ? ' on' : '')}>
           <button className="rq-variant-pick" role="radio" aria-checked={sel === o.id} onClick={() => flow.pick(i)}>
             {(o.image || o.demo) && (
-              <span className={'rq-variant-media' + (o.demo && !o.image ? ' demo desktop' : '')}>
-                {o.image ? <Img attachment={o.image} alt={o.label} /> : <DemoFrame attachment={o.demo!} title={o.label} frame="desktop" live={false} />}
+              <span className={'rq-variant-media' + (o.demo && !o.image ? ' demo ' + (o.frame ?? 'desktop') : '')}>
+                {o.image ? <Img attachment={o.image} alt={o.label} /> : <DemoFrame attachment={o.demo!} title={o.label} frame={o.frame ?? 'desktop'} live={false} />}
               </span>
             )}
             <span className="rq-variant-text">
