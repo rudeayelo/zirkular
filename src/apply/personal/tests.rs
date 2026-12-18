@@ -395,3 +395,92 @@ fn a_project_everyone_shares_is_unchanged() {
     );
     let _ = Kind::Human;
 }
+
+/// Everything an outsider could read of Ana's personal project, as text.
+fn leaks(team: &Team, viewer: &str, marker: &str) -> Vec<String> {
+    let mut found = vec![];
+    let mut seen = |what: &str, value: serde_json::Value| {
+        if value.to_string().contains(marker) {
+            found.push(what.to_string());
+        }
+    };
+    let (events, _) = team.store.events_after_for(viewer, 0, usize::MAX).unwrap();
+    seen("sync", serde_json::json!(events));
+    seen(
+        "feed",
+        serde_json::json!(team.store.feed(viewer, 0, usize::MAX).unwrap().events),
+    );
+    seen(
+        "snapshot",
+        serde_json::json!(team.store.snapshot_for(viewer).unwrap()),
+    );
+    found
+}
+
+#[test]
+fn no_event_of_a_personal_project_reaches_anyone_outside_it() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    team.run(
+        &team.human(),
+        Command::CreateComment {
+            issue_key: key.clone(),
+            body: format!("Secret plan details @{{{}}}", team.bot),
+        },
+        T0,
+    )
+    .unwrap();
+    let marker = "ANA-1";
+    // Bo and Scout, outside the project, see none of it, nor that it has issues.
+    for outsider in [&team.bo, &team.scout] {
+        assert_eq!(leaks(&team, outsider, marker), Vec::<String>::new());
+        assert_eq!(leaks(&team, outsider, "Secret plan"), Vec::<String>::new());
+        let snapshot = team.store.snapshot_for(outsider).unwrap();
+        assert!(snapshot.projects.iter().all(|p| p.id != project.id));
+        assert!(snapshot.issues.iter().all(|i| i.key != key));
+    }
+    // The owner and the invited agent see it all.
+    for inside in [&team.ana, &team.bot] {
+        let snapshot = team.store.snapshot_for(inside).unwrap();
+        assert!(snapshot.issues.iter().any(|i| i.key == key));
+        let (events, _) = team.store.events_after_for(inside, 0, usize::MAX).unwrap();
+        assert!(events.iter().any(|e| e.issue_key.as_deref() == Some(&key)));
+    }
+    // The invited agent hears of the mention; nobody else does.
+    let feed = team.store.feed(&team.bot, 0, 100).unwrap().events;
+    assert!(feed.iter().any(|e| e.kind == events::COMMENT_CREATED));
+}
+
+#[test]
+fn the_cursor_of_a_stream_passes_events_the_reader_may_not_see() {
+    let team = Team::new();
+    ana_secret(&team);
+    let head = team.store.head_seq().unwrap();
+    let (events, next) = team.store.events_after_for(&team.bo, head - 1, 10).unwrap();
+    assert!(events.is_empty());
+    assert_eq!(next, head);
+}
+
+#[test]
+fn a_removed_agent_is_told_so_and_then_sees_nothing_more_of_the_project() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    team.run(
+        &team.human(),
+        Command::RemoveProjectAgent {
+            project_id: project.id.clone(),
+            member: team.bot.clone(),
+        },
+        T0,
+    )
+    .unwrap();
+    let (events, _) = team.store.events_after_for(&team.bot, 0, usize::MAX).unwrap();
+    let in_project: Vec<_> = events
+        .iter()
+        .filter(|e| e.issue_key.as_deref() == Some(&key) || e.payload["id"] == project.id.as_str())
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert_eq!(in_project, [events::PROJECT_AGENT_REMOVED]);
+}
