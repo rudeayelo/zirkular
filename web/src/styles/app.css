@@ -135,7 +135,7 @@ button.list-foot:focus-visible,button.k-foot:focus-visible{outline:2px solid #8e
 .group-btn b{color:var(--t1);font-weight:500}
 .group-btn .i{color:var(--t3)}
 .content.boardc{display:flex;flex-direction:column;overflow:hidden}
-.board{--colmin:232px;--donew:160px;--colgap:16px;--pad:18px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;position:relative}
+.board{--colmin:240px;--donew:132px;--colgap:16px;--pad:18px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;position:relative}
 .bgrid{display:grid;column-gap:var(--colgap);padding:0 var(--pad) var(--pad);align-content:start;min-height:100%;box-sizing:border-box}
 .bgrid.single{grid-template-rows:auto 1fr}
 .kh{position:sticky;top:0;z-index:3;background:#fff;display:flex;align-items:center;gap:8px;height:44px;margin-bottom:2px;padding:0 0 0 2px;font-weight:500;white-space:nowrap}
@@ -765,6 +765,8 @@ a.pick{text-decoration:none}
 .ws-name{font-weight:600;font-size:13.5px;letter-spacing:-.005em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws .icon-btn.ghost{margin-left:0;width:28px;height:28px;border-color:transparent;background:none;color:var(--t3);flex:none}
 .ws .icon-btn.ghost:hover{background:var(--hover);color:var(--t1)}
+.ws .icon-btn.ghost[aria-label="New issue"]{border-radius:50%;border-color:var(--line2);background:#fff;color:var(--t1);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.ws .icon-btn.ghost[aria-label="New issue"]:hover{background:var(--hover)}
 
 /* 3. Section headers fold their section. */
 .sec-fold{all:unset;box-sizing:border-box;width:18px;height:18px;margin-left:2px;border-radius:4px;display:grid;place-items:center;color:var(--t4);cursor:pointer;opacity:0;transition:opacity .15s var(--ease)}
