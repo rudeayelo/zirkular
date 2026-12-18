@@ -13,6 +13,7 @@ import { useUi } from '../ui/state'
 import { abs, rel, useNow } from '../ui/time'
 import { ALL_LANE, canceledKey, doneKey } from './board/lanes'
 import { ClaimDot } from './Claim'
+import { RelationMarks } from '../mock/relations/RelationMarks'
 
 /** A button that opens a property menu and swallows the click so the row does not open. */
 export function MenuButton({
@@ -104,6 +105,7 @@ export function IssueRow({ issue, hideEpic }: { issue: Issue; hideEpic?: boolean
         <span>{issue.title}</span>
         {issue.paused_by && <PausedMark issue={issue} />}
         {waiting && <WaitingMark issueKey={issue.key} />}
+        <RelationMarks issueKey={issue.key} />
       </span>
       <span className="r-meta">
         {epic && !hideEpic && (

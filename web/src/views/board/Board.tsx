@@ -11,6 +11,7 @@ import { Av, AvById, useMember } from '../../ui/people'
 import { useUi } from '../../ui/state'
 import { abs, rel, useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
+import { RelationMarks } from '../../mock/relations/RelationMarks'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
 /** Done sits narrow until opened; the gaps and the padding the grid adds are the prototype's. */
@@ -183,6 +184,7 @@ export function KCard({ issue, hideEpic }: { issue: Issue; hideEpic: boolean }) 
           <StatusIcon status={issue.status} />
         </MenuButton>
         <span className="key">{issue.key}</span>
+        <RelationMarks issueKey={issue.key} />
         {!hasMeta && addLabel}
         <span className="time" data-tip={'Updated ' + abs(issue.updated_at)}>
           {rel(issue.updated_at)}
