@@ -35,7 +35,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("migrations/0010_pull_requests.sql")),
     (11, include_str!("migrations/0011_avatar_image.sql")),
     (12, include_str!("migrations/0012_due_date.sql")),
+    (13, include_str!("migrations/0013_agent_access.sql")),
 ];
+
+/// The migration that gave every project an agent access mode: from it on,
+/// every event of a project names it in `events.scope`, so the events written
+/// before get theirs from the log once.
+const AGENT_ACCESS: i64 = 13;
 
 /// The migration that added the mention index: a database from before it has
 /// text that names issues, so the index is built from the log once.
@@ -95,6 +101,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         if *version == MENTION_INDEX_VERSION {
             links::backfill_mentions(&tx)?;
         }
+        if *version == AGENT_ACCESS {
+            scope::backfill_scopes(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             params![version, crate::now_ms()],
@@ -130,6 +139,15 @@ fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
         issue_key: r.get(4)?,
         payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
     })
+}
+
+/// Every member, revoked ones included, in the order they joined.
+fn all_members(conn: &Connection) -> Result<Vec<Member>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MEMBER_COLUMNS} FROM members ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map([], member_from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn find_member(conn: &Connection, where_clause: &str, arg: &str) -> Result<Option<Member>> {
@@ -171,6 +189,10 @@ impl Tx for SqliteTx<'_> {
 
     fn member_by_email(&mut self, email: &str) -> Result<Option<Member>> {
         find_member(&self.0, "email = ?1", email)
+    }
+
+    fn members(&mut self) -> Result<Vec<Member>> {
+        all_members(&self.0)
     }
 
     fn project_by_id(&mut self, id: &str) -> Result<Option<Project>> {
@@ -368,12 +390,7 @@ impl Store for SqliteStore {
     }
 
     fn members(&self) -> Result<Vec<Member>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {MEMBER_COLUMNS} FROM members ORDER BY created_at, id"
-        ))?;
-        let rows = stmt.query_map([], member_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        all_members(&self.conn())
     }
 
     fn projects(&self) -> Result<Vec<Project>> {

@@ -71,13 +71,29 @@ pub struct Project {
     /// The number the next issue gets. Only grows, so keys are never reused.
     pub next_number: i64,
     pub created_at: i64,
-    /// Set on a personal project: its owner, who alone and with the agents
-    /// invited to it can see the project and everything in it.
+    /// Set on a personal project: its owner, who alone of the humans can see
+    /// the project and everything in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<MemberId>,
-    /// The agents invited to a personal project, in the order they came.
+    /// Which agents can see the project and everything in it.
+    #[serde(default)]
+    pub agent_access: AgentAccess,
+    /// The agents allowed in when `agent_access` is `selected`, in the order
+    /// they came. Empty when it is `all`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<MemberId>,
+}
+
+/// Which agents can use a project. A shared project starts open to all of
+/// them, a personal one to none; either can be changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccess {
+    /// Every agent, also the ones that join later.
+    #[default]
+    All,
+    /// Only the agents in the project's list.
+    Selected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -748,17 +764,27 @@ pub enum Command {
         id: ProjectId,
         name: Option<String>,
     },
-    /// The owner of a personal project lets an agent in: it sees the project
-    /// and can be assigned its issues.
+    /// Let an agent into a project only selected agents can use: it sees the
+    /// project and can be assigned its issues. In a project open to all
+    /// agents it is in already. A shared project's agents are chosen by any
+    /// human, a personal project's by its owner.
     InviteProjectAgent {
         project_id: ProjectId,
         member: MemberId,
     },
-    /// The owner takes an agent out again. What it was assigned there is
-    /// unassigned and its claims are released.
+    /// Take an agent out. What it was assigned there is unassigned and its
+    /// claims are released. In a project open to all agents, the project
+    /// becomes one for every other agent.
     RemoveProjectAgent {
         project_id: ProjectId,
         member: MemberId,
+    },
+    /// Open a project to every agent, or close it to all but `agents` (each
+    /// agent left out loses it as by `RemoveProjectAgent`).
+    SetProjectAgentAccess {
+        project_id: ProjectId,
+        access: AgentAccess,
+        agents: Vec<MemberId>,
     },
     /// Remove a project and everything under it from the read model. Human-only.
     /// The log keeps it; the key is never handed out again.

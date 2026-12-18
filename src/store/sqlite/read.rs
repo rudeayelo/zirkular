@@ -9,12 +9,12 @@ use super::links;
 use crate::error::Result;
 use crate::events::{IssueSlice, Kept};
 use crate::model::{
-    sorted_labels, Answer, Claim, Code, CodeKind, Comment, Epic, Issue, LaneEntry, Project,
-    Request, RequestKind, RequestState, Status,
+    sorted_labels, AgentAccess, Answer, Claim, Code, CodeKind, Comment, Epic, Issue, LaneEntry,
+    Project, Request, RequestKind, RequestState, Status,
 };
 use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 
-const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id,
+const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id, agents_restricted,
     (SELECT json_group_array(member_id) FROM
        (SELECT member_id FROM project_agents a WHERE a.project_id = projects.id ORDER BY position))";
 const EPIC_COLUMNS: &str = "id, project_id, name, description, created_at";
@@ -27,7 +27,12 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         next_number: r.get(3)?,
         created_at: r.get(4)?,
         owner_id: r.get(5)?,
-        agents: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+        agent_access: if r.get(6)? {
+            AgentAccess::Selected
+        } else {
+            AgentAccess::All
+        },
+        agents: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
     })
 }
 

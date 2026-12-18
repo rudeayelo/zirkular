@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Comment, Epic, EpicId, Issue, IssueLink, Kind, LinkKind, MemberId, Mention, Project, ProjectId,
-    ReleaseReason, Request, RequestKind, RequestOption, Status,
+    AgentAccess, Comment, Epic, EpicId, Issue, IssueLink, Kind, LinkKind, MemberId, Mention,
+    Project, ProjectId, ReleaseReason, Request, RequestKind, RequestOption, Status,
 };
 
 pub const MEMBER_JOINED: &str = "member.joined";
@@ -17,6 +17,7 @@ pub const PROJECT_DELETED: &str = "project.deleted";
 pub const PROJECT_RESTORED: &str = "project.restored";
 pub const PROJECT_AGENT_INVITED: &str = "project.agent_invited";
 pub const PROJECT_AGENT_REMOVED: &str = "project.agent_removed";
+pub const PROJECT_AGENT_ACCESS: &str = "project.agent_access";
 pub const EPIC_CREATED: &str = "epic.created";
 pub const EPIC_UPDATED: &str = "epic.updated";
 pub const EPIC_DELETED: &str = "epic.deleted";
@@ -92,11 +93,23 @@ pub struct ProjectCreated {
     pub owner_id: Option<MemberId>,
 }
 
-/// An agent let into, or taken out of, a personal project.
+/// An agent let into, or taken out of, a project that only selected agents can use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectAgent {
     pub id: ProjectId,
     pub member: MemberId,
+}
+
+/// A project opened to every agent, or closed to all but `agents`. Each agent
+/// that loses the project by it gets its own `project.agent_removed` next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectAgentAccess {
+    pub id: ProjectId,
+    pub key: String,
+    pub access: AgentAccess,
+    /// Empty when `access` is `all`.
+    #[serde(default)]
+    pub agents: Vec<MemberId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

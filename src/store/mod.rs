@@ -16,6 +16,8 @@ pub use sqlite::SqliteStore;
 pub trait Tx {
     fn member(&mut self, id: &str) -> Result<Option<Member>>;
     fn member_by_email(&mut self, email: &str) -> Result<Option<Member>>;
+    /// Every member, revoked ones included, in the order they joined.
+    fn members(&mut self) -> Result<Vec<Member>>;
     fn project_by_id(&mut self, id: &str) -> Result<Option<Project>>;
     fn project_by_key(&mut self, key: &str) -> Result<Option<Project>>;
     /// Whether a project ever had this key, deleted ones included.

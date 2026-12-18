@@ -1,6 +1,6 @@
 use crate::apply::fixtures::{payload_id, Team, T0};
 use crate::events;
-use crate::model::{Actor, Command, IssueDraft, IssuePatch, Kind, RequestKind, Status};
+use crate::model::{Actor, AgentAccess, Command, IssueDraft, IssuePatch, RequestKind, Status};
 use crate::store::Store;
 
 fn personal_of(team: &Team, member: &str) -> crate::model::Project {
@@ -379,26 +379,327 @@ fn a_request_goes_only_to_a_human_who_can_see_the_issue() {
     team.run(&team.agent(), ask(&team.ana), T0).unwrap();
 }
 
-#[test]
-fn a_project_everyone_shares_is_unchanged() {
-    let team = Team::new();
-    let shared = team.store.project_by_key("TST").unwrap().unwrap();
-    assert_eq!(shared.owner_id, None);
-    let bo = Actor::Member(team.bo.clone());
-    team.run(&bo, Command::CreateIssue(draft(&shared.id, "Open")), T0)
+fn tst(team: &Team) -> crate::model::Project {
+    team.store.project_by_key("TST").unwrap().unwrap()
+}
+
+fn access(project_id: &str, access: AgentAccess, agents: &[&str]) -> Command {
+    Command::SetProjectAgentAccess {
+        project_id: project_id.into(),
+        access,
+        agents: agents.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
+fn comment(key: &str) -> Command {
+    Command::CreateComment {
+        issue_key: key.into(),
+        body: "here".into(),
+    }
+}
+
+fn join_agent(team: &Team, name: &str) -> String {
+    let events = team
+        .run(
+            &team.human(),
+            Command::JoinAgent {
+                name: name.into(),
+                avatar: "orbit".into(),
+                avatar_image: None,
+            },
+            T0,
+        )
         .unwrap();
+    payload_id(&events[0])
+}
+
+fn assign(key: &str, to: &str) -> Command {
+    Command::UpdateIssue {
+        key: key.into(),
+        patch: IssuePatch {
+            assignee_id: Some(Some(to.into())),
+            ..IssuePatch::default()
+        },
+    }
+}
+
+#[test]
+fn a_shared_project_is_open_to_every_agent_and_a_personal_one_to_none() {
+    let team = Team::new();
+    assert_eq!(tst(&team).agent_access, AgentAccess::All);
+    let personal = personal_of(&team, &team.ana);
+    assert_eq!(personal.agent_access, AgentAccess::Selected);
+    assert!(personal.agents.is_empty());
+    // An agent that joins later can use the shared project at once.
+    let late = join_agent(&team, "Late");
+    team.run(&Actor::Member(late), comment(&team.issue), T0)
+        .unwrap();
+}
+
+#[test]
+fn a_project_closed_to_some_agents_does_not_exist_for_them() {
+    let team = Team::new();
+    let project = tst(&team);
+    team.run(
+        &Actor::Member(team.bo.clone()),
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        T0,
+    )
+    .unwrap();
+    let scout = Actor::Member(team.scout.clone());
+    assert_eq!(team.refused(&scout, comment(&team.issue), T0), "not_found");
+    // Refused exactly as in a project that does not exist.
     assert_eq!(
         team.refused(
-            &bo,
-            Command::InviteProjectAgent {
-                project_id: shared.id,
-                member: team.bot.clone()
+            &scout,
+            Command::CreateIssue(draft(&project.id, "Sneak in")),
+            T0
+        ),
+        team.refused(
+            &scout,
+            Command::CreateIssue(draft("no-such-project", "Sneak in")),
+            T0
+        )
+    );
+    // An agent that joins later is not let in either.
+    let late = Actor::Member(join_agent(&team, "Late"));
+    assert_eq!(team.refused(&late, comment(&team.issue), T0), "not_found");
+    // The allowed agent and every human go on as before.
+    team.run(&team.agent(), comment(&team.issue), T0).unwrap();
+    team.run(&Actor::Member(team.bo.clone()), comment(&team.issue), T0)
+        .unwrap();
+}
+
+#[test]
+fn only_humans_choose_the_agents_of_a_shared_project() {
+    let team = Team::new();
+    let project = tst(&team);
+    for command in [
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        Command::RemoveProjectAgent {
+            project_id: project.id.clone(),
+            member: team.scout.clone(),
+        },
+        Command::InviteProjectAgent {
+            project_id: project.id.clone(),
+            member: team.scout.clone(),
+        },
+    ] {
+        assert_eq!(team.refused(&team.agent(), command, T0), "forbidden");
+    }
+    // Any human member may, not only the one who made the project.
+    team.run(
+        &Actor::Member(team.bo.clone()),
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(tst(&team).agents, std::slice::from_ref(&team.bot));
+}
+
+#[test]
+fn the_owner_opens_a_personal_project_to_every_agent_but_not_to_other_humans() {
+    let team = Team::new();
+    let (project, key) = ana_secret(&team);
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::All, &[]),
+        T0,
+    )
+    .unwrap();
+    team.run(&Actor::Member(team.scout.clone()), comment(&key), T0)
+        .unwrap();
+    assert_eq!(
+        team.refused(&Actor::Member(team.bo.clone()), comment(&key), T0),
+        "not_found"
+    );
+}
+
+#[test]
+fn leaving_an_agent_out_of_an_open_project_keeps_every_other_agent_and_takes_what_it_held() {
+    let team = Team::new();
+    let project = tst(&team);
+    let scout = Actor::Member(team.scout.clone());
+    team.run(&team.human(), assign(&team.issue, &team.scout), T0)
+        .unwrap();
+    team.run(
+        &scout,
+        Command::ClaimIssue {
+            key: team.issue.clone(),
+            session: "pi:1".into(),
+            label: None,
+            ttl_secs: None,
+        },
+        T0,
+    )
+    .unwrap();
+    let events = team
+        .run(
+            &team.human(),
+            Command::RemoveProjectAgent {
+                project_id: project.id.clone(),
+                member: team.scout.clone(),
             },
+            T0,
+        )
+        .unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            events::PROJECT_AGENT_ACCESS,
+            events::PROJECT_AGENT_REMOVED,
+            events::ISSUE_UPDATED,
+            events::ISSUE_RELEASED,
+        ]
+    );
+    let now = tst(&team);
+    assert_eq!(now.agent_access, AgentAccess::Selected);
+    assert_eq!(now.agents, std::slice::from_ref(&team.bot));
+    let issue = team.store.issue(&team.issue).unwrap().unwrap();
+    assert_eq!(issue.assignee_id, None);
+    assert!(issue.claim.is_none());
+    assert_eq!(team.refused(&scout, comment(&team.issue), T0), "not_found");
+
+    let live = team.store.snapshot().unwrap();
+    team.store.rebuild_projections().unwrap();
+    assert_eq!(team.store.snapshot().unwrap(), live);
+}
+
+#[test]
+fn opening_a_project_to_all_agents_drops_its_list_and_lets_every_agent_back() {
+    let team = Team::new();
+    let project = tst(&team);
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        T0,
+    )
+    .unwrap();
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::All, &[]),
+        T0,
+    )
+    .unwrap();
+    assert!(tst(&team).agents.is_empty());
+    let snapshot = team.store.snapshot_for(&team.scout).unwrap();
+    assert!(snapshot.issues.iter().any(|i| i.key == team.issue));
+    // Inviting to an open project, or opening it again, changes nothing.
+    for command in [
+        access(&project.id, AgentAccess::All, &[]),
+        Command::InviteProjectAgent {
+            project_id: project.id.clone(),
+            member: team.scout.clone(),
+        },
+    ] {
+        assert!(team.run(&team.human(), command, T0).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn only_agents_that_can_use_a_project_are_assigned_asked_or_mentioned_in_it() {
+    let team = Team::new();
+    let project = tst(&team);
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        team.refused(&team.human(), assign(&team.issue, &team.scout), T0),
+        "unprocessable"
+    );
+    team.run(&team.human(), assign(&team.issue, &team.bot), T0)
+        .unwrap();
+    team.run(&team.human(), assign(&team.issue, &team.bo), T0)
+        .unwrap();
+    let events = team
+        .run(
+            &team.human(),
+            Command::CreateComment {
+                issue_key: team.issue.clone(),
+                body: format!("@{{{}}} @{{{}}} @{{{}}}", team.scout, team.bot, team.bo),
+            },
+            T0,
+        )
+        .unwrap();
+    assert_eq!(
+        events[0].payload["mentions"],
+        serde_json::json!([team.bot, team.bo])
+    );
+}
+
+#[test]
+fn only_active_agents_are_let_in_or_out_and_an_open_project_takes_no_list() {
+    let team = Team::new();
+    let project = tst(&team);
+    assert_eq!(
+        team.refused(
+            &team.human(),
+            access(&project.id, AgentAccess::Selected, &[&team.bo]),
             T0
         ),
         "unprocessable"
     );
-    let _ = Kind::Human;
+    assert_eq!(
+        team.refused(
+            &team.human(),
+            Command::RemoveProjectAgent {
+                project_id: project.id.clone(),
+                member: "m_nobody".into(),
+            },
+            T0
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        team.refused(
+            &team.human(),
+            access(&project.id, AgentAccess::All, &[&team.bot]),
+            T0
+        ),
+        "invalid"
+    );
+}
+
+#[test]
+fn a_deleted_project_comes_back_closed_to_the_same_agents_and_its_events_stay_hidden() {
+    let team = Team::new();
+    let project = tst(&team);
+    team.run(
+        &team.human(),
+        access(&project.id, AgentAccess::Selected, &[&team.bot]),
+        T0,
+    )
+    .unwrap();
+    team.run(
+        &team.human(),
+        Command::DeleteProject {
+            id: project.id.clone(),
+        },
+        T0,
+    )
+    .unwrap();
+    // The delete carries the project's issues: an agent left out reads none of it.
+    assert_eq!(leaks(&team, &team.scout, "First"), Vec::<String>::new());
+    assert!(!leaks(&team, &team.bot, "First").is_empty());
+    team.run(
+        &team.human(),
+        Command::RestoreProject {
+            id: project.id.clone(),
+        },
+        T0,
+    )
+    .unwrap();
+    let back = tst(&team);
+    assert_eq!(back.agent_access, AgentAccess::Selected);
+    assert_eq!(back.agents, std::slice::from_ref(&team.bot));
+
+    let live = team.store.snapshot().unwrap();
+    team.store.rebuild_projections().unwrap();
+    assert_eq!(team.store.snapshot().unwrap(), live);
 }
 
 /// Everything an outsider could read of Ana's personal project, as text.
