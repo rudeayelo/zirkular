@@ -12,7 +12,7 @@ import { Icon, StatusIcon } from '../ui/icons'
 import { openMenu } from '../ui/menu'
 import { Av, AvLink, Mention, NameLink, useMember } from '../ui/people'
 import { Rich } from '../ui/rich'
-import { isMobile, useUi } from '../ui/state'
+import { isMobile, usePhone, useUi } from '../ui/state'
 import { abs, rel, relLong, useNow } from '../ui/time'
 import { orderedActivity } from './activityOrder'
 import { showToast } from '../ui/toast'
@@ -263,6 +263,7 @@ export function Issue() {
   const assignee = useMember(issue?.assignee_id)
   const canPause = useReplica((s) => pauseOffered(s.view, key))
   const replica = useReplica((s) => s.view)
+  const phone = usePhone()
   const tlOrder = useUi((s) => s.tlOrder)
   const toggleOrder = useUi((s) => s.toggleTlOrder)
   useNow()
@@ -324,7 +325,7 @@ export function Issue() {
     openMenu(anchor, {
       sig: 'issue-more',
       kind: 'pick',
-      title: issue.key,
+      title: `${issue.key} ${issue.title}`,
       search: false,
       items: [
         { id: MORE_COPY_LINK, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
@@ -398,10 +399,12 @@ export function Issue() {
               </div>
               <DescriptionEdit key={`description-${issue.key}`} issue={issue} />
               <SubIssues issueKey={issue.key} />
-              <div className="rl-mobile">
-                <RelationsRail issueKey={issue.key} hideEmpty />
-                <PullRequestsRail issueKey={issue.key} place="phone" />
-              </div>
+              {phone && (
+                <div className="rl-mobile">
+                  <RelationsRail issueKey={issue.key} hideEmpty />
+                  <PullRequestsRail issueKey={issue.key} place="phone" />
+                </div>
+              )}
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
@@ -434,8 +437,12 @@ export function Issue() {
             </div>
           </div>
           <Rail issue={issue}>
-            <RelationsRail issueKey={issue.key} />
-            <PullRequestsRail issueKey={issue.key} place="rail" />
+            {!phone && (
+              <>
+                <RelationsRail issueKey={issue.key} />
+                <PullRequestsRail issueKey={issue.key} place="rail" />
+              </>
+            )}
           </Rail>
         </div>
       </div>

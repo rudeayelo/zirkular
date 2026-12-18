@@ -16,6 +16,7 @@ import '../styles/personal.css'
 import { path } from './routes'
 
 const TOOLTIP = 'Only you can see this'
+const TOOLTIP_OWNER = `${TOOLTIP}. Click to invite an agent`
 const MENU_RENAME = 'rename'
 const MENU_INVITE = 'invite'
 
@@ -106,7 +107,7 @@ export function PersonalHeaderPeople({ project }: { project: Project }) {
   const agents = useReplica(useShallow((s) => invitedAgents(s.view, s.view.projects[project.id] ?? project)))
   const mine = project.owner_id === me
   if (!isPersonal(project)) return null
-  const label = agents.length ? `Only you and ${agents.map((m) => m.short).join(', ')} see this` : TOOLTIP
+  const label = agents.length ? `Only you and ${agents.map((m) => m.short).join(', ')} see this` : mine ? TOOLTIP_OWNER : TOOLTIP
   const avatars = agents.slice(0, MAX_HEADER_AVATARS).map((m) => <AvById key={m.id} id={m.id} size="s16" />)
   if (!mine)
     return (
@@ -118,7 +119,7 @@ export function PersonalHeaderPeople({ project }: { project: Project }) {
     <button
       className="personal-people"
       data-tip={label}
-      aria-label={`${label}. Invite agents`}
+      aria-label={agents.length ? `${label}. Invite agents` : label}
       aria-haspopup="menu"
       onClick={(e) => openInviteMenu(project.id, e.currentTarget)}
     >

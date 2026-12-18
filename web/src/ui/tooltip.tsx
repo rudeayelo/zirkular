@@ -6,6 +6,8 @@ const DRAGGING_CLASS = 'dragging'
 const FIRST_DELAY_MS = 350
 /** Moving from one tip to the next within this window shows the next at once. */
 const WARM_MS = 600
+/** A tap is followed by emulated mouse events; they are not a hover. */
+const TOUCH_MOUSE_MS = 1000
 
 /** Hover and focus tooltips for every `[data-tip]`, drawn by hand so they look like the prototype's. */
 export function Tooltips() {
@@ -14,6 +16,7 @@ export function Tooltips() {
     let timer: ReturnType<typeof setTimeout> | undefined
     let last = 0
     let target: Element | null = null
+    let touchedAt = -TOUCH_MOUSE_MS
 
     const hide = () => {
       clearTimeout(timer)
@@ -39,6 +42,7 @@ export function Tooltips() {
       el.style.top = top + 'px'
     }
     const over = (e: MouseEvent) => {
+      if (Date.now() - touchedAt < TOUCH_MOUSE_MS) return
       const t = (e.target as Element).closest?.(`[${TIP_ATTR}]`) ?? null
       if (!t) {
         if (target) hide()
@@ -61,13 +65,17 @@ export function Tooltips() {
     document.addEventListener('mouseover', over)
     document.addEventListener('focusin', focus)
     document.addEventListener('scroll', hide, true)
-    document.addEventListener('pointerdown', hide, true)
+    const down = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') touchedAt = Date.now()
+      hide()
+    }
+    document.addEventListener('pointerdown', down, true)
     return () => {
       hide()
       document.removeEventListener('mouseover', over)
       document.removeEventListener('focusin', focus)
       document.removeEventListener('scroll', hide, true)
-      document.removeEventListener('pointerdown', hide, true)
+      document.removeEventListener('pointerdown', down, true)
     }
   }, [])
   return null

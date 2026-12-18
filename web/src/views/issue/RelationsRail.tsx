@@ -32,8 +32,9 @@ function asLink(kind: Kind, me: string, other: string): IssueLink {
 }
 
 function issueItems(r: Replica, kind: Kind, me: string): MenuItem[] {
+  const project = r.issues[me]?.project_id
   return Object.values(r.issues)
-    .filter((i) => i.key !== me)
+    .filter((i) => i.key !== me && i.project_id === project)
     .sort((a, b) => b.updated_at - a.updated_at)
     .map((i) => {
       const l = asLink(kind, me, i.key)

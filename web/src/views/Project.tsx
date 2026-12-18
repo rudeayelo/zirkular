@@ -16,7 +16,7 @@ import { applyFilters, NO_FILTERS, useFilters } from './filters'
 import { DisplayButton, FilterButton, FilterChips } from './ViewControls'
 import { openProjectMenu } from '../shell/projectMenu'
 import { useFlash } from './flash'
-import { GroupedIssues } from './IssueRow'
+import { EmptyList, GroupedIssues } from './IssueRow'
 import { NotFound } from './NotFound'
 
 /** The project and epic page: breadcrumb, epic tabs with Filter and Display, and the issues in either layout. */
@@ -102,7 +102,7 @@ export function Project() {
         <div className="content boardc">
           {viewHead}
           {header}
-          <Board projectId={project.id} scope={scope} issues={issues} by={by} hideEpic={!!epic} />
+          {issues.length ? <Board projectId={project.id} scope={scope} issues={issues} by={by} hideEpic={!!epic} /> : <EmptyList />}
         </div>
       </>
     )
