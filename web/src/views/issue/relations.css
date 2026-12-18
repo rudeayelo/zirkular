@@ -3,6 +3,7 @@
 /* above the title */
 .rl-top{display:flex;flex-direction:column;gap:4px;margin:0 0 10px;font-size:12.5px;color:var(--t3)}
 .rl-parent,.rl-blocked{display:flex;align-items:center;gap:6px;min-height:24px;min-width:0}
+.rl-parent-label{white-space:nowrap;flex:none}
 .rl-parent .i,.rl-blocked .i{flex:none;color:var(--t4)}
 .rl-parent-link{display:inline-flex;align-items:center;gap:6px;min-width:0;color:var(--t2);text-decoration:none;border-radius:5px;padding:0 3px;margin:0 -3px}
 .rl-parent-link:hover{background:var(--hover);color:var(--t1)}

@@ -19,7 +19,7 @@ export function RelationsTop({ issueKey }: { issueKey: string }) {
       {parent && (
         <div className="rl-parent">
           <RIcon name="corner-down-right" />
-          <span>Sub-issue of</span>
+          <span className="rl-parent-label">Sub-issue of</span>
           <Link to={path.issue(parent.key)} className="rl-parent-link">
             <span className="rl-key">{parent.key}</span>
             <span className="rl-sep">›</span>
