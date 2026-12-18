@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyEvent, applyEvents, fromSnapshot, mergeHistory } from './reducer'
+import { applyEvent, applyEvents, fromSnapshot, isKnownKind, mergeHistory } from './reducer'
 import { EMPTY_REPLICA, type Issue, type LogEvent, type Replica, type Snapshot } from './types'
 
 let seq = 0
@@ -363,5 +363,85 @@ describe('claims', () => {
     const claim = { member: 'a1', session: 's1', label: null, expires_at: 5, renewed_at: 1 }
     const r = fromSnapshot({ seq: 3, members: [], projects: [], epics: [], labels: [], issues: [{ ...issue(withIssue()), claim }] })
     expect(issue(r).claim).toEqual(claim)
+  })
+})
+
+describe('issue links', () => {
+  const base = () =>
+    applyEvents(EMPTY_REPLICA, [
+      ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }),
+      issueCreated('ZIR-1'),
+      issueCreated('ZIR-2', { number: 2 }),
+      issueCreated('ZIR-3', { number: 3 }),
+    ])
+  const linked = (kind: string, from: string, to: string) => ev('issue.linked', { kind, from, to }, { issue_key: from })
+  const unlinked = (kind: string, from: string, to: string) => ev('issue.unlinked', { kind, from, to }, { issue_key: from })
+
+  it('a link is held once and goes when it is unlinked', () => {
+    let r = applyEvents(base(), [linked('blocks', 'ZIR-1', 'ZIR-2'), linked('blocks', 'ZIR-1', 'ZIR-2')])
+    expect(r.links).toEqual([{ kind: 'blocks', from: 'ZIR-1', to: 'ZIR-2' }])
+    r = applyEvent(r, unlinked('blocks', 'ZIR-1', 'ZIR-2'))
+    expect(r.links).toEqual([])
+  })
+
+  it('a link does not count as an edit of the issue', () => {
+    const before = base()
+    expect(issue(applyEvent(before, linked('relates', 'ZIR-1', 'ZIR-2')), 'ZIR-1').updated_at).toBe(issue(before, 'ZIR-1').updated_at)
+  })
+
+  it('deleting an issue takes its links and mentions, and deleting a project does too', () => {
+    let r = applyEvents(base(), [
+      linked('blocks', 'ZIR-1', 'ZIR-2'),
+      linked('parent', 'ZIR-3', 'ZIR-1'),
+      ev('issue.updated', { description: { from: '', to: 'see ZIR-2' } }, { issue_key: 'ZIR-3' }),
+    ])
+    expect(r.mentions).toHaveLength(1)
+    const deleted = applyEvent(r, ev('issue.deleted', { key: 'ZIR-2' }, { issue_key: 'ZIR-2' }))
+    expect(deleted.links).toEqual([{ kind: 'parent', from: 'ZIR-3', to: 'ZIR-1' }])
+    expect(deleted.mentions).toEqual([])
+    r = applyEvent(r, ev('project.deleted', { id: 'p1', key: 'ZIR', name: 'Zirkular', issues: 3 }))
+    expect(r.links).toEqual([])
+    expect(r.mentions).toEqual([])
+  })
+
+  it('the bundle knows both link kinds, so a cache can go past them', () => {
+    expect(isKnownKind('issue.linked') && isKnownKind('issue.unlinked')).toBe(true)
+  })
+})
+
+describe('mentions', () => {
+  const base = () =>
+    applyEvents(EMPTY_REPLICA, [issueCreated('ZIR-1'), issueCreated('ZIR-2', { number: 2 }), issueCreated('ZIR-3', { number: 3 })])
+
+  it('a description that names an issue is a mention of it, by whoever wrote it, then and no longer when the key goes', () => {
+    let r = applyEvent(base(), ev('issue.updated', { description: { from: '', to: 'Follows ZIR-1 and ZIR-3' } }, { issue_key: 'ZIR-2', actor: 'u2' }))
+    expect(r.mentions.map((m) => [m.from, m.to, m.comment_id, m.actor])).toEqual([
+      ['ZIR-2', 'ZIR-1', null, 'u2'],
+      ['ZIR-2', 'ZIR-3', null, 'u2'],
+    ])
+    const at = r.mentions[0]!.at
+    r = applyEvent(r, ev('issue.updated', { description: { from: 'x', to: 'Follows ZIR-1 only, and ZIR-2' } }, { issue_key: 'ZIR-2', actor: 'u3' }))
+    expect(r.mentions.map((m) => [m.from, m.to, m.at === at])).toEqual([['ZIR-2', 'ZIR-1', true]])
+  })
+
+  it('an issue created with a description, and a comment, are mentions too; a comment says which', () => {
+    let r = applyEvent(base(), ev('issue.created', { project_id: 'p1', number: 4, title: 'T', description: 'about ZIR-1', status: 'todo', rank: 'a' }, { issue_key: 'ZIR-4' }))
+    r = applyEvent(r, ev('comment.created', { id: 'c1', body: 'also ZIR-1, not ZIR-3x', mentions: [] }, { issue_key: 'ZIR-2', actor: 'u2' }))
+    expect(r.mentions.map((m) => [m.from, m.to, m.comment_id])).toEqual([
+      ['ZIR-4', 'ZIR-1', null],
+      ['ZIR-2', 'ZIR-1', 'c1'],
+    ])
+  })
+
+  it('an issue naming itself is not a mention', () => {
+    const r = applyEvent(base(), ev('comment.created', { id: 'c1', body: 'ZIR-1', mentions: [] }, { issue_key: 'ZIR-1' }))
+    expect(r.mentions).toEqual([])
+  })
+
+  it('a snapshot brings the links and mentions the server holds', () => {
+    const snap = { seq: 5, members: [], projects: [], epics: [], labels: [], issues: [], links: [{ kind: 'relates', from: 'A-1', to: 'A-2' }], mentions: [{ from: 'A-1', to: 'A-2', comment_id: null, actor: 'u1', at: 3 }] } as unknown as Snapshot
+    const r = fromSnapshot(snap)
+    expect(r.links).toHaveLength(1)
+    expect(r.mentions).toHaveLength(1)
   })
 })

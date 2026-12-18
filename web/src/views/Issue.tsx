@@ -14,8 +14,6 @@ import { Av, AvLink, Mention, NameLink, useMember } from '../ui/people'
 import { Rich } from '../ui/rich'
 import { isMobile, useUi } from '../ui/state'
 import { abs, rel, relLong, useNow } from '../ui/time'
-import { BacklinkLine } from '../mock/backlinks/BacklinkLine'
-import { useBacklinks } from '../mock/backlinks/useBacklinks'
 import { orderedActivity } from './activityOrder'
 import { showToast } from '../ui/toast'
 import { MenuButton } from './IssueRow'
@@ -29,9 +27,13 @@ import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
 import { isPersonal } from '../replica/personal'
-import { addRelation, RelationsRail, RelationsTop, UnderDescription } from '../mock/relations'
 import { openPasteRow, PullRequestsRail } from './pullRequests/PullRequests'
 import { describePullRequest } from './pullRequests/links'
+import { mentionsOf } from '../replica/relations'
+import { MentionLine } from './issue/MentionLine'
+import { addRelation, RelationsRail } from './issue/RelationsRail'
+import { RelationsTop } from './issue/RelationsTop'
+import { SubIssues } from './issue/SubIssues'
 
 const MORE_COPY_LINK = 'copy-link'
 const MORE_COPY_KEY = 'copy-key'
@@ -242,7 +244,7 @@ export function Issue() {
   const epic = useReplica((s) => (issue?.epic_id ? s.view.epics[issue.epic_id] : undefined))
   const assignee = useMember(issue?.assignee_id)
   const canPause = useReplica((s) => pauseOffered(s.view, key))
-  const backlinks = useBacklinks(key)
+  const replica = useReplica((s) => s.view)
   const tlOrder = useUi((s) => s.tlOrder)
   const toggleOrder = useUi((s) => s.toggleTlOrder)
   useNow()
@@ -254,7 +256,7 @@ export function Issue() {
 
   const newest = tlOrder === 'newest'
   const orderLabel = newest ? 'Newest first' : 'Oldest first'
-  const items = orderedActivity(activityItems(history ?? []), backlinks, tlOrder)
+  const items = orderedActivity(activityItems(history ?? []), mentionsOf(replica, key), tlOrder)
   const composer = <Composer issueKey={issue.key} />
   const back = epic ? path.project(project.id, epic.id) : path.project(project.id)
   const paused = !!issue.paused_by
@@ -377,7 +379,11 @@ export function Issue() {
                 </MenuButton>
               </div>
               <DescriptionEdit key={`description-${issue.key}`} issue={issue} />
-              <UnderDescription issueKey={issue.key} />
+              <SubIssues issueKey={issue.key} />
+              <div className="rl-mobile">
+                <RelationsRail issueKey={issue.key} hideEmpty />
+                <PullRequestsRail issueKey={issue.key} place="phone" />
+              </div>
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
@@ -394,8 +400,8 @@ export function Issue() {
                 {newest && composer}
                 <div className={'tl-list' + (newest ? ' newest' : '')}>
                   {items.map((item, k) =>
-                    item.kind === 'backlink' ? (
-                      <BacklinkLine key={`b-${item.link.from}-${item.link.where}`} link={item.link} />
+                    item.kind === 'mention' ? (
+                      <MentionLine key={`m-${item.mention.from}-${item.mention.comment_id ?? 'description'}`} mention={item.mention} />
                     ) : item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
                     ) : item.kind === 'request' ? (

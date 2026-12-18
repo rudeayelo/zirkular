@@ -7,6 +7,7 @@ import './styles/app.css'
 import './styles/shell.css'
 import './styles/editor.css'
 import './styles/issue.css'
+import './views/issue/relations.css'
 import './styles/backlog.css'
 import './styles/inboxGroup.css'
 

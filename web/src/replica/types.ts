@@ -115,6 +115,13 @@ export type LogEvent = {
   payload: any
 }
 
+/** How two issues are linked. `from <kind> to`: `from` blocks `to`; `from` is a sub-issue of `to` (`parent`); `from` is a duplicate of `to`; the two relate. */
+export type LinkKind = 'blocks' | 'relates' | 'duplicate_of' | 'parent'
+export type IssueLink = { kind: LinkKind; from: string; to: string }
+
+/** `from`'s description (no `comment_id`) or one of its comments names the issue `to`. */
+export type Mention = { from: string; to: string; comment_id: string | null; actor: string; at: number }
+
 /** The whole read model at one point of the log. */
 export type Replica = {
   /** The seq of the last event applied. */
@@ -125,6 +132,8 @@ export type Replica = {
   labels: string[]
   issues: Record<string, Issue>
   requests: Record<string, AgentRequest>
+  links: IssueLink[]
+  mentions: Mention[]
   /** What happened to each issue, oldest first, reorders left out. Filled as issues are opened and as events arrive. */
   history: Record<string, LogEvent[]>
 }
@@ -138,6 +147,8 @@ export type Snapshot = {
   labels: string[]
   issues: Issue[]
   requests?: ServerRequest[]
+  links?: IssueLink[]
+  mentions?: Mention[]
 }
 
 /** A request as the server reads it. */
@@ -164,5 +175,7 @@ export const EMPTY_REPLICA: Replica = {
   labels: [],
   issues: {},
   requests: {},
+  links: [],
+  mentions: [],
   history: {},
 }

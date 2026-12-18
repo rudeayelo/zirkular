@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    EpicId, Kind, MemberId, ProjectId, ReleaseReason, RequestKind, RequestOption, Status,
+    EpicId, Kind, LinkKind, MemberId, ProjectId, ReleaseReason, RequestKind, RequestOption, Status,
 };
 
 pub const MEMBER_JOINED: &str = "member.joined";
@@ -27,6 +27,8 @@ pub const ISSUE_RESUMED: &str = "issue.resumed";
 pub const ISSUE_DELETED: &str = "issue.deleted";
 pub const ISSUE_CLAIMED: &str = "issue.claimed";
 pub const ISSUE_RELEASED: &str = "issue.released";
+pub const ISSUE_LINKED: &str = "issue.linked";
+pub const ISSUE_UNLINKED: &str = "issue.unlinked";
 pub const ISSUE_TEXT_SETTLED: &str = "issue.text_settled";
 pub const COMMENT_CREATED: &str = "comment.created";
 pub const REQUEST_CREATED: &str = "request.created";
@@ -213,6 +215,14 @@ pub struct MemberRevoked {
 /// and the time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuePaused {}
+
+/// A link added or removed. The event is on `from`'s issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLinkChanged {
+    pub kind: LinkKind,
+    pub from: String,
+    pub to: String,
+}
 
 /// What was deleted, so the event reads without the issue, which is gone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

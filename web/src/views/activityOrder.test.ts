@@ -8,16 +8,16 @@ const comment = (at: number): ActivityItem => ({
   ev: { seq: at, at, actor: 'u1', kind: 'comment.created', issue_key: 'ZIR-1', payload: {} } as LogEvent,
 })
 const request = (at: number): ActivityItem => ({ kind: 'request', requestId: 'r1', ev: { seq: at, at, actor: 'u1', kind: 'request.created', issue_key: 'ZIR-1', payload: {} } as LogEvent })
-const link = (at: number) => ({ from: 'ZIR-3', actor: 'u1', at, where: 'comment' as const })
+const link = (at: number) => ({ from: 'ZIR-3', to: 'ZIR-1', comment_id: null, actor: 'u1', at })
 
 describe('orderedActivity', () => {
   const kinds = (order: 'newest' | 'oldest') => orderedActivity([comment(10), request(90)], [link(50)], order).map((i) => i.kind)
 
-  it('puts backlinks among the events at their time, oldest first', () => {
-    expect(kinds('oldest')).toEqual(['comment', 'backlink', 'request'])
+  it('puts mentions among the events at their time, oldest first', () => {
+    expect(kinds('oldest')).toEqual(['comment', 'mention', 'request'])
   })
 
   it('reverses the whole mix when newest comes first', () => {
-    expect(kinds('newest')).toEqual(['request', 'backlink', 'comment'])
+    expect(kinds('newest')).toEqual(['request', 'mention', 'comment'])
   })
 })

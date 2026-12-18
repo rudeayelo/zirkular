@@ -15,7 +15,7 @@ import { NewIssue } from './NewIssue'
 import { DeleteProjectDialog, NewProjectDialog } from './ProjectDialogs'
 import { Palette } from './Palette'
 import { Sidebar, Tabbar } from './Sidebar'
-import { RelationsHost } from '../mock/relations'
+import { CloseHost } from '../views/issue/CloseConfirm'
 
 /** Signed-in frame: sidebar, the page, the tab bar on a phone, and the overlays. */
 export function Shell() {
@@ -54,7 +54,7 @@ export function Shell() {
       <DeleteProjectDialog />
       <NewEpicHost />
       <DeleteEpicHost />
-      <RelationsHost />
+      <CloseHost />
       <MenuHost />
       <ContextMenuHost />
       <Tooltips />

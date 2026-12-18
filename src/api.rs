@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 
 use crate::coalesce;
 use crate::error::{Error, Result};
-use crate::model::{Command, Event, IssueDraft, IssuePatch, Member, Status};
+use crate::model::{Command, Event, IssueDraft, IssuePatch, LinkRef, Member, Status};
+use crate::relations;
 use crate::server::{blocking, json_body, AppState, Auth};
 use crate::store::{AssigneeFilter, Feed, IssueFilter, Snapshot};
 
@@ -374,6 +375,10 @@ struct IssueQuery {
     label: Option<String>,
     /// `true`: an active claim. `false`: none, or a stale one.
     claimed: Option<bool>,
+    /// `true`: some blocker is open. `false`: none is.
+    blocked: Option<bool>,
+    /// The key of a parent: only its sub-issues.
+    parent: Option<String>,
 }
 
 async fn issues(
@@ -430,6 +435,17 @@ async fn issues(
             assignee,
             label,
             claimed: q.claimed,
+            blocked: q.blocked,
+            parent: match &q.parent {
+                Some(p) => Some(
+                    store
+                        .issue(&normalized_key(p))?
+                        .filter(|i| !hidden.issue(&i.key))
+                        .ok_or_else(|| not_found("issue", p))?
+                        .key,
+                ),
+                None => None,
+            },
         })?;
         Ok(found
             .into_iter()
@@ -500,7 +516,7 @@ async fn issue(
 ) -> Result<Json<Value>> {
     let key = normalized_key(&key);
     let store = state.store.clone();
-    let (issue, comments, requests, history) = blocking(move || {
+    let (issue, comments, requests, history, relations) = blocking(move || {
         let hidden = store.hidden_from(&me.id)?;
         let issue = store
             .issue(&key)?
@@ -509,15 +525,20 @@ async fn issue(
         let comments = store.comments(&key)?;
         let requests = store.issue_requests(&key)?;
         let history = coalesce::history(&*store, &key)?;
-        Ok((issue, comments, requests, history))
+        let relations = relations::view(&*store, &issue)?;
+        Ok((issue, comments, requests, history, relations))
     })
     .await?;
-    Ok(Json(json!({
+    let mut page = json!({
         "issue": issue,
         "comments": comments,
         "requests": requests,
         "history": history,
-    })))
+    });
+    if let (Some(page), Value::Object(links)) = (page.as_object_mut(), relations) {
+        page.extend(links);
+    }
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]
@@ -535,6 +556,12 @@ struct IssueChanges {
     epic_id: Option<Option<String>>,
     labels: Option<Vec<String>>,
     pull_requests: Option<PullRequestChanges>,
+    #[serde(default)]
+    add_links: Vec<LinkRef>,
+    #[serde(default)]
+    remove_links: Vec<LinkRef>,
+    #[serde(default)]
+    close_sub_issues: bool,
 }
 
 /// Links to add and to remove, by URL. Adding one that is linked and removing
@@ -579,6 +606,9 @@ async fn update_issue(
         labels: b.labels,
         pull_requests_add: pull_requests.add,
         pull_requests_remove: pull_requests.remove,
+        add_links: b.add_links,
+        remove_links: b.remove_links,
+        close_sub_issues: b.close_sub_issues,
     };
     let events = state
         .apply(
@@ -589,7 +619,18 @@ async fn update_issue(
             },
         )
         .await?;
-    Ok(changed("issue", read_issue(&state, &key).await?, &events))
+    let store = state.store.clone();
+    let (issue, relations) = blocking(move || {
+        let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
+        let relations = relations::view(&*store, &issue)?;
+        Ok((issue, relations))
+    })
+    .await?;
+    let mut answer = changed("issue", issue, &events);
+    if let (Some(fields), Value::Object(links)) = (answer.0.as_object_mut(), relations) {
+        fields.extend(links);
+    }
+    Ok(answer)
 }
 
 #[derive(Deserialize)]

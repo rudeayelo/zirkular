@@ -1060,8 +1060,20 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
                 "update_issue",
                 "PATCH",
                 "",
+                json!({"key": "ZIR-3", "add_links": [{"relation": "blocks", "key": "ZIR-2"}, {"relation": "parent", "key": "ZIR-1"}]}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
                 json!({"key": "ZIR-2", "pull_requests": {"add": ["https://github.com/o/r/pull/12"],
                     "remove": ["https://github.com/o/r/pull/13"]}}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-1", "status": "done", "close_sub_issues": true}),
             ),
             // Rejected, and the same way by both:
             (
@@ -1069,6 +1081,12 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
                 "PATCH",
                 "",
                 json!({"key": "ZIR-2", "pull_requests": {"add": ["soon"]}}),
+            ),
+            (
+                "update_issue",
+                "PATCH",
+                "",
+                json!({"key": "ZIR-2", "add_links": [{"relation": "blocks", "key": "ZIR-3"}]}),
             ),
             (
                 "update_issue",
@@ -1137,7 +1155,9 @@ async fn mcp_and_rest_leave_the_same_state_and_errors() {
             })
             .collect();
         let (_, detail) = server.rest(&forge, "GET", "/api/issues/ZIR-2", None).await;
+        let blocked_by = detail["blocked_by"].clone();
         let mut issue = detail["issue"].clone();
+        issue["blocked_by"] = blocked_by;
         for volatile in [
             "created_at",
             "updated_at",

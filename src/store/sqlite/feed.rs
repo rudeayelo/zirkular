@@ -2,7 +2,7 @@
 
 use rusqlite::{params, Connection};
 
-use super::{event_from_row, member_from_row, read, EVENT_COLUMNS, MEMBER_COLUMNS};
+use super::{event_from_row, links, member_from_row, read, EVENT_COLUMNS, MEMBER_COLUMNS};
 use crate::error::Result;
 use crate::events;
 use crate::model::{Event, Kind, Member};
@@ -121,6 +121,8 @@ pub fn snapshot(conn: &Connection) -> Result<Snapshot> {
         issues: read::issues(conn, &IssueFilter::default())?,
         comments: read::comments(conn, None)?,
         requests: read::requests(conn, &RequestFilter::default())?,
+        links: links::links(conn)?,
+        mentions: links::mentions(conn)?,
     })
 }
 

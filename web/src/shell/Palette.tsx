@@ -8,7 +8,7 @@ import { paletteResults, type Command } from './paletteItems'
 import { path } from './routes'
 import { startEditing } from '../editor/editing'
 import { openNewEpic } from './epics'
-import { startSubIssue } from '../mock/relations'
+import { startSubIssue } from '../views/issue/SubIssues'
 import { removeIssue } from '../views/removeIssue'
 import { requestNewIssue } from './Topbar'
 

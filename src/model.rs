@@ -509,6 +509,85 @@ pub struct IssueDraft {
     pub labels: Vec<String>,
 }
 
+/// How two issues are linked. `from <kind> to`: `from` blocks `to`; `from` is a
+/// sub-issue of `to` (`parent`); `from` is a duplicate of `to`; the two relate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkKind {
+    Blocks,
+    Relates,
+    DuplicateOf,
+    Parent,
+}
+
+impl LinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Blocks => "blocks",
+            LinkKind::Relates => "relates",
+            LinkKind::DuplicateOf => "duplicate_of",
+            LinkKind::Parent => "parent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<LinkKind> {
+        [
+            LinkKind::Blocks,
+            LinkKind::Relates,
+            LinkKind::DuplicateOf,
+            LinkKind::Parent,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == s)
+    }
+}
+
+/// One link between two issues of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IssueLink {
+    pub kind: LinkKind,
+    pub from: IssueKey,
+    pub to: IssueKey,
+}
+
+/// A link as one issue names it: what the other issue is to this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    /// This issue blocks the other.
+    Blocks,
+    /// The other issue blocks this one.
+    BlockedBy,
+    Relates,
+    /// This issue is a duplicate of the other.
+    DuplicateOf,
+    /// The other issue is this one's parent.
+    Parent,
+    /// The other issue is a sub-issue of this one.
+    SubIssue,
+}
+
+/// A link to add or remove, named from the issue being updated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRef {
+    pub relation: Relation,
+    /// The other issue.
+    pub key: IssueKey,
+}
+
+/// An issue key named in the text of another issue (its description) or in a
+/// comment of it: the backlink the target shows as "mentioned in".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    /// The issue whose text names `to`.
+    pub from: IssueKey,
+    pub to: IssueKey,
+    /// The comment that names it, or `None` for the description.
+    pub comment_id: Option<String>,
+    pub actor: MemberId,
+    pub at: i64,
+}
+
 /// Changes to an issue. `None` leaves a field alone; for the two nullable
 /// fields, `Some(None)` clears it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -523,6 +602,11 @@ pub struct IssuePatch {
     /// Pull request links to add, then to remove, as given (not yet normalised).
     pub pull_requests_add: Vec<String>,
     pub pull_requests_remove: Vec<String>,
+    pub add_links: Vec<LinkRef>,
+    pub remove_links: Vec<LinkRef>,
+    /// With a status of Done or Canceled: close the open sub-issues too, except
+    /// those the actor may not move (an agent's).
+    pub close_sub_issues: bool,
 }
 
 /// Who issues a command.

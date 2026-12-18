@@ -5,8 +5,8 @@ pub mod sqlite;
 
 use crate::error::Result;
 use crate::model::{
-    Code, CodeKind, Comment, Effect, Epic, Event, Issue, LaneEntry, Member, MemberId, NewEvent,
-    Project, ProjectId, Request, RequestState, Status,
+    Code, CodeKind, Comment, Effect, Epic, Event, Issue, IssueLink, LaneEntry, Member, MemberId,
+    Mention, NewEvent, Project, ProjectId, Request, RequestState, Status,
 };
 
 pub use sqlite::SqliteStore;
@@ -28,6 +28,8 @@ pub trait Tx {
     fn issue(&mut self, key: &str) -> Result<Option<Issue>>;
     /// Issues in board order, as `Store::issues`.
     fn issues_where(&mut self, filter: &IssueFilter) -> Result<Vec<Issue>>;
+    /// The links an issue is in, either way round.
+    fn issue_links(&mut self, key: &str) -> Result<Vec<IssueLink>>;
     fn request(&mut self, id: &str) -> Result<Option<Request>>;
     /// A one-time code of this kind, found by the hash of its plaintext.
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>>;
@@ -71,6 +73,10 @@ pub trait Store: Send + Sync + 'static {
     fn labels(&self) -> Result<Vec<String>>;
 
     fn issue(&self, key: &str) -> Result<Option<Issue>>;
+    /// The links an issue is in, either way round.
+    fn issue_links(&self, key: &str) -> Result<Vec<IssueLink>>;
+    /// The places that name this issue, oldest first.
+    fn issue_mentions(&self, key: &str) -> Result<Vec<Mention>>;
     /// In board order: by project, then status, then rank.
     fn issues(&self, filter: &IssueFilter) -> Result<Vec<Issue>>;
     fn request(&self, id: &str) -> Result<Option<Request>>;
@@ -167,6 +173,8 @@ pub struct Snapshot {
     pub issues: Vec<Issue>,
     pub comments: Vec<Comment>,
     pub requests: Vec<Request>,
+    pub links: Vec<IssueLink>,
+    pub mentions: Vec<Mention>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -178,6 +186,10 @@ pub struct IssueFilter {
     pub label: Option<String>,
     /// `Some(true)`: has an active claim. `Some(false)`: none, or a stale one.
     pub claimed: Option<bool>,
+    /// `Some(true)`: some blocker is still open. `Some(false)`: none is.
+    pub blocked: Option<bool>,
+    /// The sub-issues of this issue key.
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

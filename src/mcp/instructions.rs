@@ -25,7 +25,7 @@ const ERRORS: &str = "Errors come back as tool errors whose text is JSON: `{\"er
 Codes: `unauthenticated`, `human_only`, `forbidden`, `not_found`, `invalid` (also a bad or unknown argument: fix the call), `unprocessable`, `conflict`, \
 `claimed` (someone else holds the claim; the error has `holder`), `owned` (the issue is assigned to another agent), `too_large`, `internal`.";
 
-const GUIDE: [Line; 17] = [
+const GUIDE: [Line; 19] = [
     line(
         &["get_workspace"],
         "Start with `get_workspace`: `me` is your member id (others mention you as `@{me}`), and it lists projects, members and labels. Add `project` to get its epics.",
@@ -53,6 +53,16 @@ Every event has `seq`, `at`, `actor`, `kind`, `issue_key` and `payload`. Kinds: 
     line(
         &["get_issue"],
         "Read an issue with `get_issue` before you work on it: its comments, its requests with their answers, and its history.",
+    ),
+    line(
+        &["get_issue"],
+        "`get_issue` also gives the links: `parent`, `sub_issues`, `blocks`, `blocked_by`, `related`, `duplicate_of`, and `mentioned_in` (issues whose text names this key). \
+`blocked: true` means a blocker is not Done or Canceled: do not start an issue that is blocked.",
+    ),
+    line(
+        &["update_issue"],
+        "Link issues with `update_issue`, which answers with the issue and its links: `add_links` and `remove_links` take `{relation, key}` (blocks, blocked_by, relates, duplicate_of, parent, sub_issue) inside one project, with one level of sub-issues and no cycles. \
+`duplicate_of` cancels the issue. Closing a parent with `close_sub_issues: true` closes its open sub-issues too, but not an agent's. `list_issues` takes `blocked` and `parent`: the issues you may start are `{status: \"todo\", blocked: false}`.",
     ),
     line(
         &["get_issue"],

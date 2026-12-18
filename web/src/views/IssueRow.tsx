@@ -14,7 +14,7 @@ import { useUi } from '../ui/state'
 import { abs, shortDate, useNow } from '../ui/time'
 import { ALL_LANE, canceledKey, doneKey } from './board/lanes'
 import { ClaimDot } from './Claim'
-import { ParentCrumb, RelationMarks } from '../mock/relations/RelationMarks'
+import { ParentCrumb, RelationMarks } from './issue/RelationMarks'
 
 /** A button that opens a property menu and swallows the click so the row does not open. */
 export function MenuButton({

@@ -121,6 +121,12 @@ struct ListIssuesArgs {
     /// `true`: someone handles it now. `false`: free (no claim, or a stale one).
     #[serde(skip_serializing_if = "Option::is_none")]
     claimed: Option<bool>,
+    /// `true`: some blocker is still open. `false`: none is. Done and canceled issues count as not blocked: add `status` for open work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<bool>,
+    /// An issue key: only its sub-issues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
     /// Most issues to return, 1 to 500 (default 100). `total` says how many match.
     #[serde(skip_serializing)]
     limit: Option<usize>,
@@ -258,6 +264,15 @@ struct UpdateIssueArgs {
     /// Pull request URLs to link (`add`) or unlink (`remove`). Link the PR when you open one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pull_requests: Option<PullRequestChanges>,
+    /// Links to add. A link already there changes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    add_links: Option<Vec<LinkArg>>,
+    /// Links to remove.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remove_links: Option<Vec<LinkArg>>,
+    /// With a `status` of done or canceled: close the open sub-issues too (an agent's stay open).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    close_sub_issues: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -266,6 +281,30 @@ struct PullRequestChanges {
     add: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     remove: Vec<String>,
+}
+
+/// What `key` is to the issue you update.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RelationArg {
+    Blocks,
+    BlockedBy,
+    Relates,
+    /// The updated issue is a duplicate of `key` and is canceled.
+    DuplicateOf,
+    /// `key` is the parent of the updated issue.
+    Parent,
+    /// `key` is a sub-issue of the updated issue.
+    SubIssue,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LinkArg {
+    /// What `key` is to the updated issue: it blocks, is blocked by, relates to, is duplicated by... see the values.
+    relation: RelationArg,
+    /// The other issue, in the same project.
+    key: String,
 }
 
 /// Absent stays `None`; a present `null` becomes `Some(None)`.
@@ -542,7 +581,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "One issue with its `comments`, its `requests` (with their answers) and its `history`. `paused: true` means stop. Read it before you work.",
+        description = "One issue with its `comments`, `requests` (with answers), `history` and links. `paused: true` means stop. Read it before you work.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_issue(

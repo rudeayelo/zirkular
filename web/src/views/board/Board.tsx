@@ -11,7 +11,7 @@ import { Av, AvById, useMember } from '../../ui/people'
 import { useUi } from '../../ui/state'
 import { abs, shortDate, useNow } from '../../ui/time'
 import { MenuButton, PausedMark, WaitingMark } from '../IssueRow'
-import { ParentCrumb, RelationMarks, useHasMarks } from '../../mock/relations/RelationMarks'
+import { ParentCrumb, RelationMarks, useHasMarks } from '../issue/RelationMarks'
 import { BOARD_COLUMNS, canceledKey, doneKey, laneDefs, laneKey, type Grouping, type Lane } from './lanes'
 
 /** Done sits narrow until opened; the gaps and the padding the grid adds are the prototype's. */

@@ -192,6 +192,13 @@ pub fn issues(conn: &Connection, filter: &IssueFilter) -> Result<Vec<Issue>> {
                 (SELECT 1 FROM issue_labels l WHERE l.issue_key = i.key AND l.label = ?6))
            AND (?7 IS NULL
                 OR ?7 = (i.claim_member IS NOT NULL AND i.claim_expires_at > ?8))
+           AND (?9 IS NULL OR ?9 = EXISTS
+                (SELECT 1 FROM issue_links k JOIN issues b ON b.key = k.from_key
+                 WHERE k.kind = 'blocks' AND k.to_key = i.key
+                   AND b.status NOT IN ('done', 'canceled')))
+           AND (?10 IS NULL OR EXISTS
+                (SELECT 1 FROM issue_links k
+                 WHERE k.kind = 'parent' AND k.to_key = ?10 AND k.from_key = i.key))
          ORDER BY p.created_at, p.id,
            CASE i.status WHEN 'backlog' THEN 0 WHEN 'todo' THEN 1 WHEN 'in_progress' THEN 2
              WHEN 'in_review' THEN 3 WHEN 'done' THEN 4 ELSE 5 END,
@@ -207,7 +214,9 @@ pub fn issues(conn: &Connection, filter: &IssueFilter) -> Result<Vec<Issue>> {
             assignee,
             filter.label,
             filter.claimed,
-            crate::now_ms()
+            crate::now_ms(),
+            filter.blocked,
+            filter.parent
         ],
         issue_from_row,
     )?;

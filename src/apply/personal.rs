@@ -16,7 +16,7 @@ use super::{decide_command, Decision, Who};
 use crate::error::{Error, Result};
 use crate::events::{self, Delta, IssueReleased, IssueUpdated, MemberJoined, ProjectAgent};
 use crate::model::{
-    Code, CodeKind, Command, Effect, Epic, Event, Issue, Kind, LaneEntry, Member, NewEvent,
+    Code, CodeKind, Command, Effect, Epic, Event, Issue, IssueLink, Kind, LaneEntry, Member, NewEvent,
     Project, ReleaseReason, Request, Status, SYSTEM_ACTOR,
 };
 use crate::store::{Hidden, IssueFilter, Tx};
@@ -319,6 +319,12 @@ impl Tx for Masked<'_> {
             .into_iter()
             .filter(|i| !self.hidden.issue(&i.key))
             .collect())
+    }
+    fn issue_links(&mut self, key: &str) -> Result<Vec<IssueLink>> {
+        if self.hidden.issue(key) {
+            return Ok(vec![]);
+        }
+        self.tx.issue_links(key)
     }
     fn events_of_kinds_since(&mut self, kinds: &[&str], since: i64) -> Result<Vec<Event>> {
         self.tx.events_of_kinds_since(kinds, since)

@@ -8,7 +8,7 @@ import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
 import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
 import { assignablePeople } from '../replica/personal'
-import { parentMenuConfig } from '../mock/relations/parentMenu'
+import { parentMenuConfig } from '../views/issue/parentMenu'
 import { createEpicFor } from './epics'
 
 export type IssueMenuKind = 'status' | 'assignee' | 'epic' | 'labels' | 'parent'

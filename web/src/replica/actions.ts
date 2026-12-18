@@ -38,7 +38,7 @@ function refusedAsOwned(issue: Issue, status: Status | undefined): boolean {
 }
 
 /**
- * A seam for mocks (web/src/mock): they may take a status change over to ask first.
+ * A seam: a feature may take a status change over to ask first (closing a parent with open sub-issues).
  * Returns true when it did, and then nothing is sent from here.
  */
 export const statusGate: { current: ((key: string, status: Status) => boolean) | null } = { current: null }
