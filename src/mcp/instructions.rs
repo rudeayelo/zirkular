@@ -25,10 +25,15 @@ const ERRORS: &str = "Errors come back as tool errors whose text is JSON: `{\"er
 Codes: `unauthenticated`, `human_only`, `forbidden`, `not_found`, `invalid` (also a bad or unknown argument: fix the call), `unprocessable`, `conflict`, \
 `claimed` (someone else holds the claim; the error has `holder`), `owned` (the issue is assigned to another agent), `too_large`, `internal`.";
 
-const GUIDE: [Line; 15] = [
+const GUIDE: [Line; 16] = [
     line(
         &["get_workspace"],
         "Start with `get_workspace`: `me` is your member id (others mention you as `@{me}`), and it lists projects, members and labels. Add `project` to get its epics.",
+    ),
+    line(
+        &["get_workspace", "update_project"],
+        "Every member has a personal project (`owner_id` is set, the name is the member's first name). Only its owner and the agents the owner invited (`agents`) can see it or anything in it; to anyone else it does not exist (`not_found`). \
+If you own one, `update_project` with `invite` or `remove` (agent member ids) controls who gets in. It cannot be deleted. Only you or an invited agent can be assigned issues in it.",
     ),
     line(
         &["get_feed"],

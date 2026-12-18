@@ -144,7 +144,11 @@ struct UpdateProjectArgs {
     /// Project id or key.
     project: String,
     /// The new name.
-    name: String,
+    name: Option<String>,
+    /// Agents (member ids) to let into a personal project. Owner only.
+    invite: Option<Vec<String>>,
+    /// Agents (member ids) to take out of a personal project. Owner only.
+    remove: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -408,7 +412,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Rename a project (id or key). Its key stays the same.",
+        description = "Rename a project (id or key); its key stays the same. In a personal project you own, `invite` or `remove` agents by member id: only you and the agents you invite can see it.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -422,7 +426,11 @@ impl Zirkular {
         Parameters(args): Parameters<UpdateProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = format!("/api/projects/{}", segment(&args.project));
-        let body = json!({"name": args.name});
+        let body = json!({
+            "name": args.name,
+            "invite": args.invite.unwrap_or_default(),
+            "remove": args.remove.unwrap_or_default(),
+        });
         self.rest(&ctx, Method::PATCH, path, Some(body)).await
     }
 

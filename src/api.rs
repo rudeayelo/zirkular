@@ -149,6 +149,12 @@ async fn create_project(
 #[serde(deny_unknown_fields)]
 struct Renamed {
     name: Option<String>,
+    /// Agents to invite to a personal project (member ids). Owner only.
+    #[serde(default)]
+    invite: Vec<String>,
+    /// Agents to remove from it.
+    #[serde(default)]
+    remove: Vec<String>,
 }
 
 async fn update_project(
@@ -157,8 +163,12 @@ async fn update_project(
     Path(id): Path<String>,
     body: Body<Renamed>,
 ) -> Result<Json<Value>> {
-    let Renamed { name } = json_body(body)?;
-    let events = state
+    let Renamed {
+        name,
+        invite,
+        remove,
+    } = json_body(body)?;
+    let mut events = state
         .apply(
             &me,
             Command::UpdateProject {
@@ -167,6 +177,25 @@ async fn update_project(
             },
         )
         .await?;
+    // The agents of a personal project, one command each, in this order.
+    let project_id = read_project(&state, &me.id, &id).await?.id;
+    let agents = invite
+        .into_iter()
+        .map(|member| Command::InviteProjectAgent {
+            project_id: project_id.clone(),
+            member,
+        })
+        .chain(
+            remove
+                .into_iter()
+                .map(|member| Command::RemoveProjectAgent {
+                    project_id: project_id.clone(),
+                    member,
+                }),
+        );
+    for command in agents {
+        events.extend(state.apply(&me, command).await?);
+    }
     let project = read_project(&state, &me.id, &id).await?;
     Ok(changed("project", project, &events))
 }
