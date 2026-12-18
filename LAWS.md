@@ -35,6 +35,10 @@ Rules that no change may break. Each law has a property test in
     trace in any projection, and its key stays taken. A deleted epic leaves the
     projection and its issues stay, without an epic: each leaves it by its own
     `issue.updated`, in the same command as `epic.deleted`.
+    Issue links stay inside one project, never point at themselves, hold one
+    link per pair, give a sub-issue one parent and no sub-issues of its own,
+    and never make the blockers loop. A deleted issue or project leaves no
+    link or mention behind.
 12. **Claims.** An issue has at most one active claim. A claim never outlives
     its issue's Done, Canceled or deletion, and claiming changes nothing but the
     claim: not the assignee, status, rank or `updated_at`. The read model shows
