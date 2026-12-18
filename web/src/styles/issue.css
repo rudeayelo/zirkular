@@ -53,12 +53,15 @@
 .send:disabled{background:var(--hover);color:var(--t4);cursor:default}
 .send:focus-visible{outline:2px solid #8e8e98;outline-offset:2px}
 
-.menu.mmention:not(.msheet){width:320px}
+.menu.mmention:not(.msheet){width:420px}
+.menu.mmention{max-width:calc(100vw - 16px)}
+@media (max-width:760px){.menu.mmention .mi{height:44px;font-size:15px}}
 /* ── what the editor and the static text both can say ── */
-.mention.issue-ref{max-width:100%;gap:6px}
+.mention.issue-ref{max-width:100%;gap:6px;align-items:center;vertical-align:baseline;border:1px solid var(--line);border-radius:7px;padding:0 7px 0 5px;margin:0 1px;line-height:20px;background:var(--bg)}
+.mention.issue-ref:hover{background:var(--hover)}
 .issue-ref .st{align-self:center}
 .issue-ref-key{color:var(--t3);font-weight:500}
-.issue-ref-title{min-width:0;max-width:36ch;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--t2)}
+.issue-ref-title{min-width:0;max-width:28ch;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--t2)}
 :is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"],.md-tasks{list-style:none;padding-left:2px}
 :is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"] li,.md-tasks li{display:flex;align-items:flex-start;gap:8px}
 :is(.ed-desc,.ed-comment) .ProseMirror ul[data-type="taskList"] li > label,.md-tasks li > input{flex:none;margin-top:5px;user-select:none}
@@ -83,4 +86,4 @@
 }
 @media (prefers-reduced-motion:reduce){.composer-box,.send{transition:none}}
 .crumb-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
-@media (max-width:760px){.crumb .crumb-proj{max-width:42vw}}
+@media (max-width:760px){.crumb .crumb-proj{max-width:42vw}.issue-ref-title{max-width:18ch}}

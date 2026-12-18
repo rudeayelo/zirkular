@@ -45,18 +45,22 @@ export const ISSUE_ID_PREFIX = 'issue:'
 export const MENTION_MAX_ITEMS = 12
 
 /** `@` lists people and agents, then issues, found by key or by title. */
-export const mentionItems = (r: Replica): MenuItem[] => [
-  ...[...activeMembers(r, 'human'), ...activeMembers(r, 'agent')].map((m) => ({
-    id: m.id,
-    label: m.short,
-    lead: <Av member={m} size="s16" />,
-    hint: m.kind === 'agent' ? 'Agent' : '',
-    group: PEOPLE_GROUP,
-  })),
-  ...Object.values(r.issues)
-    .sort((a, b) => b.updated_at - a.updated_at)
-    .map((i) => ({ id: ISSUE_ID_PREFIX + i.key, label: `${i.key} ${i.title}`, lead: <StatusIcon status={i.status} />, group: ISSUES_GROUP })),
-]
+export const mentionItems = (r: Replica): MenuItem[] => {
+  const people = [...activeMembers(r, 'human'), ...activeMembers(r, 'agent')]
+  return [
+    ...people.map((m) => ({
+      id: m.id,
+      // Two people with the same short name show their full names, so the list can tell them apart.
+      label: people.filter((p) => p.short === m.short).length > 1 ? m.name : m.short,
+      lead: <Av member={m} size="s16" />,
+      hint: m.kind === 'agent' ? 'Agent' : '',
+      group: PEOPLE_GROUP,
+    })),
+    ...Object.values(r.issues)
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .map((i) => ({ id: ISSUE_ID_PREFIX + i.key, label: `${i.key} ${i.title}`, lead: <StatusIcon status={i.status} />, group: ISSUES_GROUP })),
+  ]
+}
 
 export const epicItems = (r: Replica, projectId: string): MenuItem[] => [
   { id: NONE, label: 'No epic', lead: <Icon name="x" size="sm" /> },

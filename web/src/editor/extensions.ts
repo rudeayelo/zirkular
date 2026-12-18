@@ -6,7 +6,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { Placeholder } from '@tiptap/extensions'
 import StarterKit from '@tiptap/starter-kit'
 import { DESCRIPTION_PLACEHOLDER } from './placeholder'
-import { typedLink, type TypedLink } from './links'
+import { checklistMarker, typedLink, type TypedLink } from './links'
 
 export const MENTION_NODE = 'mention'
 const HEADING_LEVELS: (1 | 2 | 3 | 4)[] = [1, 2, 3, 4]
@@ -86,6 +86,29 @@ const issueMentionNode = (knownIssue: (key: string) => boolean) =>
     },
   })
 
+const BULLET_ITEM = 'listItem'
+const TASK_ITEM = 'taskItem'
+
+/** Typing `[ ] ` at the start of a bullet turns that item into a checklist item. */
+const ChecklistFromBullet = Extension.create({
+  name: 'checklistFromBullet',
+  addInputRules() {
+    return [
+      new InputRule({
+        find: (before) => {
+          const marker = checklistMarker(before)
+          return marker && { index: 0, text: before, data: marker }
+        },
+        handler: ({ state, range, match, chain }) => {
+          if (state.selection.$from.node(-1).type.name !== BULLET_ITEM) return null
+          const { checked } = (match as unknown as { data: { checked: boolean } }).data
+          chain().deleteRange(range).toggleTaskList().updateAttributes(TASK_ITEM, { checked }).run()
+        },
+      }),
+    ]
+  },
+})
+
 const CODE_BLOCK = 'codeBlock'
 
 /** The language of a code block, as `data-language` on the block so the page can label it. No highlighting. */
@@ -134,11 +157,14 @@ export const descriptionExtensions = ({ knownIssue = () => true, placeholder = D
     heading: { levels: HEADING_LEVELS },
     strike: false,
     underline: false,
+    // No empty paragraph kept after a list or a code block: it only adds blank space at the end.
+    trailingNode: false,
     link: { openOnClick: false, autolink: true, HTMLAttributes: { target: '_blank', rel: 'noreferrer noopener' } },
   }),
   Markdown,
   TaskList,
   TaskItem.configure({ nested: false }),
+  ChecklistFromBullet,
   MentionNode,
   issueMentionNode(knownIssue),
   TypedLinks,

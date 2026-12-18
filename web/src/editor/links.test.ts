@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isBareUrl, typedLink } from './links'
+import { checklistMarker, isBareUrl, typedLink } from './links'
 
 describe('typedLink', () => {
   it('finds the link that ends at the caret, and how much text it takes', () => {
@@ -28,5 +28,20 @@ describe('isBareUrl', () => {
     ['example.com', false],
   ])('%j -> %s', (text, expected) => {
     expect(isBareUrl(text)).toBe(expected)
+  })
+})
+
+describe('checklistMarker', () => {
+  it('reads "[ ] " and "[x] " as an unchecked and a checked item', () => {
+    expect(checklistMarker('[ ] ')).toEqual({ checked: false })
+    expect(checklistMarker('[] ')).toEqual({ checked: false })
+    expect(checklistMarker('[x] ')).toEqual({ checked: true })
+    expect(checklistMarker('[X] ')).toEqual({ checked: true })
+  })
+
+  it('only counts at the very start of the item', () => {
+    expect(checklistMarker('see [ ] ')).toBeNull()
+    expect(checklistMarker('[ ]')).toBeNull()
+    expect(checklistMarker('[ ] more')).toBeNull()
   })
 })

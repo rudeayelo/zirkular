@@ -117,7 +117,7 @@ export function MenuHost() {
 function MenuView({ menu }: { menu: OpenMenu }) {
   const ref = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null)
+  const [pos, setPos] = useState<{ left: number; top: number; bottom: number; up: boolean } | null>(null)
   const sheet = isMobile() && menu.kind !== 'mention'
   const items = filterItems(menu, menu.q)
   const active = Math.min(menu.active, Math.max(0, items.length - 1))
@@ -134,7 +134,8 @@ function MenuView({ menu }: { menu: OpenMenu }) {
       top = r.top - h - 6
       up = true
     }
-    setPos({ left, top: Math.max(8, Math.min(top, window.innerHeight - h - 8)), up })
+    // A menu above its anchor hangs from the anchor by its bottom edge, so it stays next to the caret as a filter shortens it.
+    setPos({ left, top: Math.max(8, Math.min(top, window.innerHeight - h - 8)), bottom: window.innerHeight - r.top + 6, up })
   }, [menu.anchor, sheet])
 
   useEffect(() => {
@@ -223,7 +224,7 @@ function MenuView({ menu }: { menu: OpenMenu }) {
         className={cls}
         role="dialog"
         aria-label={menu.title}
-        style={sheet ? undefined : { left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
+        style={sheet ? undefined : pos?.up ? { left: pos.left, bottom: pos.bottom } : { left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
       >
         {sheet && <div className="msheet-h">{menu.title}</div>}
         {menu.search !== false && menu.kind !== 'mention' && (

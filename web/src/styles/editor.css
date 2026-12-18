@@ -4,7 +4,7 @@
 .issue h1.issue-title{margin-bottom:12px}
 .issue-title textarea{display:block;width:100%;margin:0;padding:0;border:0;background:none;font:inherit;letter-spacing:inherit;line-height:inherit;color:inherit;text-wrap:inherit;resize:none;overflow:hidden;outline:0;caret-color:var(--t1)}
 :is(.ed-desc,.ed-comment) .ProseMirror{outline:0;caret-color:var(--t1);min-height:1.65em}
-:is(.ed-desc,.ed-comment) .ProseMirror > :last-child{margin-bottom:10px}
+:is(.ed-desc,.ed-comment) .ProseMirror > :last-child{margin-bottom:0}
 :is(.ed-desc,.ed-comment) .ProseMirror p.is-editor-empty:first-child::before{content:attr(data-placeholder);float:left;height:0;color:var(--t3);pointer-events:none}
 :is(.ed-desc,.ed-comment) .ProseMirror :is(h1,h2,h3,h4){margin:12px 0 4px;font-size:inherit;line-height:inherit;font-weight:600;letter-spacing:0;color:var(--t1)}
 :is(.ed-desc,.ed-comment) .ProseMirror :is(ul,ol){margin:0 0 10px;padding-left:20px}
