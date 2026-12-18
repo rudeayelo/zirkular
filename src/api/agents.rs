@@ -308,7 +308,17 @@ async fn requests(
             .transpose()?,
     };
     let store = state.store.clone();
-    Ok(Json(blocking(move || store.requests(&filter)).await?))
+    Ok(Json(
+        blocking(move || {
+            let hidden = store.hidden_from(&me.id)?;
+            Ok(store
+                .requests(&filter)?
+                .into_iter()
+                .filter(|r| !hidden.issue(&r.issue_key))
+                .collect::<Vec<_>>())
+        })
+        .await?,
+    ))
 }
 
 #[derive(Deserialize)]

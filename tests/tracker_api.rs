@@ -221,7 +221,8 @@ async fn projects_epics_and_labels_can_be_created_and_listed() {
     assert_eq!(labels, json!(["Bug"]));
 
     let (_, projects) = c.get("/api/projects").await;
-    assert_eq!(projects.as_array().unwrap().len(), 1);
+    // The new project, and the personal one of whoever created it.
+    assert_eq!(projects.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -597,7 +598,8 @@ async fn the_snapshot_holds_the_whole_replica_and_the_seq_it_is_at() {
     assert!(feed["next"].as_i64().unwrap() >= snapshot["seq"].as_i64().unwrap());
     for (field, len) in [
         ("members", 1),
-        ("projects", 1),
+        // The project, and the personal one of each of the members.
+        ("projects", 2),
         ("issues", 1),
         ("comments", 1),
         ("epics", 0),
@@ -705,7 +707,8 @@ async fn a_human_deletes_a_project_with_everything_in_it_and_its_key_is_never_re
         StatusCode::NOT_FOUND
     );
     let (_, snapshot) = ana.get("/api/snapshot").await;
-    assert_eq!(snapshot["projects"].as_array().unwrap().len(), 1);
+    // The project that is left, and Ana's personal one.
+    assert_eq!(snapshot["projects"].as_array().unwrap().len(), 2);
     assert_eq!(snapshot["issues"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["issues"][0]["key"], keeper);
     assert!(snapshot["comments"].as_array().unwrap().is_empty());
@@ -802,9 +805,10 @@ async fn an_agent_cannot_delete_a_project() {
     let (status, body) = agent.call("DELETE", "/api/projects/ZIR", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(error_code(&body), "human_only");
+    // The shared project and the agent's own personal one; Ana's stays hidden.
     assert_eq!(
         agent.get("/api/projects").await.1.as_array().unwrap().len(),
-        1
+        2
     );
 }
 

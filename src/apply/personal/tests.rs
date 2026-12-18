@@ -476,7 +476,10 @@ fn a_removed_agent_is_told_so_and_then_sees_nothing_more_of_the_project() {
         T0,
     )
     .unwrap();
-    let (events, _) = team.store.events_after_for(&team.bot, 0, usize::MAX).unwrap();
+    let (events, _) = team
+        .store
+        .events_after_for(&team.bot, 0, usize::MAX)
+        .unwrap();
     let in_project: Vec<_> = events
         .iter()
         .filter(|e| e.issue_key.as_deref() == Some(&key) || e.payload["id"] == project.id.as_str())

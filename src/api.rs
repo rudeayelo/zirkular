@@ -111,9 +111,18 @@ async fn members(_auth: Auth, State(state): State<AppState>) -> Result<Json<Vec<
 
 // ---- projects and epics ----
 
-async fn projects(_auth: Auth, State(state): State<AppState>) -> Result<Json<Value>> {
+async fn projects(Auth(me): Auth, State(state): State<AppState>) -> Result<Json<Value>> {
     let store = state.store.clone();
-    Ok(Json(json!(blocking(move || store.projects()).await?)))
+    let found = blocking(move || {
+        let hidden = store.hidden_from(&me.id)?;
+        Ok(store
+            .projects()?
+            .into_iter()
+            .filter(|p| !hidden.project(&p.id))
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    Ok(Json(json!(found)))
 }
 
 #[derive(Deserialize)]
@@ -132,7 +141,7 @@ async fn create_project(
     let events = state
         .apply(&me, Command::CreateProject { key, name })
         .await?;
-    let project = read_project(&state, &payload_id(&events)?).await?;
+    let project = read_project(&state, &me.id, &payload_id(&events)?).await?;
     Ok(written("project", project, &events))
 }
 
@@ -158,7 +167,7 @@ async fn update_project(
             },
         )
         .await?;
-    let project = read_project(&state, &id).await?;
+    let project = read_project(&state, &me.id, &id).await?;
     Ok(changed("project", project, &events))
 }
 
@@ -171,30 +180,41 @@ async fn delete_project(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A project by id or key.
-async fn read_project(state: &AppState, id_or_key: &str) -> Result<crate::model::Project> {
+/// A project by id or key. One the viewer cannot see is not found.
+async fn read_project(
+    state: &AppState,
+    viewer: &str,
+    id_or_key: &str,
+) -> Result<crate::model::Project> {
     let store = state.store.clone();
     let id_or_key = id_or_key.to_string();
-    blocking(move || {
-        store
-            .project_by_id(&id_or_key)?
-            .or(store.project_by_key(&normalized_key(&id_or_key))?)
-            .ok_or_else(|| not_found("project", &id_or_key))
-    })
-    .await
+    let viewer = viewer.to_string();
+    blocking(move || visible_project(&*store, &viewer, &id_or_key)).await
+}
+
+/// A project by id or key, as the viewer sees it: a personal project they
+/// are not in answers like one that does not exist.
+fn visible_project(
+    store: &dyn crate::store::Store,
+    viewer: &str,
+    id_or_key: &str,
+) -> Result<crate::model::Project> {
+    let hidden = store.hidden_from(viewer)?;
+    store
+        .project_by_id(id_or_key)?
+        .or(store.project_by_key(&normalized_key(id_or_key))?)
+        .filter(|p| !hidden.project(&p.id))
+        .ok_or_else(|| not_found("project", id_or_key))
 }
 
 async fn epics(
-    _auth: Auth,
+    Auth(me): Auth,
     State(state): State<AppState>,
     Path(project): Path<String>,
 ) -> Result<Json<Value>> {
     let store = state.store.clone();
     let epics = blocking(move || {
-        let found = store
-            .project_by_id(&project)?
-            .or(store.project_by_key(&normalized_key(&project))?)
-            .ok_or_else(|| not_found("project", &project))?;
+        let found = visible_project(&*store, &me.id, &project)?;
         store.epics(Some(&found.id))
     })
     .await?;
@@ -329,18 +349,19 @@ async fn issues(
     let q = query(params)?;
     let store = state.store.clone();
     let issues = blocking(move || {
+        let hidden = store.hidden_from(&me.id)?;
         let project_id = match &q.project {
-            Some(p) => Some(
-                store
-                    .project_by_id(p)?
-                    .or(store.project_by_key(&normalized_key(p))?)
-                    .ok_or_else(|| not_found("project", p))?
-                    .id,
-            ),
+            Some(p) => Some(visible_project(&*store, &me.id, p)?.id),
             None => None,
         };
         let epic_id = match &q.epic {
-            Some(e) => Some(store.epic(e)?.ok_or_else(|| not_found("epic", e))?.id),
+            Some(e) => Some(
+                store
+                    .epic(e)?
+                    .filter(|epic| !hidden.project(&epic.project_id))
+                    .ok_or_else(|| not_found("epic", e))?
+                    .id,
+            ),
             None => None,
         };
         let status = match &q.status {
@@ -367,14 +388,18 @@ async fn issues(
             ),
             None => None,
         };
-        store.issues(&IssueFilter {
+        let found = store.issues(&IssueFilter {
             project_id,
             epic_id,
             status,
             assignee,
             label,
             claimed: q.claimed,
-        })
+        })?;
+        Ok(found
+            .into_iter()
+            .filter(|i| !hidden.issue(&i.key))
+            .collect::<Vec<_>>())
     })
     .await?;
     Ok(Json(json!(issues)))
@@ -434,14 +459,18 @@ async fn read_issue(state: &AppState, key: &str) -> Result<crate::model::Issue> 
 }
 
 async fn issue(
-    _auth: Auth,
+    Auth(me): Auth,
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     let key = normalized_key(&key);
     let store = state.store.clone();
     let (issue, comments, requests, history) = blocking(move || {
-        let issue = store.issue(&key)?.ok_or_else(|| not_found("issue", &key))?;
+        let hidden = store.hidden_from(&me.id)?;
+        let issue = store
+            .issue(&key)?
+            .filter(|i| !hidden.issue(&i.key))
+            .ok_or_else(|| not_found("issue", &key))?;
         let comments = store.comments(&key)?;
         let requests = store.issue_requests(&key)?;
         let history = coalesce::history(&*store, &key)?;
@@ -663,7 +692,7 @@ async fn my_events(
     ))
 }
 
-async fn snapshot(_auth: Auth, State(state): State<AppState>) -> Result<Json<Snapshot>> {
+async fn snapshot(Auth(me): Auth, State(state): State<AppState>) -> Result<Json<Snapshot>> {
     let store = state.store.clone();
-    Ok(Json(blocking(move || store.snapshot()).await?))
+    Ok(Json(blocking(move || store.snapshot_for(&me.id)).await?))
 }

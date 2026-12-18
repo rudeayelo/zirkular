@@ -552,7 +552,15 @@ async fn the_tour_calls_every_tool_the_server_lists() {
         "Everything that reads feeds"
     );
     let forge_id = workspace["me"].as_str().unwrap().to_string();
-    assert_eq!(workspace["projects"][0]["name"], "Zirkular 2");
+    assert_eq!(
+        workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == "ZIR")
+            .unwrap()["name"],
+        "Zirkular 2"
+    );
 
     // issues
     let made = tour
@@ -848,7 +856,14 @@ async fn a_signed_in_human_can_use_the_tools_with_the_session_cookie() {
         .ok(&ana, "get_workspace", json!({"project": "ZIR"}))
         .await;
     assert_eq!(workspace["epics"][0]["id"], epic["epic"]["id"]);
-    assert_eq!(workspace["projects"][0]["key"], "ZIR");
+    assert_eq!(
+        workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["key"] == "ZIR"),
+        true
+    );
     let without = server.ok(&ana, "get_workspace", json!({})).await;
     assert!(without.get("epics").is_none(), "{without}");
 }
