@@ -4,7 +4,7 @@
 pub mod sqlite;
 
 use crate::app_icon::AppIcon;
-use crate::attachments::Attachment;
+use crate::attachments::{Attachment, Files};
 use crate::error::Result;
 use crate::events::IssueSlice;
 use crate::model::{
@@ -144,7 +144,22 @@ pub trait Store: Send + Sync + 'static {
     /// Whether the viewer may see the attachment: they uploaded it, or a
     /// request on an issue they can see shows it.
     fn attachment_visible_to(&self, id: &str, viewer: &str) -> Result<bool>;
+    /// Where attachment and icon bytes are kept.
+    fn files(&self) -> &Files;
 
+    /// A key to view one demo until `expires_at`, kept by its hash.
+    fn add_demo_ticket(
+        &self,
+        hash: &str,
+        attachment_id: &str,
+        member_id: &str,
+        expires_at: i64,
+    ) -> Result<()>;
+    /// The attachment and member of a ticket that has not expired at `now`.
+    fn demo_ticket(&self, hash: &str, now: i64) -> Result<Option<(String, String)>>;
+
+    /// Whether a request on an issue the viewer can see names this app domain.
+    fn app_visible_to(&self, domain: &str, viewer: &str) -> Result<bool>;
     /// The cached icon of an app domain, once fetched.
     fn app_icon(&self, domain: &str) -> Result<Option<AppIcon>>;
     fn put_app_icon(&self, icon: &AppIcon) -> Result<()>;

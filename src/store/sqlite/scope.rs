@@ -226,7 +226,7 @@ mod tests {
         // A second start finds the version recorded and adds nothing.
         let mut conn = conn;
         super::super::migrate(&mut conn).unwrap();
-        let store = SqliteStore::init(conn).unwrap();
+        let store = SqliteStore::init(conn, crate::attachments::Files::memory()).unwrap();
 
         let projects = store.projects().unwrap();
         let mut owned: Vec<_> = projects

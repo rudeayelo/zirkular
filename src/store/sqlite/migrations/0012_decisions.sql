@@ -43,3 +43,13 @@ CREATE TABLE app_icons (
   media_type  TEXT,
   fetched_at  INTEGER NOT NULL
 );
+
+-- Short-lived keys to view one HTML demo in a sandboxed frame. The demo route
+-- reads no cookies, so the ticket in its URL is the only key; only its hash is
+-- kept.
+CREATE TABLE demo_tickets (
+  hash          TEXT PRIMARY KEY,
+  attachment_id TEXT NOT NULL,
+  member_id     TEXT NOT NULL,
+  expires_at    INTEGER NOT NULL
+);

@@ -94,7 +94,10 @@ Rules that no change may break. Each law has a property test in
     A request shows only attachments its asker uploaded, each as what it is
     (an image as an image, an HTML demo as a demo), and an attachment is
     visible to its uploader and to whoever may see an issue whose request
-    shows it (law 15), to nobody else.
+    shows it (law 15), to nobody else. An HTML demo opens only through a
+    ticket given to someone who may see it, served from `/demo/` with a
+    sandbox CSP (scripts in an opaque origin, no network) and no cookie read
+    or set; on the app's origin HTML is only ever a download.
 
 ## Reads that fold the log
 

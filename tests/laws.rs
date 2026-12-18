@@ -15,8 +15,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::http::{header, Request as HttpRequest, StatusCode};
+use http_body_util::BodyExt;
 use proptest::prelude::*;
 use serde_json::{json, Value};
+use tower::ServiceExt;
 use zirkular::apply::apply_in;
 use zirkular::attachments::{self, Attachment};
 use zirkular::auth::hash_secret;
@@ -1479,19 +1482,22 @@ fn run(steps: &[Step], mut after_each: impl FnMut(&SqliteStore, &Outcome)) -> Sq
 
 /// Every member has uploaded an image and a demo, so requests can show them.
 /// Uploads are kept beside the log, not in it.
+const PICTURE: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const DEMO: &[u8] = b"<!doctype html><script>document.cookie; fetch('/api/me')</script>";
+
 fn upload_for_newcomers(store: &SqliteStore) {
     for member in store.members().unwrap() {
-        for (id, media_type) in [
-            (image_of(&member.id), attachments::PNG),
-            (demo_of(&member.id), attachments::HTML),
+        for (id, media_type, bytes) in [
+            (image_of(&member.id), attachments::PNG, PICTURE),
+            (demo_of(&member.id), attachments::HTML, DEMO),
         ] {
             if store.attachment(&id).unwrap().is_none() {
                 store
                     .add_attachment(&Attachment {
                         id,
-                        sha256: "0".repeat(64),
+                        sha256: store.files().put(bytes).unwrap(),
                         media_type: media_type.into(),
-                        size: 1,
+                        size: i64::try_from(bytes.len()).unwrap(),
                         name: None,
                         source_url: None,
                         created_by: member.id.clone(),
@@ -2049,6 +2055,70 @@ proptest! {
                         "{} to {}", id, viewer.name
                     );
                 }
+            }
+        }
+    }
+
+    /// Law 18, over HTTP. A demo opens only through a ticket, given to whoever
+    /// may see it, and is served from its own route in a sandbox with no
+    /// network and no cookies; on the app's origin HTML is only a download.
+    #[test]
+    fn law_18_demos_open_only_in_a_sandbox(steps in steps()) {
+        let store = std::sync::Arc::new(run(&steps, |_, _| {}));
+        let world = store.snapshot().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let app = zirkular::server::router(store.clone());
+        let send = |request: HttpRequest<axum::body::Body>| {
+            let app = app.clone();
+            runtime.block_on(async move {
+                let response = app.oneshot(request).await.unwrap();
+                let (parts, body) = response.into_parts();
+                (parts, body.collect().await.unwrap().to_bytes().to_vec())
+            })
+        };
+        let now = zirkular::now_ms();
+        for viewer in world.members.iter().filter(|m| m.revoked_at.is_none()) {
+            let credential = match viewer.kind {
+                Kind::Agent => (header::AUTHORIZATION, format!("Bearer {}", zirkular::auth::mint_token(&*store, &viewer.id, now).unwrap())),
+                Kind::Human => (header::COOKIE, format!("{}={}", zirkular::server::SESSION_COOKIE, zirkular::auth::start_session(&*store, &viewer.id, now).unwrap())),
+            };
+            let signed = |method: &str, path: &str| {
+                HttpRequest::builder().method(method).uri(path).header(credential.0.clone(), credential.1.clone())
+                    .body(axum::body::Body::empty()).unwrap()
+            };
+            for owner in &world.members {
+                let (demo, picture) = (demo_of(&owner.id), image_of(&owner.id));
+                let visible = store.attachment_visible_to(&demo, &viewer.id).unwrap();
+
+                let (ticket, made) = send(signed("POST", &format!("/api/attachments/{demo}/ticket")));
+                let expected = if visible { StatusCode::CREATED } else { StatusCode::NOT_FOUND };
+                prop_assert_eq!(ticket.status, expected, "{} ticket for {}", viewer.name, demo);
+                let (read, _) = send(signed("GET", &format!("/api/attachments/{demo}")));
+                if visible {
+                    prop_assert!(read.headers[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment"));
+                    prop_assert!(!read.headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("allow-scripts"));
+                } else {
+                    prop_assert_eq!(read.status, StatusCode::NOT_FOUND);
+                }
+                if store.attachment_visible_to(&picture, &viewer.id).unwrap() {
+                    let (refused, _) = send(signed("POST", &format!("/api/attachments/{picture}/ticket")));
+                    prop_assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+                }
+                if !visible {
+                    continue;
+                }
+
+                let url: Value = serde_json::from_slice(&made).unwrap();
+                let url = url["url"].as_str().unwrap().to_string();
+                prop_assert!(url.starts_with(zirkular::api::DEMO_PATH));
+                // Opened with no credential at all, as the sandboxed frame does.
+                let (served, bytes) = send(HttpRequest::get(&url).body(axum::body::Body::empty()).unwrap());
+                prop_assert_eq!(served.status, StatusCode::OK);
+                prop_assert_eq!(bytes.as_slice(), DEMO);
+                prop_assert_eq!(&served.headers[header::CONTENT_SECURITY_POLICY], zirkular::api::DEMO_CSP);
+                prop_assert_eq!(&served.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+                prop_assert_eq!(&served.headers[header::CACHE_CONTROL], "no-store");
+                prop_assert!(served.headers.get(header::SET_COOKIE).is_none());
             }
         }
     }

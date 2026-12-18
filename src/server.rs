@@ -25,6 +25,8 @@ pub const SESSION_COOKIE: &str = "zk_session";
 pub struct AppState {
     pub store: Arc<dyn Store>,
     pub hub: Arc<Hub>,
+    /// What URL fetches (attachments, app icons) may reach.
+    pub fetch: crate::fetch::Policy,
 }
 
 impl AppState {
@@ -32,7 +34,12 @@ impl AppState {
         AppState {
             store,
             hub: Arc::new(Hub::default()),
+            fetch: crate::fetch::Policy::default(),
         }
+    }
+
+    pub fn with_fetch(self, fetch: crate::fetch::Policy) -> AppState {
+        AppState { fetch, ..self }
     }
 
     /// Close the runs of title and description saves that have gone quiet.

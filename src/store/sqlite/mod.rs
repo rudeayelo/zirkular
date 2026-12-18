@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use super::{Feed, Hidden, IssueFilter, RequestFilter, Snapshot};
 use super::{Health, Store, Tx};
 use crate::app_icon::AppIcon;
-use crate::attachments::Attachment;
+use crate::attachments::{Attachment, Files};
 use crate::error::Result;
 use crate::events::{self, IssueSlice};
 use crate::model::{
@@ -50,20 +50,25 @@ const MEMBER_COLUMNS: &str =
     "id, kind, name, short, avatar, email, role, created_at, revoked_at, avatar_image";
 const EVENT_COLUMNS: &str = "seq, at, actor, kind, issue_key, payload";
 
+/// The folder beside the database file that holds attachment bytes.
+const FILES_DIR: &str = "attachments";
+
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    files: Files,
 }
 
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        Self::init(Connection::open(path)?, Files::disk(dir.join(FILES_DIR)))
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, Files::memory())
     }
 
-    fn init(mut conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection, files: Files) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -71,6 +76,7 @@ impl SqliteStore {
         migrate(&mut conn)?;
         Ok(SqliteStore {
             conn: Mutex::new(conn),
+            files,
         })
     }
 
@@ -619,17 +625,59 @@ impl Store for SqliteStore {
         if attachment.created_by == viewer {
             return Ok(true);
         }
-        let hidden = scope::hidden_from(&conn, viewer)?;
         // Ids are quoted in the blocks' JSON, so one id never matches inside another.
-        let mut stmt =
-            conn.prepare("SELECT issue_key FROM requests WHERE instr(blocks, ?1) > 0")?;
-        let keys = stmt.query_map([format!("\"{id}\"")], |r| r.get::<_, String>(0))?;
-        for key in keys {
-            if !hidden.issue(&key?) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        any_issue_visible(
+            &conn,
+            viewer,
+            "SELECT issue_key FROM requests WHERE instr(blocks, ?1) > 0",
+            &format!("\"{id}\""),
+        )
+    }
+
+    fn files(&self) -> &Files {
+        &self.files
+    }
+
+    fn add_demo_ticket(
+        &self,
+        hash: &str,
+        attachment_id: &str,
+        member_id: &str,
+        expires_at: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        // Expired tickets are swept as new ones are made.
+        conn.execute(
+            "DELETE FROM demo_tickets WHERE expires_at <= ?1",
+            [crate::now_ms()],
+        )?;
+        conn.execute(
+            "INSERT INTO demo_tickets (hash, attachment_id, member_id, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![hash, attachment_id, member_id, expires_at],
+        )?;
+        Ok(())
+    }
+
+    fn demo_ticket(&self, hash: &str, now: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT attachment_id, member_id FROM demo_tickets
+                 WHERE hash = ?1 AND expires_at > ?2",
+                params![hash, now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    fn app_visible_to(&self, domain: &str, viewer: &str) -> Result<bool> {
+        any_issue_visible(
+            &self.conn(),
+            viewer,
+            "SELECT issue_key FROM requests WHERE json_extract(app, '$.domain') = ?1",
+            domain,
+        )
     }
 
     fn app_icon(&self, domain: &str) -> Result<Option<AppIcon>> {
@@ -658,6 +706,19 @@ impl Store for SqliteStore {
         )?;
         Ok(())
     }
+}
+
+/// Whether any issue the query finds for `arg` is visible to the viewer.
+fn any_issue_visible(conn: &Connection, viewer: &str, sql: &str, arg: &str) -> Result<bool> {
+    let hidden = scope::hidden_from(conn, viewer)?;
+    let mut stmt = conn.prepare(sql)?;
+    let keys = stmt.query_map([arg], |r| r.get::<_, String>(0))?;
+    for key in keys {
+        if !hidden.issue(&key?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn prefixed_member_columns() -> String {

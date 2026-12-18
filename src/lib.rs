@@ -10,6 +10,7 @@ pub mod coalesce;
 pub mod decision;
 pub mod error;
 pub mod events;
+pub mod fetch;
 pub mod hub;
 pub mod mcp;
 pub mod mentions;
