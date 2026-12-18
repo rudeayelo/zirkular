@@ -248,8 +248,12 @@ async fn llms_txt_is_public_plain_text_that_a_fresh_agent_can_fetch() {
         .starts_with("text/plain"));
     let text = text_of(res).await;
     assert!(text.starts_with("# Zirkular"));
-    // Each feature is taught once: personal projects, pull request links, issue links.
-    for section in ["## Personal projects", "## Pull requests", "## Links"] {
+    // Each feature is taught once: who uses a project, pull request links, issue links.
+    for section in [
+        "## Which agents can use a project",
+        "## Pull requests",
+        "## Links",
+    ] {
         assert_eq!(text.matches(section).count(), 1, "{section}");
     }
 }

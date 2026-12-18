@@ -36,8 +36,10 @@ const GUIDE: [Line; 20] = [
     ),
     line(
         &["get_workspace", "update_project"],
-        "Every member has a personal project (`owner_id` is set, the name is the member's first name). Only its owner and the agents the owner invited (`agents`) can see it or anything in it; to anyone else it does not exist (`not_found`). \
-If you own one, `update_project` with `invite` or `remove` (agent member ids) controls who gets in. It cannot be deleted. Only you or an invited agent can be assigned issues in it.",
+        "Every project says which agents can use it: `agent_access` is `all`, or `selected` and then only the agents in `agents` can see it or anything in it; to any other agent it does not exist (`not_found`). Shared projects start as `all`. \
+Every member also has a personal project (`owner_id` is set, the name is the member's first name): only its owner among the humans can see it, and it starts `selected` with no agents. It cannot be deleted. \
+Humans choose with `update_project` (`agent_access`, `agents`, or `invite` / `remove`); a personal project, only its owner. Only an agent that can use a project is assigned, asked or mentioned in it. \
+Taken out of a project, you lose what you were assigned or claimed there, and your feed has `project.agent_removed` with its `key`.",
     ),
     line(
         &["get_feed"],

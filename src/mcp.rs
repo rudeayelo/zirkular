@@ -156,9 +156,14 @@ struct UpdateProjectArgs {
     project: String,
     /// The new name.
     name: Option<String>,
-    /// Agents (member ids) to let into a personal project. Owner only.
+    /// Which agents can use the project: `all`, or `selected` (only `agents`).
+    agent_access: Option<String>,
+    /// With `agent_access: selected`, the agents (member ids) let in; replaces the list.
+    agents: Option<Vec<String>>,
+    /// Agents (member ids) to let in. Changes nothing while all agents can use it.
     invite: Option<Vec<String>>,
-    /// Agents (member ids) to take out of a personal project. Owner only.
+    /// Agents (member ids) to take out. Out of a project open to all agents,
+    /// that leaves it to every other agent.
     remove: Option<Vec<String>>,
 }
 
@@ -431,7 +436,7 @@ struct ConnectArgs {
 #[tool_router]
 impl Zirkular {
     #[tool(
-        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Personal projects show `owner_id` and `agents`. Ids for `assignee_id`, `ask_human.to`, `@{id}`.",
+        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Projects show `agent_access` and `agents`; personal ones `owner_id`. Ids for `assignee_id`, `ask_human.to`, `@{id}`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_workspace(
@@ -485,7 +490,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Rename a project (id or key); its key stays the same. In a personal project you own, `invite` or `remove` agents by member id: only you and the agents you invite can see it.",
+        description = "Rename a project (id or key); its key stays. Humans choose which agents use it: `agent_access` `all`, or `selected` with `agents`, or `invite` / `remove` one by one (a personal project: its owner).",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -499,11 +504,17 @@ impl Zirkular {
         Parameters(args): Parameters<UpdateProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = format!("/api/projects/{}", segment(&args.project));
-        let body = json!({
+        let mut body = json!({
             "name": args.name,
             "invite": args.invite.unwrap_or_default(),
             "remove": args.remove.unwrap_or_default(),
         });
+        if let Some(access) = args.agent_access {
+            body["agent_access"] = json!(access);
+        }
+        if let Some(agents) = args.agents {
+            body["agents"] = json!(agents);
+        }
         self.rest(&ctx, Method::PATCH, path, Some(body)).await
     }
 
