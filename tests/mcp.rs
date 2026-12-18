@@ -869,6 +869,84 @@ async fn a_signed_in_human_can_use_the_tools_with_the_session_cookie() {
 }
 
 #[tokio::test]
+async fn the_tools_show_a_personal_project_only_to_its_owner_and_the_agents_invited() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let forge_id = my_id(&server, &forge).await;
+
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let mine = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner_id"] == workspace["me"])
+        .unwrap()
+        .clone();
+    let key = server
+        .ok(
+            &ana,
+            "create_issue",
+            json!({"project": mine["key"], "title": "Secret plan"}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Outside: it is not in the workspace, the list or the feed, and it is not found.
+    for who in [&forge, &spark] {
+        let workspace = server.ok(who, "get_workspace", json!({})).await;
+        assert!(!workspace.to_string().contains("Secret"), "{workspace}");
+        assert!(workspace["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["id"] != mine["id"]));
+        let listed = server.ok(who, "list_issues", json!({})).await;
+        assert!(!listed.to_string().contains(&key), "{listed}");
+        let got = server.tool(who, "get_issue", json!({"key": key})).await;
+        assert_eq!((got.is_error, got.code()), (true, "not_found"));
+        let commented = server
+            .tool(who, "add_comment", json!({"key": key, "body": "hi"}))
+            .await;
+        assert_eq!(commented.code(), "not_found");
+    }
+
+    // The same through REST: the same state, the same error.
+    let (status, body) = server
+        .rest(&spark, "GET", &format!("/api/issues/{key}"), None)
+        .await;
+    assert_eq!(
+        (status, body["error"]["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+
+    // Invited by the owner (a tool call), an agent sees and works in it.
+    let invited = server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": mine["id"], "invite": [forge_id]}),
+        )
+        .await;
+    assert_eq!(invited["project"]["agents"], json!([forge_id]));
+    let got = server.ok(&forge, "get_issue", json!({"key": key})).await;
+    assert_eq!(got["issue"]["title"], "Secret plan");
+    let refused = server
+        .tool(
+            &forge,
+            "update_project",
+            json!({"project": mine["id"], "remove": [forge_id]}),
+        )
+        .await;
+    assert_eq!(refused.code(), "forbidden");
+    let still_out = server.tool(&spark, "get_issue", json!({"key": key})).await;
+    assert_eq!(still_out.code(), "not_found");
+}
+
+#[tokio::test]
 async fn tool_errors_carry_the_rest_codes() {
     let server = Server::new();
     let forge = server.agent("Forge");
