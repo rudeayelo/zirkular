@@ -15,14 +15,12 @@ const ev = (kind: string, payload: object, actor = 'u1'): LogEvent => ({
 describe('activityItems', () => {
   it('turns one update into one line per change, in write order', () => {
     const items = activityItems(
-      [ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' } })],
-      'oldest',
-    )
+      [ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' } })])
     expect(items.map((i) => i.kind === 'line' && i.change.t)).toEqual(['status', 'assign'])
   })
 
   it('says which labels were added and which removed', () => {
-    const items = activityItems([ev('issue.updated', { labels: { from: ['a', 'b'], to: ['b', 'c'] } })], 'oldest')
+    const items = activityItems([ev('issue.updated', { labels: { from: ['a', 'b'], to: ['b', 'c'] } })])
     expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([
       { t: 'label', label: 'c', removed: false },
       { t: 'label', label: 'a', removed: true },
@@ -35,39 +33,24 @@ describe('activityItems', () => {
         ev('comment.created', { id: 'c1', body: 'hi', mentions: [] }),
         ev('request.created', { id: 'r1', to: 'u1', type: 'approval', title: 't', body: '', options: [] }),
         ev('request.answered', { id: 'r1', kind: 'approve' }),
-      ],
-      'oldest',
-    )
+      ])
     expect(items.map((i) => i.kind)).toEqual(['comment', 'request'])
   })
 
   it('reads paused and resumed as lines', () => {
-    const items = activityItems([ev('issue.paused', {}), ev('issue.resumed', {})], 'oldest')
+    const items = activityItems([ev('issue.paused', {}), ev('issue.resumed', {})])
     expect(items.map((i) => i.kind === 'line' && i.change.t)).toEqual(['paused', 'resumed'])
   })
 
-  it('reverses everything, changes inside one update included, when newest comes first', () => {
-    const events = [
-      ev('issue.created', { title: 'x' }),
-      ev('issue.updated', { status: { from: 'todo', to: 'done' }, assignee: { from: null, to: 'a1' } }),
-    ]
-    const labels = (order: 'newest' | 'oldest') =>
-      activityItems(events, order).map((i) => (i.kind === 'line' ? i.change.t : i.kind))
-    expect(labels('oldest')).toEqual(['created', 'status', 'assign'])
-    expect(labels('newest')).toEqual(['assign', 'status', 'created'])
-  })
-
   it('ignores events that are not activity', () => {
-    expect(activityItems([ev('issue.ranked', { rank: 'V' })], 'oldest')).toEqual([])
+    expect(activityItems([ev('issue.ranked', { rank: 'V' })])).toEqual([])
   })
 })
 
 describe('text edits in the activity', () => {
   it('keeps the text a title or description had before the edit', () => {
     const items = activityItems(
-      [ev('issue.updated', { title: { from: 'Old', to: 'New' }, description: { from: 'Was', to: 'Is' } })],
-      'oldest',
-    )
+      [ev('issue.updated', { title: { from: 'Old', to: 'New' }, description: { from: 'Was', to: 'Is' } })])
     expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([
       { t: 'title', from: 'Old' },
       { t: 'description', from: 'Was' },
@@ -79,9 +62,7 @@ describe('text edits in the activity', () => {
       [
         ev('issue.updated', { description: { from: 'Was', to: 'Wa' } }),
         ev('issue.updated', { description: { from: 'Wa', to: 'Is' } }),
-      ],
-      'oldest',
-    )
+      ])
     expect(items.map((i) => i.kind === 'line' && i.change)).toEqual([{ t: 'description', from: 'Was' }])
   })
 })
@@ -90,7 +71,7 @@ describe('claims in the activity', () => {
   const claimed = (member: string, session: string, label: string | null = null) =>
     ev('issue.claimed', { member, session, label, expires_at: 0 }, member)
   const changes = (events: LogEvent[]) =>
-    activityItems(events, 'oldest').map((i) => (i.kind === 'line' ? i.change : i.kind))
+    activityItems(events).map((i) => (i.kind === 'line' ? i.change : i.kind))
 
   it('shows the first claim and a release, and hides renewals by the same session', () => {
     expect(

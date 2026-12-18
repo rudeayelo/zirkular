@@ -10,27 +10,31 @@ import { path } from '../shell/routes'
 import { copyText } from '../ui/clipboard'
 import { Icon, StatusIcon } from '../ui/icons'
 import { openMenu } from '../ui/menu'
-import { Av, AvById, AvLink, Mention, NameLink, useMember } from '../ui/people'
+import { Av, AvLink, Mention, NameLink, useMember } from '../ui/people'
 import { Rich } from '../ui/rich'
-import { isMobile, useUi } from '../ui/state'
+import { isMobile } from '../ui/state'
 import { abs, rel, relLong, useNow } from '../ui/time'
+import { BacklinkLine } from '../mock/backlinks/BacklinkLine'
+import { useBacklinks } from '../mock/backlinks/useBacklinks'
+import { withBacklinks } from '../mock/backlinks/backlinks'
 import { showToast } from '../ui/toast'
 import { MenuButton } from './IssueRow'
-import { ClaimLine } from './Claim'
 import { NotFound } from './NotFound'
 import { Composer } from './Composer'
 import { ReqCard, ASKS } from './requests'
 import { removeIssue } from './removeIssue'
 import { activityItems, type ActivityItem } from './activity'
+import { branchName } from './issue/branch'
+import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
 
-const MORE_COPY = 'copy-link'
+const MORE_COPY_LINK = 'copy-link'
+const MORE_COPY_KEY = 'copy-key'
+const MORE_COPY_BRANCH = 'copy-branch'
 const MORE_PAUSE = 'pause'
 const MORE_DELETE = 'delete'
-const PAUSE_TIP = 'Agents get issue.paused in their feed and stop working on it.'
-const RESUME_TIP = 'Agents get issue.resumed in their feed when you resume.'
 
 const Time = ({ at }: { at: number }) => <span className="t" data-tip={abs(at)}>· {rel(at)}</span>
 
@@ -42,7 +46,7 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
   })
   const who = <NameLink id={ev.actor} />
   const [showPrevious, setShowPrevious] = useState(false)
-  let lead = <AvLink id={ev.actor} />
+  let lead = <AvLink id={ev.actor} size="s16" />
   let body: React.ReactNode
   switch (change.t) {
     case 'created':
@@ -115,7 +119,6 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
       )
       break
     case 'claimed':
-      lead = <AvLink id={ev.actor} />
       body = (
         <>
           {who} claimed this{change.label ? ` · ${change.label}` : ''}
@@ -157,7 +160,7 @@ function Line({ item }: { item: Extract<ActivityItem, { kind: 'line' }> }) {
 function CommentCard({ ev }: { ev: LogEvent }) {
   return (
     <div className="block">
-      <AvLink id={ev.actor} />
+      <AvLink id={ev.actor} size="s28" />
       <div className="card">
         <div className="card-h">
           <NameLink id={ev.actor} />
@@ -223,8 +226,7 @@ export function Issue() {
   const epic = useReplica((s) => (issue?.epic_id ? s.view.epics[issue.epic_id] : undefined))
   const assignee = useMember(issue?.assignee_id)
   const canPause = useReplica((s) => pauseOffered(s.view, key))
-  const tlOrder = useUi((s) => s.tlOrder)
-  const toggleOrder = useUi((s) => s.toggleTlOrder)
+  const backlinks = useBacklinks(key)
   useNow()
   useEffect(() => {
     void loadHistory(key)
@@ -232,17 +234,9 @@ export function Issue() {
   }, [key])
   if (!issue || !project) return <NotFound />
 
-  const newest = tlOrder === 'newest'
-  const items = activityItems(history ?? [], tlOrder)
-  const created = (history ?? [])[0]?.at ?? issue.created_at
+  const items = withBacklinks(activityItems(history ?? []), backlinks)
   const back = epic ? path.project(project.id, epic.id) : path.project(project.id)
   const paused = !!issue.paused_by
-  const labelChips = issue.labels.map((l) => (
-    <MenuButton key={l} kind="labels" issueKey={issue.key} className="chip">
-      <span className="dot" />
-      {l}
-    </MenuButton>
-  ))
   const pause = () => void togglePause(issue.key)
   const remove = () => removeIssue(issue.key, navigate)
   const crumbs = (
@@ -265,10 +259,12 @@ export function Issue() {
       </b>
     </>
   )
-  const copyLink = () => {
-    void copyText(window.location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed', ok ? 'link' : 'x'))
-  }
-  // Copy link, Delete, and on a phone Pause live here, away from the properties.
+  const copy = (text: string, done: string) =>
+    void copyText(text).then((ok) => showToast(ok ? done : 'Copy failed', ok ? 'link' : 'x'))
+  const copyLink = () => copy(window.location.href, 'Link copied')
+  const copyKey = () => copy(issue.key, 'Key copied')
+  const copyBranch = () => copy(branchName(issue.key, issue.title), 'Branch name copied')
+  // Delete, and on a phone the copy actions and Pause, live here.
   const openMore = (anchor: Element) => {
     const phone = isMobile()
     openMenu(anchor, {
@@ -277,7 +273,13 @@ export function Issue() {
       title: issue.key,
       search: false,
       items: [
-        { id: MORE_COPY, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
+        ...(phone
+          ? [
+              { id: MORE_COPY_LINK, label: 'Copy link', lead: <Icon name="link" size="sm" /> },
+              { id: MORE_COPY_KEY, label: 'Copy key', lead: <Icon name="hash" size="sm" /> },
+              { id: MORE_COPY_BRANCH, label: 'Copy branch name', lead: <Icon name="git-branch" size="sm" /> },
+            ]
+          : []),
         ...(phone && canPause
           ? [{ id: MORE_PAUSE, label: paused ? 'Resume issue' : 'Pause issue', lead: <Icon name={paused ? 'play' : 'pause'} size="sm" /> }]
           : []),
@@ -285,20 +287,19 @@ export function Issue() {
       ],
       selected: () => [],
       onPick: (id) => {
-        if (id === MORE_COPY) copyLink()
+        if (id === MORE_COPY_LINK) copyLink()
+        else if (id === MORE_COPY_KEY) copyKey()
+        else if (id === MORE_COPY_BRANCH) copyBranch()
         else if (id === MORE_PAUSE) pause()
         else if (id === MORE_DELETE) remove()
       },
     })
   }
-  const prop = (label: string, node: React.ReactNode) => (
-    <div className="prop">
-      <span className="prop-l">{label}</span>
-      {node}
-    </div>
+  const copyButton = (icon: string, label: string, onClick: () => void) => (
+    <button type="button" className="icon-btn hide-m copy-btn" onClick={onClick} data-tip={label} aria-label={label}>
+      <Icon name={icon} />
+    </button>
   )
-  const orderLabel = newest ? 'Newest first' : 'Oldest first'
-  const composer = <Composer issueKey={issue.key} />
 
   return (
     <>
@@ -306,9 +307,14 @@ export function Issue() {
         crumbs={crumbs}
         back={back}
         right={
-          <button className="icon-btn more" onClick={(e) => openMore(e.currentTarget)} title="More" aria-label="More" aria-haspopup="menu">
-            <Icon name="ellipsis" />
-          </button>
+          <>
+            {copyButton('link', 'Copy link', copyLink)}
+            {copyButton('hash', 'Copy key', copyKey)}
+            {copyButton('git-branch', 'Copy branch name', copyBranch)}
+            <button className="icon-btn more" onClick={(e) => openMore(e.currentTarget)} title="More" aria-label="More" aria-haspopup="menu">
+              <Icon name="ellipsis" />
+            </button>
+          </>
         }
       />
       <div className="content">
@@ -330,7 +336,7 @@ export function Issue() {
                   <Icon name="layers" />
                   {epic ? epic.name : 'Epic'}
                 </MenuButton>
-                {labelChips}
+                <LabelChips issue={issue} />
                 <MenuButton kind="labels" issueKey={issue.key} className="chip">
                   <Icon name="plus" />
                   Label
@@ -340,20 +346,12 @@ export function Issue() {
               <section className="tl" aria-label="Activity">
                 <div className="tl-h">
                   <h2>Activity</h2>
-                  <button
-                    className="btn ghost tl-order"
-                    onClick={toggleOrder}
-                    aria-label={`Order: ${orderLabel.toLowerCase()}. Change for every issue`}
-                    title="Change the order for every issue"
-                  >
-                    <Icon name="arrow-down-up" size="sm" />
-                    {orderLabel}
-                  </button>
                 </div>
-                {newest && composer}
-                <div className={'tl-list' + (newest ? ' newest' : '')}>
+                <div className="tl-list">
                   {items.map((item, k) =>
-                    item.kind === 'comment' ? (
+                    item.kind === 'backlink' ? (
+                      <BacklinkLine key={`b-${item.link.from}-${item.link.where}`} link={item.link} />
+                    ) : item.kind === 'comment' ? (
                       <CommentCard key={item.ev.seq || `l${k}`} ev={item.ev} />
                     ) : item.kind === 'request' ? (
                       <ReqCard key={item.requestId} id={item.requestId} me={me} />
@@ -362,82 +360,11 @@ export function Issue() {
                     ),
                   )}
                 </div>
-                {!newest && composer}
+                <Composer issueKey={issue.key} />
               </section>
             </div>
           </div>
-          <aside className="props" aria-label="Properties">
-            {prop(
-              'Status',
-              <MenuButton kind="status" issueKey={issue.key} className="pick" title="Change status (S)">
-                <StatusIcon status={issue.status} />
-                <span>{STATUS_LABEL[issue.status]}</span>
-              </MenuButton>,
-            )}
-            {prop(
-              'Assignee',
-              <MenuButton
-                kind="assignee"
-                issueKey={issue.key}
-                className={'pick' + (assignee ? '' : ' muted')}
-                title="Change assignee (A)"
-              >
-                <AvById id={issue.assignee_id} />
-                <span>{assignee ? assignee.name : 'No assignee'}</span>
-              </MenuButton>,
-            )}
-            <ClaimLine issue={issue} />
-            {prop(
-              'Project',
-              <Link className="pick" to={path.project(project.id)}>
-                <Icon name="box" size="sm" />
-                <span>{project.name}</span>
-              </Link>,
-            )}
-            {prop(
-              'Epic',
-              <MenuButton kind="epic" issueKey={issue.key} className={'pick' + (epic ? '' : ' muted')} title="Change epic (E)">
-                <Icon name="layers" size="sm" />
-                <span>{epic ? epic.name : 'No epic'}</span>
-              </MenuButton>,
-            )}
-            <div className="prop" style={{ alignItems: 'start' }}>
-              <span className="prop-l" style={{ paddingTop: 8 }}>
-                Labels
-              </span>
-              <div className="labels">
-                {labelChips}
-                <MenuButton kind="labels" issueKey={issue.key} className="chip add-chip on" title="Add label (L)">
-                  <Icon name="plus" />
-                  {issue.labels.length ? '' : 'Add label'}
-                </MenuButton>
-              </div>
-            </div>
-            <hr />
-            {canPause && (
-              <>
-                <button className="pick" onClick={pause} data-tip={paused ? RESUME_TIP : PAUSE_TIP}>
-                  <Icon name={paused ? 'play' : 'pause'} size="sm" />
-                  <span>{paused ? 'Resume issue' : 'Pause issue'}</span>
-                  <kbd style={{ marginLeft: 'auto' }}>P</kbd>
-                </button>
-                <hr />
-              </>
-            )}
-            {prop(
-              'Created',
-              <span className="pick static" data-tip={abs(created)}>
-                <Mention id={issue.creator_id} />
-                <span className="muted">{rel(created)} ago</span>
-              </span>,
-            )}
-            {prop(
-              'Updated',
-              <span className="pick static num" data-tip={abs(issue.updated_at)}>
-                <span>{relLong(issue.updated_at)}</span>
-              </span>,
-            )}
-          </aside>
+          <Rail issue={issue} />
         </div>
       </div>
     </>
