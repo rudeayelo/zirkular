@@ -74,6 +74,15 @@ export function groupInbox(all: AgentRequest[], me: string): { pending: InboxEnt
   return { pending: pending.sort((a, b) => asked(a) - asked(b)), answered: answered.sort((a, b) => done(a) - done(b)) }
 }
 
+/** The entry a link opens: the row or group holding the request, or, for a request its asker
+ *  withdrew (no longer a row), that request alone, so the detail can say it was withdrawn. */
+export function entryFor(id: string, entries: InboxEntry[], all: Record<string, AgentRequest>, me: string): InboxEntry | undefined {
+  const found = entries.find((e) => e.id === id) ?? entries.find((e) => e.kind === 'group' && e.requests.some((r) => r.id === id))
+  if (found) return found
+  const r = all[id]
+  return r && r.to === me && r.state === 'withdrawn' ? { kind: 'one', id, request: r } : undefined
+}
+
 /** What the inbox badge counts: rows to answer, an issue group being one. */
 export const pendingRowCount = (all: AgentRequest[], me: string) => groupInbox(all, me).pending.length
 

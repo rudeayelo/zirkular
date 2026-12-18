@@ -12,12 +12,9 @@ import { useNow } from '../ui/time'
 import { Detail, Row } from './decision/Detail'
 import { AgendaDetail } from './inboxGroup/Agenda'
 import { GroupRow } from './inboxGroup/shared'
-import { answeredCount, groupInbox, type InboxEntry } from './requestGroups'
+import { answeredCount, entryFor, groupInbox, type InboxEntry } from './requestGroups'
 
 const LEAVE_MS = 240
-
-const containing = (entries: InboxEntry[], id: string) =>
-  entries.find((e) => e.id === id) ?? entries.find((e) => e.kind === 'group' && e.requests.some((r) => r.id === id))
 
 /** The request an entry opens on: itself, or the first of a group still waiting. */
 const firstOf = (e: InboxEntry): AgentRequest => (e.kind === 'one' ? e.request : (e.requests.find((r) => r.state === 'pending') ?? e.requests[0]!))
@@ -42,7 +39,7 @@ export function Inbox() {
   // An answer leaves the list with a short collapse; until then it stays where it was.
   const gone = leaving && !pending.some((e) => e.id === leaving) ? answered.find((e) => e.id === leaving) : undefined
   const shown = gone ? [...pending, gone] : pending
-  const selected = id ? containing([...pending, ...answered], id) : !isMobile() ? pending[0] : undefined
+  const selected = id ? entryFor(id, [...pending, ...answered], requests, me) : !isMobile() ? pending[0] : undefined
   const selId = selected?.id
   const to = (target?: string) => path.inbox(target)
   const collapse = (entryId: string, then: () => void) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRequest } from '../replica/types'
-import { answerNote, answerSummary, answeredCount, askers, groupId, groupInbox, groupIssueKey, pendingRowCount } from './requestGroups'
+import { answerNote, answerSummary, answeredCount, askers, entryFor, groupId, groupInbox, groupIssueKey, pendingRowCount } from './requestGroups'
 
 const ME = 'me'
 const req = (id: string, issue: string, over: Partial<AgentRequest> = {}): AgentRequest => ({
@@ -123,6 +123,17 @@ describe('requests the asker closed', () => {
     expect(pending).toEqual([{ kind: 'one', id: 'p', request: expect.objectContaining({ id: 'p' }) }])
     expect(done).toEqual([])
     expect(groupInbox([withdrawn], ME)).toEqual({ pending: [], answered: [] })
+  })
+
+  it('a link to a withdrawn request still opens it, alone, so it can say it was withdrawn', () => {
+    const withdrawn = req('w', 'ZIR-1', { state: 'withdrawn', created_at: 1, withdrawal: { at: 5, by: 'tenex' } })
+    const all = [withdrawn, req('p', 'ZIR-1', { created_at: 2 }), req('q', 'ZIR-1', { created_at: 3 })]
+    const { pending, answered: done } = groupInbox(all, ME)
+    const byId = Object.fromEntries(all.map((r) => [r.id, r]))
+    expect(entryFor('w', [...pending, ...done], byId, ME)).toEqual({ kind: 'one', id: 'w', request: withdrawn })
+    expect(entryFor('q', [...pending, ...done], byId, ME)).toBe(pending[0])
+    expect(entryFor('w', [], { w: { ...withdrawn, to: 'someone-else' } }, ME)).toBeUndefined()
+    expect(entryFor('nope', [], byId, ME)).toBeUndefined()
   })
 
   it('an answer recorded from elsewhere says where it came from, as its note', () => {
