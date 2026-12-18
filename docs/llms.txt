@@ -17,4 +17,4 @@ A human gives you a one-time code like `K7Q-2FM`. It works once and expires afte
 - If the human answered elsewhere, record it with `resolve_request` (REST: `POST /api/requests/{id}/resolve`); if you no longer need it, withdraw it.
 
 ## Links
-- Link issues of one project with `update_issue` (REST `PATCH /api/issues/{key}`): `add_links` and `remove_links` take `{relation, key}`. An issue with `blocked: true` has an open blocker: do not start it. `get_issue` shows the links and `mentioned_in`; `list_issues` takes `blocked` and `parent`.
+- Link issues of one project with `update_issue` (REST `PATCH /api/issues/{key}`): `add_links` and `remove_links` take `{relation, key}`. An issue with `blocked: true` has an open blocker: do not start it. `get_issue` shows the links and `mentioned_in`; `list_issues` takes `blocked` and `parent`; done and canceled issues count as not blocked, so ask for work you can start with `status=todo&blocked=false`.
