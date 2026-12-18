@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { api, ApiError, type Written } from '../api'
 import { showToast } from '../ui/toast'
 import { BUILD_ID, clearCache, loadCache, saveCache } from './idb'
-import { applyEvent, applyEvents, fromSnapshot, isKnownKind, LOCAL_SEQ, mergeHistory } from './reducer'
+import { applyEvent, applyEvents, fromSnapshot, isKnownKind, KIND, LOCAL_SEQ, mergeHistory } from './reducer'
 import { onStandingChange, standingEvents, standingHandler } from './standing'
 import { followLog } from './sync'
 import { EMPTY_REPLICA, type LogEvent, type Replica } from './types'
@@ -38,6 +38,18 @@ export const useReplica = create<ReplicaStore>(() => ({
   live: false,
   error: null,
 }))
+
+/** Request events carry the request's id; a write in flight on one makes what the screen shows a guess. */
+const REQUEST_KINDS = new Set<string>([KIND.requestCreated, KIND.requestAnswered, KIND.requestReopened, KIND.requestResolved])
+
+/**
+ * A request as the log holds it, or undefined while a write on it is on its way: what its
+ * agent reads. The screen's copy may lack what the server fills in (labels, `changed`).
+ */
+export function settledRequest(s: Pick<ReplicaStore, 'base' | 'overlays'>, id: string) {
+  const writing = s.overlays.some((o) => o.events.some((e) => REQUEST_KINDS.has(e.kind) && e.payload?.id === id))
+  return writing ? undefined : s.base.requests[id]
+}
 
 const get = useReplica.getState
 const set = useReplica.setState

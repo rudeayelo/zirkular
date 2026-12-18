@@ -202,6 +202,7 @@
 .rq-history-line .time{margin-left:auto;padding-left:8px}
 .rq-json-toggle{display:inline-flex;align-items:center;gap:5px;border:0;background:none;padding:0;color:var(--t3);font-size:12px;cursor:pointer;align-self:flex-start}
 .rq-json-toggle:hover{color:var(--t1)}
+.rq-json-wait{font-size:12px;color:var(--t3)}
 .rq-json{margin:0;padding:12px;border-radius:8px;background:#fff;border:1px solid var(--line);font:11.5px/1.55 var(--mono);color:var(--t2);overflow:auto;max-height:280px}
 .rq-next{display:flex;align-items:center;gap:8px;width:100%;margin-top:14px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--t2);font-size:13px;cursor:pointer;text-align:left}
 .rq-next:hover{background:var(--wash);color:var(--t1)}

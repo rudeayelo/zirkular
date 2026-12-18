@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { reopenRequest } from '../../replica/actions'
+import { settledRequest, useReplica } from '../../replica/store'
 import type { AgentRequest, Answer, AnswerBlock, BlockValue } from '../../replica/types'
 import { useSession } from '../../session'
 import { Icon } from '../../ui/icons'
@@ -110,6 +111,7 @@ export function AnsweredView({ r, a }: { r: AgentRequest; a: Answer }) {
   const by = useMember(a.by)
   const now = useNow()
   const [json, setJson] = useState(false)
+  const settled = useReplica((s) => settledRequest(s, r.id))
   const reopen = async () => {
     if (!(await reopenRequest(r.id))) showToast('The answer could not be taken back', 'x')
   }
@@ -155,7 +157,12 @@ export function AnsweredView({ r, a }: { r: AgentRequest; a: Answer }) {
         <Icon name={json ? 'chevron-down' : 'chevron-right'} size="sm" />
         What {from?.short ?? 'the agent'} receives
       </button>
-      {json && <pre className="rq-json">{JSON.stringify({ id: r.id, state: r.state, answer: a }, null, 2)}</pre>}
+      {json &&
+        (settled?.answer ? (
+          <pre className="rq-json">{JSON.stringify({ id: settled.id, state: settled.state, answer: settled.answer }, null, 2)}</pre>
+        ) : (
+          <div className="rq-json-wait">On its way…</div>
+        ))}
     </div>
   )
 }

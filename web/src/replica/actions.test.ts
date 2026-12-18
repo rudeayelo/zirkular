@@ -3,7 +3,7 @@ import { api, type Member } from '../api'
 import { useSession } from '../session'
 import { answerRequest, createEpic, reopenRequest, deleteEpic, deleteIssue, deleteProject, describeEpic, inviteAgent, removeAgent, renameEpic, renameProject, updateIssue } from './actions'
 import { applyEvents } from './reducer'
-import { receiveEvents, useReplica } from './store'
+import { receiveEvents, settledRequest, useReplica } from './store'
 import { EMPTY_REPLICA, type LogEvent } from './types'
 
 const created: LogEvent = {
@@ -71,6 +71,7 @@ describe('answers', () => {
   const answered: LogEvent = { seq: 3, at: 3_000, actor: 'u1', kind: 'request.answered', issue_key: 'ZIR-1', payload: { id: 'r1', values: { free_text: { type: 'free_text', text: 'Because' } } } }
   const reopened: LogEvent = { seq: 4, at: 4_000, actor: 'u1', kind: 'request.reopened', issue_key: 'ZIR-1', payload: { id: 'r1' } }
   const state = () => useReplica.getState().view.requests['r1']!.state
+  const received = (id: string) => settledRequest(useReplica.getState(), id)
 
   beforeEach(() => {
     const base = applyEvents(EMPTY_REPLICA, [created, asked])
@@ -100,6 +101,18 @@ describe('answers', () => {
     expect(state()).toBe('pending')
     expect(await done).toBe(true)
     expect(reopen).toHaveBeenCalledWith('r1')
+  })
+
+  it('what the agent receives is the answer the log holds: nothing while it is on its way, then the server\'s', async () => {
+    const withLabel: LogEvent = { ...answered, payload: { id: 'r1', values: { free_text: { type: 'free_text', text: 'Because', changed: true } } } }
+    vi.spyOn(api, 'answer').mockResolvedValue({ events: [withLabel] })
+    answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
+    expect(state()).toBe('answered')
+    expect(received('r1')).toBeUndefined()
+    await vi.waitFor(() => expect(overlays()[0]?.confirmedSeq).toBe(3))
+    expect(received('r1')).toBeUndefined()
+    receiveEvents([withLabel])
+    expect(received('r1')?.answer?.values?.free_text).toEqual({ type: 'free_text', text: 'Because', changed: true })
   })
 
   it('a refused reopen leaves the answer standing', async () => {
