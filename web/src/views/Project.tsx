@@ -85,11 +85,11 @@ export function Project() {
         </div>
         <div className="view-ctl">
           {epic && <EpicProgress issues={everyIssue} className="desktop-only" />}
-          <FilterButton projectId={project.id} onEpic={!!epic} />
+          <FilterButton scope={project.id} noEpics={!!epic} />
           <DisplayButton scope={scope} onEpic={!!epic} />
         </div>
       </div>
-      <FilterChips projectId={project.id} onEpic={!!epic} />
+      <FilterChips scope={project.id} noEpics={!!epic} />
     </>
   )
   const right = <NewIssueButton iconOnly />

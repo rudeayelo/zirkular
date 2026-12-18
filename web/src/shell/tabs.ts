@@ -9,7 +9,7 @@ export const DEFAULT_TAB: Tab = 'projects'
 const TAB_PATHS: [Tab, string[]][] = [
   ['inbox', ['/inbox']],
   ['my', [path.my]],
-  ['projects', [path.projects, '/project']],
+  ['projects', [path.projects, '/project', path.all]],
   ['members', [path.members, '/member']],
 ]
 

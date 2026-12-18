@@ -2,6 +2,7 @@
 export const path = {
   inbox: (id?: string) => (id ? `/inbox/${id}` : '/inbox'),
   my: '/my',
+  all: '/all',
   projects: '/projects',
   project: (id: string, epicId?: string | null) => (epicId ? `/project/${id}/epic/${epicId}` : `/project/${id}`),
   issue: (key: string) => `/issue/${key}`,
