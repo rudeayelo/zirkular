@@ -14,7 +14,7 @@ type Press = { startX: number; grab: number; moved: boolean }
 export function SidebarHandle() {
   const press = useRef<Press | null>(null)
   const snapTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const [tip, setTip] = useState({ x: 0, text: '', show: false })
+  const [tip, setTip] = useState({ x: 0, y: 0, text: '', show: false })
 
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
@@ -42,7 +42,7 @@ export function SidebarHandle() {
     }
     ui.setSide(shape, false)
     const limit = x > SIDEBAR_MAX_WIDTH ? ' · max' : x < SIDEBAR_MIN_WIDTH && !shape.rail ? ' · min' : ''
-    setTip({ x: e.clientX, text: shape.rail ? RAIL_LABEL : `${shape.width} px${limit}`, show: true })
+    setTip({ x: e.clientX, y: e.clientY, text: shape.rail ? RAIL_LABEL : `${shape.width} px${limit}`, show: true })
   }
   const end = () => {
     const p = press.current
@@ -66,7 +66,7 @@ export function SidebarHandle() {
         onPointerCancel={end}
         onDoubleClick={() => useUi.getState().resetSide()}
       />
-      <div className={'side-drag-tip' + (tip.show ? ' show' : '')} style={{ left: tip.x + 14 }} aria-hidden="true">
+      <div className={'side-drag-tip' + (tip.show ? ' show' : '')} style={{ left: tip.x + 14, top: tip.y + 14 }} aria-hidden="true">
         {tip.text}
       </div>
     </>
