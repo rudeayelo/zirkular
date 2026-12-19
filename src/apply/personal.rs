@@ -108,11 +108,16 @@ fn addressed(event: &NewEvent) -> Option<(&'static str, &str)> {
     }
 }
 
+/// Payload lists of members an event tells. Only those who can see the project are kept.
+const TOLD_FIELDS: [&str; 2] = ["mentions", "owners"];
+
 fn check(tx: &mut dyn Tx, decision: &mut Decision) -> Result<()> {
     for event in &mut decision.events {
-        let mentions = event.payload.get("mentions").is_some();
+        let told = TOLD_FIELDS
+            .iter()
+            .any(|field| event.payload.get(*field).is_some());
         let addressed = addressed(event).map(|(what, id)| (what, id.to_string()));
-        if addressed.is_none() && !mentions {
+        if addressed.is_none() && !told {
             continue;
         }
         let Some(project) = (match tx.event_scope(event)? {
@@ -129,16 +134,18 @@ fn check(tx: &mut dyn Tx, decision: &mut Decision) -> Result<()> {
                 )));
             }
         }
-        if let Some(Value::Array(mentions)) = event.payload.get_mut("mentions") {
-            let mut kept = vec![];
-            for mention in std::mem::take(mentions) {
-                if let Some(id) = mention.as_str() {
-                    if member_sees(tx, &project, id)? {
-                        kept.push(mention);
+        for field in TOLD_FIELDS {
+            if let Some(Value::Array(told)) = event.payload.get_mut(field) {
+                let mut kept = vec![];
+                for member in std::mem::take(told) {
+                    if let Some(id) = member.as_str() {
+                        if member_sees(tx, &project, id)? {
+                            kept.push(member);
+                        }
                     }
                 }
+                *told = kept;
             }
-            *mentions = kept;
         }
     }
     Ok(())
