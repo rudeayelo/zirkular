@@ -1387,12 +1387,21 @@ fn value_fits(block: &Block, v: &Value) -> bool {
     }
 }
 
-/// Whether the member may see the issue: it is in a team project, or in a
-/// personal project they own or were invited to.
+/// Whether the member may see the issue (laws 15 and 18): everyone sees their
+/// own personal project; a human sees every shared project, an agent every
+/// project open to all agents, personal ones included, and those that list it.
 fn may_see_issue(world: &Snapshot, member: &str, key: &str) -> bool {
-    issue_project(world, key).is_some_and(|p| match &p.owner_id {
-        None => true,
-        Some(owner) => owner == member || p.agents.iter().any(|a| a == member),
+    let agent = world
+        .members
+        .iter()
+        .any(|m| m.id == member && m.kind == Kind::Agent);
+    issue_project(world, key).is_some_and(|p| {
+        p.owner_id.as_deref() == Some(member)
+            || if agent {
+                p.agent_access == AgentAccess::All || p.agents.iter().any(|a| a == member)
+            } else {
+                p.owner_id.is_none()
+            }
     })
 }
 
