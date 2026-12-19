@@ -477,3 +477,174 @@ pub fn codes(conn: &Connection) -> Result<Vec<(String, Code)>> {
     let rows = stmt.query_map([], |r| Ok((r.get(5)?, code_from_row(r)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
+
+#[cfg(test)]
+mod legacy_request_tests {
+    use rusqlite::{params, Connection};
+    use serde_json::{json, Value};
+
+    use super::super::{migrate, SqliteStore, DECISIONS_VERSION, MIGRATIONS};
+    use crate::events;
+    use crate::store::{RequestFilter, Store};
+
+    /// A database as the version before decisions left it: old requests rows
+    /// and the old events they were projected from.
+    fn before_decisions(log: &[(&str, &str, Value)], rows: &[Value]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+        )
+        .unwrap();
+        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v < DECISIONS_VERSION) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        for (n, (actor, kind, payload)) in log.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO events (at, actor, kind, issue_key, payload) VALUES (?1, ?2, ?3, 'ZIR-1', ?4)",
+                params![(n as i64 + 1) * 10, actor, kind, payload.to_string()],
+            )
+            .unwrap();
+        }
+        for row in rows {
+            let text = |field: &str| {
+                row.get(field)
+                    .filter(|v| !v.is_null())
+                    .map(Value::to_string)
+            };
+            conn.execute(
+                "INSERT INTO requests (id, seq, issue_key, from_id, to_id, kind, title, body, options,
+                   state, answer, created_at, withdrawal)
+                 VALUES (?1, ?2, 'ZIR-1', 'm_a', 'm_b', ?3, ?4, ?5, ?6, ?7, ?8, ?2 * 10, ?9)",
+                params![
+                    row["id"].as_str(),
+                    row["seq"].as_i64(),
+                    row["kind"].as_str(),
+                    row["title"].as_str(),
+                    row["body"].as_str(),
+                    row["options"].to_string(),
+                    row["state"].as_str(),
+                    text("answer"),
+                    text("withdrawal"),
+                ],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn old_requests_become_decisions_that_match_a_replay_of_the_log() {
+        let ab = json!([{"label": "A", "recommended": true}, {"label": "B"}]);
+        let log = [
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_pick", "to": "m_b", "type": "choice",
+                "title": "Which?", "body": "Because", "options": ab}),
+            ),
+            (
+                "m_b",
+                events::REQUEST_ANSWERED,
+                json!({"id": "r_pick", "request_type": "choice",
+                "label": "B", "kind": "choose", "index": 1}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_ship", "to": "m_b", "type": "approval",
+                "title": "Ship?", "body": "", "options": []}),
+            ),
+            (
+                "m_b",
+                events::REQUEST_ANSWERED,
+                json!({"id": "r_ship", "request_type": "approval",
+                "kind": "reject", "note": "not yet"}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_when", "to": "m_b", "type": "question",
+                "title": "When?", "body": "Pick a day", "options": []}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_gone", "to": "m_b", "type": "question",
+                "title": "Still needed?", "body": "", "options": []}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_RESOLVED,
+                json!({"id": "r_gone", "outcome": "withdrawn",
+                "request_type": "question", "reason": "done"}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_slack", "to": "m_b", "type": "choice",
+                "title": "Which tab?", "body": "", "options": ab}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_RESOLVED,
+                json!({"id": "r_slack", "outcome": "answered_elsewhere",
+                "request_type": "choice", "answer": {"kind": "choose", "index": 0}, "label": "A",
+                "where": "on Slack"}),
+            ),
+        ];
+        // The rows as the old projection wrote them from that log.
+        let rows = [
+            json!({"id": "r_pick", "seq": 1, "kind": "choice", "title": "Which?", "body": "Because",
+                "options": ab, "state": "answered", "answer": {"kind": "choose", "index": 1,
+                "request_type": "choice", "label": "B", "at": 20, "by": "m_b"}}),
+            json!({"id": "r_ship", "seq": 3, "kind": "approval", "title": "Ship?", "body": "",
+                "options": [], "state": "answered", "answer": {"kind": "reject", "note": "not yet",
+                "request_type": "approval", "at": 40, "by": "m_b"}}),
+            json!({"id": "r_when", "seq": 5, "kind": "question", "title": "When?",
+                "body": "Pick a day", "options": [], "state": "pending"}),
+            json!({"id": "r_gone", "seq": 6, "kind": "question", "title": "Still needed?",
+                "body": "", "options": [], "state": "withdrawn",
+                "withdrawal": {"reason": "done", "at": 70, "by": "m_a"}}),
+            json!({"id": "r_slack", "seq": 8, "kind": "choice", "title": "Which tab?", "body": "",
+                "options": ab, "state": "answered", "answer": {"kind": "choose", "index": 0,
+                "request_type": "choice", "label": "A", "via": "elsewhere", "where": "on Slack",
+                "at": 90, "by": "m_a"}}),
+        ];
+        let mut conn = before_decisions(&log, &rows);
+        migrate(&mut conn).unwrap();
+        let store = SqliteStore::init(conn, crate::attachments::Files::memory()).unwrap();
+
+        let migrated = store.requests(&RequestFilter::default()).unwrap();
+        let by_id =
+            |id: &str| serde_json::to_value(migrated.iter().find(|r| r.id == id).unwrap()).unwrap();
+        assert_eq!(
+            by_id("r_pick")["blocks"],
+            json!([{"type": "text", "text": "Because"},
+                {"type": "choice", "id": "choice", "options": [
+                    {"id": "1", "label": "A", "recommended": true}, {"id": "2", "label": "B"}]}])
+        );
+        assert_eq!(
+            by_id("r_pick")["answer"]["values"],
+            json!({"choice": {"type": "choice", "option": "2", "label": "B"}})
+        );
+        assert_eq!(
+            by_id("r_ship")["answer"]["values"],
+            json!({"approval": {"type": "approval", "approved": false, "note": "not yet"}})
+        );
+        assert_eq!(
+            by_id("r_when")["blocks"],
+            json!([{"type": "text", "text": "Pick a day"}, {"type": "free_text", "id": "free_text"}])
+        );
+        assert_eq!(by_id("r_gone")["withdrawal"]["reason"], "done");
+        assert_eq!(by_id("r_slack")["answer"]["where"], "on Slack");
+
+        store.rebuild_projections().unwrap();
+        assert_eq!(store.requests(&RequestFilter::default()).unwrap(), migrated);
+        assert_eq!(migrated.len(), 5);
+    }
+}
