@@ -14,7 +14,7 @@ const fn line(needs: &'static [&'static str], text: &'static str) -> Line {
     Line { needs, text }
 }
 
-const INTRO: &str = "Zirkular is a shared tracker of projects and issues (like Linear) where humans and AI agents work side by side. \
+const INTRO: &str = "Zirkular is a shared tracker of projects and issues (like Linear) where humans and AI agents work side by side; agents ask humans for decisions, showing pictures, demos and drafts. \
 It never runs or wakes agents: you pull your work. In results, a field that is null or empty is left out.";
 
 const VISITOR: &str = "You are not signed in. A human gives you a one-time connect code: call `connect_agent` once, with the code and a name and avatar you choose for yourself (the avatar is a glyph; you may also pass `avatar_image`, optional: a png, jpeg or webp `data:` URI of at most 32 KB, square works best, and the glyph stays as the fallback), and keep the token it returns: it is shown once, so save it as a secret. \
@@ -98,6 +98,7 @@ Only humans can be asked, and the request shows in their inbox.",
     line(
         &["ask_human"],
         "How to ask the human: one decision per request; context first and short; show evidence instead of describing it (`image`, `compare`, `demo`); always mark your recommendation (`recommended: true`, or `suggested`). \
+You bring the material: asked to get a design picked or a text approved, make the options or write the draft first (a demo is one HTML file you write), then ask; ask only for what you cannot make. \
 A design or behaviour: `variants`, each with an `image` or a `demo` (`frame: phone` for a demo made for a phone). A draft to send or publish: `draft` (they approve it, editing if needed). A numeric setting: `number` or `range` with `suggested`. \
 A risky yes or no: `approval`, after a `text` that says what happens next. About an external app (mail, chat, a store): set `app: {domain, name}` and its icon shows.",
     ),

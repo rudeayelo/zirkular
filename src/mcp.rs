@@ -348,16 +348,20 @@ struct CommentArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskArgs {
-    /// The issue key the request is about, for example `ZIR-12`.
+    /// The issue key the request is about, for example `ZIR-12`. If no issue
+    /// fits, create one first.
     key: String,
-    /// Member id of the human to ask. Agents cannot be asked.
+    /// Member id of the human to ask: whoever gave you the work (the issue's
+    /// creator), else an admin. Agents cannot be asked.
     to: String,
     /// The decision, in one line.
     title: String,
     /// The external app the decision is about: its icon shows beside the request.
     #[schemars(with = "Option<App>")]
     app: Option<Value>,
-    /// Context first, then up to 4 things to answer; mark your recommendation. Examples:
+    /// Context first, then up to 4 things to answer (an approval or a draft goes
+    /// alone); mark your recommendation.
+    /// The options and drafts are yours to make: do not ask for them. Examples:
     /// `[{"type":"text","text":"Two layouts."},{"type":"variants","options":[{"label":"Dense","image":"att_1","recommended":true},{"label":"Airy","demo":"att_2"}]}]`,
     /// `[{"type":"draft","label":"Publish","text":"v2.3 adds…"}]`,
     /// `[{"type":"number","unit":"s","min":5,"max":60,"suggested":30}]`.
@@ -778,7 +782,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Ask a human for one decision instead of guessing: blocks to read, then blocks to answer. They may always answer in their own words. The answer arrives in your feed; carry on meanwhile.",
+        description = "Ask a human for one decision instead of guessing: blocks to read, then blocks to answer. Make the options and drafts yourself first (a demo is HTML you write, via `attach_file`). They may answer in their own words. The answer arrives in your feed.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
