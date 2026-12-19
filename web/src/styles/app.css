@@ -1038,7 +1038,7 @@ button.group-fold:focus-visible{outline:2px solid #8e8e98;outline-offset:2px}
 /* ZIR-37: a label beside an icon centres on its cap height, not on the font's line box, so the icon and the
    capitals share a centre on every platform. The padding gives back the room for ascenders and descenders
    that an ellipsis would otherwise clip; the negative margin keeps the size the layout had. */
-:is(.btn,.nav-item,.kh,.kh-toggle,.lane-in,.group-fold,.seg button,.ws-btn,.crumb,.crumb-proj,.mi,.chip,.paused-mark,.waiting-mark) > :is(span,b):not(.end,.count,.n,.av,.dot,.chev,.mi-lead),
+:is(.btn,.nav-item,.kh,.kh-toggle,.lane-in,.group-fold,.seg button,.ws-btn,.crumb,.crumb-proj,.mi,.chip,.paused-mark,.waiting-mark) > :is(span,b):not(.end,.count,.n,.av,.dot,.chev,.mi-lead,.mcheck),
 .mi-l{text-box:trim-both cap alphabetic;padding-block:5px;margin-block:-5px}
 /* A long epic name or label ends in an ellipsis in its chip instead of being cut. */
 .chip > span:not(.dot,.av){min-width:0;overflow:hidden;text-overflow:ellipsis}
