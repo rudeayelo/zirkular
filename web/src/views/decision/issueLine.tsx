@@ -6,6 +6,7 @@ import { loadHistory, useReplica } from '../../replica/store'
 import type { AgentRequest } from '../../replica/types'
 import { path } from '../../shell/routes'
 import { Icon, StatusIcon } from '../../ui/icons'
+import { ProjectIcon } from '../../ui/ProjectIcon'
 import { useMember } from '../../ui/people'
 import { typing } from './flow'
 import { descriptionHead, latestActivity } from './issueFacts'
@@ -77,7 +78,7 @@ function Facts({ r, keys }: { r: AgentRequest; keys: boolean }) {
         </span>
         {project && (
           <span>
-            <Icon name="box" size="sm" />
+            <ProjectIcon id={issue.project_id} size="sm" />
             {project}
             {epic && (
               <>

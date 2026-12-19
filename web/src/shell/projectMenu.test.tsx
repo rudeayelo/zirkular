@@ -45,13 +45,13 @@ describe('the menu of a shared project', () => {
     vi.useRealTimers()
   })
 
-  it('offers Allowed agents between Rename and Delete project… to a human, and not to an agent', () => {
+  it('offers Change icon… and Allowed agents between Rename and Delete project… to a human, and not to an agent', () => {
     openProjectMenu('p1', anchor)
-    expect(menu().items.map((i) => i.label)).toEqual(['Rename', 'Allowed agents', 'Delete project…'])
+    expect(menu().items.map((i) => i.label)).toEqual(['Rename', 'Change icon…', 'Allowed agents', 'Delete project…'])
     useMenu.setState({ menu: null, lastClosed: null })
     useSession.setState({ member: { id: 'a1', kind: 'agent' } as Member })
     openProjectMenu('p1', anchor)
-    expect(menu().items.map((i) => i.label)).toEqual(['Rename', 'Delete project…'])
+    expect(menu().items.map((i) => i.label)).toEqual(['Rename', 'Change icon…', 'Delete project…'])
   })
 
   it('opens a picker with All agents first, all ticked; unticking one agent leaves it to the others in one request', async () => {
@@ -90,7 +90,7 @@ describe('the Archived epics item of a project menu', () => {
     setNavigator(go)
     withEpic(false)
     openProjectMenu('p1', anchor)
-    expect(labels()).toEqual(['Rename', 'Allowed agents', 'Delete project…'])
+    expect(labels()).toEqual(['Rename', 'Change icon…', 'Allowed agents', 'Delete project…'])
     closeMenu()
     withEpic(true)
     openProjectMenu('p1', anchor)

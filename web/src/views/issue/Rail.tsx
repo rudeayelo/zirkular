@@ -6,6 +6,7 @@ import { useReplica } from '../../replica/store'
 import type { Issue } from '../../replica/types'
 import { path } from '../../shell/routes'
 import { Icon, StatusIcon } from '../../ui/icons'
+import { ProjectIcon } from '../../ui/ProjectIcon'
 import { openDuePicker } from '../../ui/DueDatePicker'
 import { dueLabel } from '../../ui/dueDate'
 import { AvById, useMember } from '../../ui/people'
@@ -93,7 +94,7 @@ export function Rail({ issue, children }: { issue: Issue; children?: ReactNode }
       </RailSection>
       <RailSection title="Project">
         <Link className="pick" to={path.project(project.id)}>
-          <Icon name="box" size="sm" />
+          <ProjectIcon id={project.id} size="sm" />
           <span>{project.name}</span>
         </Link>
         <div className="rail-tree">

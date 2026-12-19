@@ -8,6 +8,8 @@ import { unreadCount } from '../views/inbox/rows'
 import { useInbox } from '../views/inbox/store'
 import { useSession } from '../session'
 import { Icon } from '../ui/icons'
+import { ProjectIcon } from '../ui/ProjectIcon'
+import { ProjectIconButton } from './IconPicker'
 import { AvById } from '../ui/people'
 import { useUi } from '../ui/state'
 import { path } from './routes'
@@ -278,9 +280,11 @@ function ProjectRow({ project: p, active }: { project: Project; active: boolean 
   return (
     <div className="nav-row" {...menu}>
       <Link className={`nav-item${active ? ' on' : ''}`} to={path.project(p.id)} {...railTip(rail, p.name)}>
-        <Icon name="box" />
+        <ProjectIcon id={p.id} />
         <span className="nav-label nav-name">{p.name}</span>
       </Link>
+      {/* Over the icon of the row; in the rail the whole chip is the link, the menu has Change icon. */}
+      <ProjectIconButton id={p.id} className="row-ico" />
       <button className="row-more" aria-label={`${p.name} menu`} onClick={(e) => openProjectMenu(p.id, e.currentTarget)}>
         <Icon name="ellipsis" size="sm" />
       </button>
@@ -304,7 +308,7 @@ function RenameRow({ project: p }: { project: Project }) {
   }
   return (
     <div className="nav-item renaming">
-      <Icon name="box" />
+      <ProjectIcon id={p.id} />
       <input
         ref={input}
         className="rename-in"
