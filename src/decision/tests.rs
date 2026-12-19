@@ -70,6 +70,12 @@ fn a_request_needs_one_decision_to_answer() {
 }
 
 #[test]
+fn a_draft_with_an_approval_is_refused_saying_the_draft_is_approved_itself() {
+    let both = json!([{"type": "draft", "text": "v2 is out."}, {"type": "approval"}]);
+    assert!(refusal(both).contains("a draft is approved by itself"));
+}
+
+#[test]
 fn two_answer_blocks_cannot_share_an_id() {
     let twice = json!([{"type": "free_text", "id": "why"}, {"type": "number", "id": "why", "min": 1, "max": 2}]);
     assert!(refusal(twice).contains("\"why\""));

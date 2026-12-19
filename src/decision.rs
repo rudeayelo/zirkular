@@ -146,7 +146,8 @@ pub enum Block {
     Approval {
         #[serde(default)]
         id: String,
-        /// What approving does, like "Deploy v2.3 to production".
+        /// What approving does, like "Deploy v2.3 to production". For a text to
+        /// approve, use a `draft` instead: they may edit it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
@@ -155,6 +156,8 @@ pub enum Block {
     Draft {
         #[serde(default)]
         id: String,
+        /// What approving the text does, like "Publish". A draft is approved by
+        /// itself: no `approval` block with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         text: String,
@@ -787,6 +790,13 @@ pub fn checked_blocks(blocks: Vec<Block>) -> Result<Vec<Block>> {
             "one decision per request: at most {MAX_ANSWER_BLOCKS} blocks to answer; you sent {}. Ask the rest in another request",
             answers.len()
         )));
+    }
+    let has_draft = answers.iter().any(|b| matches!(b, Block::Draft { .. }));
+    if has_draft && answers.iter().any(|b| matches!(b, Block::Approval { .. })) {
+        return Err(invalid(
+            "a draft is approved by itself (they may edit it first): drop the approval block"
+                .into(),
+        ));
     }
     if answers.len() > 1 && answers.iter().any(|b| b.is_approval()) {
         return Err(invalid(
