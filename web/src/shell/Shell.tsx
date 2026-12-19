@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, type CSSProperties } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { useReplica } from '../replica/store'
 import { ContextMenuHost } from '../ctxmenu/ContextMenu'
@@ -19,12 +19,17 @@ import { Sidebar, Tabbar } from './Sidebar'
 import { CloseHost } from '../views/issue/CloseConfirm'
 import { WaitingHost } from '../views/issue/WaitingPrompt'
 import { useInboxFeed } from '../views/inbox/store'
+import { SIDEBAR_RAIL_WIDTH } from './sidebarWidth'
 
 /** Signed-in frame: sidebar, the page, the tab bar on a phone, and the overlays. */
 export function Shell() {
   const phase = useReplica((s) => s.phase)
   const palette = useUi((s) => s.palette)
   const connect = useUi((s) => s.connect)
+  const rail = useUi((s) => s.sideRail)
+  const sideWidth = useUi((s) => s.sideWidth)
+  const dragging = useUi((s) => s.sideDragging)
+  const snapping = useUi((s) => s.sideSnapping)
   const { pathname } = useLocation()
   useGlobalKeys()
   useDragAndDrop()
@@ -44,7 +49,10 @@ export function Shell() {
   if (phase !== 'ready') return null
   return (
     <>
-      <div className="app">
+      <div
+        className={'app' + (rail ? ' rail' : '') + (dragging ? ' side-dragging' : '') + (snapping ? ' side-snapping' : '')}
+        style={{ '--side-w': `${rail ? SIDEBAR_RAIL_WIDTH : sideWidth}px` } as CSSProperties}
+      >
         <Sidebar />
         <main className="main" id="main">
           <Outlet />

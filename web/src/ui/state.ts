@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import type { Status } from '../replica/types'
 import { ALL_GROUPINGS, GROUPINGS, type Grouping } from '../views/board/lanes'
+import { parseSidebarWidth, SIDEBAR_DEFAULT_WIDTH, type SidebarShape } from '../shell/sidebarWidth'
 
 export const MOBILE_MAX_WIDTH = 760
 export const isMobile = () => window.innerWidth <= MOBILE_MAX_WIDTH
@@ -25,6 +26,11 @@ export const LAYOUT_KEY = 'zk-layout'
 export const GROUP_KEY = 'zk-group'
 export const GROUP_ALL_KEY = 'zk-group-all'
 export type Layout = 'list' | 'board'
+
+/** The sidebar's last expanded width, and whether it is folded to the icon rail. */
+export const SIDEBAR_WIDTH_KEY = 'zk-side-w'
+export const SIDEBAR_RAIL_KEY = 'zk-side-rail'
+const RAIL_ON = '1'
 
 /** Sidebar sections the user folded, by section id. */
 export const SECTIONS_CLOSED_KEY = 'zk-sections-closed'
@@ -90,9 +96,18 @@ type UiState = {
   /** One order for the activity of every issue. */
   tlOrder: TimelineOrder
   toggleTlOrder: () => void
-  /** Which projects are open in the sidebar. */
-  projOpen: Record<string, boolean>
-  toggleProject: (id: string, wasOpen: boolean) => void
+  /** The sidebar's width when open, and whether it is the icon rail. */
+  sideWidth: number
+  sideRail: boolean
+  /** Set while its edge is dragged (no animation) and for the moment after a snap (animated). */
+  sideDragging: boolean
+  sideSnapping: boolean
+  /** A shape from a drag is kept for the visit only; `remember` stores it. */
+  setSide: (shape: SidebarShape, remember?: boolean) => void
+  toggleSideRail: () => void
+  resetSide: () => void
+  setSideDragging: (dragging: boolean) => void
+  setSideSnapping: (snapping: boolean) => void
   /** Sidebar sections folded by the user ("projects", "workspace"). */
   sectionsClosed: Record<string, boolean>
   toggleSection: (id: string) => void
@@ -153,8 +168,21 @@ export const useUi = create<UiState>((set, get) => ({
       remember(SECTIONS_CLOSED_KEY, JSON.stringify(sectionsClosed))
       return { sectionsClosed }
     }),
-  projOpen: {},
-  toggleProject: (id, wasOpen) => set((s) => ({ projOpen: { ...s.projOpen, [id]: !wasOpen } })),
+  sideWidth: parseSidebarWidth(stored(SIDEBAR_WIDTH_KEY, '')),
+  sideRail: stored(SIDEBAR_RAIL_KEY, '') === RAIL_ON,
+  sideDragging: false,
+  sideSnapping: false,
+  setSide(shape, keep = true) {
+    if (keep) {
+      remember(SIDEBAR_WIDTH_KEY, String(shape.width))
+      remember(SIDEBAR_RAIL_KEY, shape.rail ? RAIL_ON : '')
+    }
+    set({ sideWidth: shape.width, sideRail: shape.rail })
+  },
+  toggleSideRail: () => get().setSide({ rail: !get().sideRail, width: get().sideWidth }),
+  resetSide: () => get().setSide({ rail: false, width: SIDEBAR_DEFAULT_WIDTH }),
+  setSideDragging: (sideDragging) => set({ sideDragging }),
+  setSideSnapping: (sideSnapping) => set({ sideSnapping }),
   answeredOpen: false,
   toggleAnswered: () => set((s) => ({ answeredOpen: !s.answeredOpen })),
   palette: false,

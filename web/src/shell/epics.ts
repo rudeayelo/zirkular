@@ -18,9 +18,7 @@ export const useEpicUi = create<{
   deleting: string | null
   /** Header fields of the epic page. */
   editing: { id: string; field: EpicField } | null
-  /** The sidebar row being renamed. */
-  renaming: string | null
-}>(() => ({ creating: null, deleting: null, editing: null, renaming: null }))
+}>(() => ({ creating: null, deleting: null, editing: null }))
 
 export const openNewEpic = (req: NewEpicRequest) => useEpicUi.setState({ creating: req })
 export const closeNewEpic = () => useEpicUi.setState({ creating: null })
@@ -28,7 +26,6 @@ export const askDeleteEpic = (id: string) => useEpicUi.setState({ deleting: id }
 export const closeDeleteEpic = () => useEpicUi.setState({ deleting: null })
 export const editEpicField = (id: string, field: EpicField) => useEpicUi.setState({ editing: { id, field } })
 export const stopEditingEpic = () => useEpicUi.setState({ editing: null })
-export const renameEpicRow = (id: string | null) => useEpicUi.setState({ renaming: id })
 
 /** Make an epic and, when `assignKey` is given, put that issue into it. Resolves to the new id. */
 export async function createEpicFor(projectId: string, name: string, description: string, assignKey?: string): Promise<string | null> {

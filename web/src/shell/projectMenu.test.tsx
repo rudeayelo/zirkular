@@ -71,7 +71,6 @@ describe('the menu of a shared project', () => {
 })
 
 describe('the Archived epics item of a project menu', () => {
-  const setWidth = (w: number) => vi.stubGlobal('window', { innerWidth: w })
   const labels = () => menu().items.map((i) => i.label)
   const withEpic = (archived: boolean) => {
     const base = applyEvents(EMPTY_REPLICA, [
@@ -84,13 +83,9 @@ describe('the Archived epics item of a project menu', () => {
     useSession.setState({ member: { id: 'u1', kind: 'human' } as Member })
     useMenu.setState({ menu: null, lastClosed: null })
   }
-  afterEach(() => {
-    closeMenu()
-    vi.unstubAllGlobals()
-  })
+  afterEach(() => closeMenu())
 
-  it('shows on a phone with the count, only when there are archived epics, and opens the list', () => {
-    setWidth(390)
+  it('shows with the count, only when there are archived epics, and opens the list', () => {
     const go = vi.fn()
     setNavigator(go)
     withEpic(false)
@@ -102,12 +97,5 @@ describe('the Archived epics item of a project menu', () => {
     expect(labels()).toContain('Archived epics (1)')
     pickRow(menu().items.find((i) => i.label === 'Archived epics (1)')!.id)
     expect(go).toHaveBeenCalledWith(path.archivedEpics('p1'))
-  })
-
-  it('stays out of the menu on a desktop, where the sidebar row is the way in', () => {
-    setWidth(1440)
-    withEpic(true)
-    openProjectMenu('p1', anchor)
-    expect(labels()).not.toContain('Archived epics (1)')
   })
 })

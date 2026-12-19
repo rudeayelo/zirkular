@@ -1,6 +1,10 @@
 import { useEffect } from 'react'
 
 const TIP_ATTR = 'data-tip'
+/** `data-tip-side="right"` puts the tip beside the element, centred on it, instead of above. */
+const SIDE_ATTR = 'data-tip-side'
+const SIDE_RIGHT = 'right'
+const SIDE_GAP_PX = 8
 /** Set on the body while a card or row is being dragged. */
 const DRAGGING_CLASS = 'dragging'
 const FIRST_DELAY_MS = 350
@@ -35,6 +39,12 @@ export function Tooltips() {
       el.textContent = t.getAttribute(TIP_ATTR)
       document.body.appendChild(el)
       const r = t.getBoundingClientRect()
+      if (t.getAttribute(SIDE_ATTR) === SIDE_RIGHT) {
+        el.classList.add('tip-right')
+        el.style.left = r.right + SIDE_GAP_PX + 'px'
+        el.style.top = r.top + (r.height - el.offsetHeight) / 2 + 'px'
+        return
+      }
       const left = Math.max(8, Math.min(r.left + r.width / 2 - el.offsetWidth / 2, innerWidth - el.offsetWidth - 8))
       let top = r.top - el.offsetHeight - 6
       if (top < 8) top = r.bottom + 6
