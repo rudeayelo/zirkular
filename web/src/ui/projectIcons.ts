@@ -1,0 +1,136 @@
+/** The icons a shared project can wear. The same list as `PROJECT_ICONS` in
+ * `src/model.rs`; `tests/project_icons.rs` fails when the two differ. */
+export const PROJECT_ICONS = [
+  'box',
+  'rocket',
+  'house',
+  'wrench',
+  'sparkles',
+  'flask-conical',
+  'book-open',
+  'briefcase',
+  'building-2',
+  'calendar',
+  'camera',
+  'car',
+  'cloud',
+  'code',
+  'cpu',
+  'database',
+  'dumbbell',
+  'flag',
+  'folder',
+  'gamepad-2',
+  'globe',
+  'graduation-cap',
+  'heart',
+  'image',
+  'key',
+  'lamp',
+  'landmark',
+  'leaf',
+  'lightbulb',
+  'map',
+  'megaphone',
+  'music',
+  'package',
+  'palette',
+  'pen-tool',
+  'plane',
+  'puzzle',
+  'shield',
+  'shopping-cart',
+  'smartphone',
+  'star',
+  'sun',
+  'target',
+  'terminal',
+  'trophy',
+  'truck',
+  'utensils',
+  'wallet',
+  'zap',
+  'bike',
+  'coffee',
+  'paw-print',
+  'shirt',
+  'sofa',
+  'tree-pine',
+  'wifi',
+] as const
+
+/** What a project shows without an icon. It is also the first of the set. */
+export const DEFAULT_PROJECT_ICON = 'box'
+
+/** Words people may type to find an icon, besides its name. */
+export const PROJECT_ICON_ALIASES: Record<string, string> = {
+  house: 'home',
+  briefcase: 'work job business',
+  'building-2': 'office company',
+  'flask-conical': 'lab science research',
+  landmark: 'bank money admin',
+  sparkles: 'ai magic new',
+  wrench: 'tools fix repair garage',
+  car: 'vehicle auto',
+  truck: 'delivery transport',
+  shield: 'security safe',
+  wallet: 'money budget finance',
+  'shopping-cart': 'shop buy',
+  utensils: 'food kitchen cook',
+  coffee: 'cafe drink',
+  map: 'travel places',
+  plane: 'travel trip flight',
+  folder: 'files documents',
+  code: 'dev software',
+  terminal: 'cli shell dev',
+  cpu: 'hardware chip',
+  database: 'data storage',
+  smartphone: 'mobile phone app',
+  image: 'photo picture',
+  camera: 'photo',
+  palette: 'design art color',
+  'pen-tool': 'design draw',
+  lightbulb: 'idea',
+  megaphone: 'marketing announce',
+  target: 'goal focus',
+  flag: 'milestone',
+  trophy: 'win goal',
+  star: 'favorite',
+  'tree-pine': 'garden nature outdoors',
+  leaf: 'garden nature plant',
+  sun: 'energy solar weather',
+  zap: 'power electric fast',
+  dumbbell: 'gym fitness sport',
+  bike: 'cycling sport',
+  'paw-print': 'pet animal dog cat',
+  shirt: 'clothes',
+  sofa: 'furniture living',
+  wifi: 'network internet',
+  globe: 'web world site',
+  'book-open': 'docs reading learn',
+  'graduation-cap': 'school study learn',
+  heart: 'health family love',
+  music: 'audio sound',
+  lamp: 'light home',
+  key: 'access password',
+  puzzle: 'plugin extension',
+  package: 'box shipping release',
+  calendar: 'plan schedule date',
+  gamepad: 'game play',
+  'gamepad-2': 'game play',
+}
+
+/** The name with spaces, as people read it. */
+export function iconLabel(name: string): string {
+  return name.replace(/-/g, ' ')
+}
+
+/** The icons whose name or aliases hold every word of `query`, in set order. */
+export function findProjectIcons(query: string): string[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return [...PROJECT_ICONS]
+  return PROJECT_ICONS.filter((name) => {
+    const hay = `${iconLabel(name)} ${PROJECT_ICON_ALIASES[name] ?? ''}`
+    return words.every((w) => hay.includes(w))
+  })
+}

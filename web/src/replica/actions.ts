@@ -350,6 +350,17 @@ export async function renameProject(id: string, name: string): Promise<boolean> 
   )
 }
 
+/** Change a shared project's icon (a name of `PROJECT_ICONS`; empty puts the default back). */
+export async function setProjectIcon(id: string, icon: string): Promise<boolean> {
+  const project = view().projects[id]
+  if (!project) return false
+  const from = project.icon ?? ''
+  if (icon === from) return true
+  return commit([localEvent(me(), KIND.projectUpdated, null, { id, icon: { from, to: icon } })], () =>
+    api.setProjectIcon(id, icon),
+  )
+}
+
 /**
  * One pick in the Allowed agents picker goes out at once, with a toast that says what an agent taken out lost and
  * offers Undo. Undo sends the inverse write: it lets the agent back in, and leaves unassigned what was unassigned.
