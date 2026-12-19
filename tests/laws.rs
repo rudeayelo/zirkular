@@ -1248,10 +1248,16 @@ fn fitting_value(block: &Block, answer: &AnswerSpec) -> Option<BlockValue> {
                 .collect(),
             labels: vec![],
         },
-        Block::Number { min, .. } => BlockValue::Number { value: min.clone() },
+        Block::Number { min, .. } => BlockValue::Number {
+            value: min.clone(),
+            unit: None,
+            unit_first: false,
+        },
         Block::Range { min, max, .. } => BlockValue::Range {
             min: min.clone(),
             max: max.clone(),
+            unit: None,
+            unit_first: false,
         },
         Block::FreeText { .. } => BlockValue::FreeText { text },
         Block::Approval { .. } => BlockValue::Approval {

@@ -235,6 +235,15 @@ pub struct VariantOption {
     pub frame: Option<Frame>,
 }
 
+/// Units that go before the number.
+const PREFIX_UNITS: [&str; 3] = ["€", "$", "£"];
+
+/// The unit as an answer records it: the block's, and whether it goes first.
+fn unit_of(unit: &Option<String>) -> (Option<String>, bool) {
+    let first = unit.as_deref().is_some_and(|u| PREFIX_UNITS.contains(&u));
+    (unit.clone(), first)
+}
+
 fn is_false(b: &bool) -> bool {
     !b
 }
@@ -257,10 +266,22 @@ pub enum BlockValue {
     },
     Number {
         value: Number,
+        /// Filled in by Zirkular from the block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        /// Filled in by Zirkular: a currency goes before the number.
+        #[serde(default, skip_serializing_if = "is_false")]
+        unit_first: bool,
     },
     Range {
         min: Number,
         max: Number,
+        /// Filled in by Zirkular from the block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        /// Filled in by Zirkular: a currency goes before the numbers.
+        #[serde(default, skip_serializing_if = "is_false")]
+        unit_first: bool,
     },
     Variants {
         option: String,
@@ -955,7 +976,16 @@ fn fitted_value(id: &str, block: &Block, value: &BlockValue) -> Result<BlockValu
                 labels: ordered.iter().map(|o| o.label.clone()).collect(),
             }
         }
-        (Block::Number { min, max, step, .. }, BlockValue::Number { value: n }) => {
+        (
+            Block::Number {
+                min,
+                max,
+                step,
+                unit,
+                ..
+            },
+            BlockValue::Number { value: n, .. },
+        ) => {
             let scale = Scale {
                 min,
                 max,
@@ -964,9 +994,25 @@ fn fitted_value(id: &str, block: &Block, value: &BlockValue) -> Result<BlockValu
             if let Some(why) = scale.misfit(n) {
                 return Err(invalid(format!("{at}: {why}")));
             }
-            BlockValue::Number { value: n.clone() }
+            let (unit, unit_first) = unit_of(unit);
+            BlockValue::Number {
+                value: n.clone(),
+                unit,
+                unit_first,
+            }
         }
-        (Block::Range { min, max, step, .. }, BlockValue::Range { min: lo, max: hi }) => {
+        (
+            Block::Range {
+                min,
+                max,
+                step,
+                unit,
+                ..
+            },
+            BlockValue::Range {
+                min: lo, max: hi, ..
+            },
+        ) => {
             let scale = Scale {
                 min,
                 max,
@@ -980,9 +1026,12 @@ fn fitted_value(id: &str, block: &Block, value: &BlockValue) -> Result<BlockValu
                     "{at}: needs min <= max; you sent min {lo}, max {hi}"
                 )));
             }
+            let (unit, unit_first) = unit_of(unit);
             BlockValue::Range {
                 min: lo.clone(),
                 max: hi.clone(),
+                unit,
+                unit_first,
             }
         }
         (Block::FreeText { .. }, BlockValue::FreeText { text }) => {
@@ -1079,10 +1128,27 @@ pub fn fitted_answer(blocks: &[Block], answer: &AnswerDraft) -> Result<AnswerDra
     }
 }
 
-/// The answer with the option labels its blocks give, where it has none: old
-/// answers kept only the option's position.
+/// The answer with the option labels and units its blocks give, where it has
+/// none: old answers kept only the option's position and the bare number.
 pub fn labelled(blocks: &[Block], mut answer: AnswerDraft) -> AnswerDraft {
     for (id, value) in answer.values.iter_mut() {
+        if let (
+            BlockValue::Number {
+                unit, unit_first, ..
+            }
+            | BlockValue::Range {
+                unit, unit_first, ..
+            },
+            Some(Block::Number { unit: given, .. } | Block::Range { unit: given, .. }),
+        ) = (
+            &mut *value,
+            blocks.iter().find(|b| b.answer_id() == Some(id)),
+        ) {
+            if unit.is_none() {
+                (*unit, *unit_first) = unit_of(given);
+            }
+            continue;
+        }
         let options: Vec<(&str, &str)> = match blocks.iter().find(|b| b.answer_id() == Some(id)) {
             Some(Block::Choice { options, .. } | Block::Multi { options, .. }) => options
                 .iter()

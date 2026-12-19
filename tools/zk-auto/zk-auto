@@ -236,6 +236,13 @@ def excerpt(text, limit=200):
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def number_text(value, number):
+    unit = value.get("unit")
+    if not unit:
+        return str(number)
+    return "%s%s" % (unit, number) if value.get("unit_first") else "%s %s" % (number, unit)
+
+
 def answer_summary(payload):
     """What the person answered, in a few words: "picked Dense", "10–30", "approved with edits"."""
     words = payload.get("words")
@@ -252,9 +259,9 @@ def answer_summary(payload):
         elif kind == "multi":
             parts.append("picked %s" % ", ".join(value.get("labels") or value.get("options") or []))
         elif kind == "number":
-            parts.append(str(value.get("value")))
+            parts.append(number_text(value, value.get("value")))
         elif kind == "range":
-            parts.append("%s–%s" % (value.get("min"), value.get("max")))
+            parts.append(number_text(value, "%s–%s" % (value.get("min"), value.get("max"))))
         elif kind == "free_text":
             parts.append('"%s"' % value.get("text", ""))
         elif kind in ("approval", "draft"):

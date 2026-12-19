@@ -212,7 +212,7 @@ fn every_answer_block_takes_a_value_of_its_own_type() {
         json!({"values": {
             "choice": {"type": "choice", "option": "2", "label": "B"},
             "multi": {"type": "multi", "options": ["1", "3"], "labels": ["X", "Z"]},
-            "number": {"type": "number", "value": 30},
+            "number": {"type": "number", "value": 30, "unit": "s"},
             "range": {"type": "range", "min": 20, "max": 40}
         }})
     );
@@ -340,5 +340,37 @@ fn labels_fill_in_from_the_blocks_when_an_answer_has_none() {
             option: "2".into(),
             label: "Wait".into()
         }
+    );
+}
+
+#[test]
+fn numbers_and_ranges_carry_their_unit_and_the_side_a_currency_goes_on() {
+    let blocks_json = json!([
+        {"type": "number", "id": "wait", "min": 0, "max": 60, "unit": "s"},
+        {"type": "range", "id": "band", "min": 0, "max": 100, "unit": "€"},
+        {"type": "number", "id": "bare", "min": 0, "max": 10}
+    ]);
+    let fitted = fit(
+        blocks_json.clone(),
+        json!({"values": {
+            "wait": {"type": "number", "value": 45, "unit": "years"},
+            "band": {"type": "range", "min": 10, "max": 30},
+            "bare": {"type": "number", "value": 3}
+        }}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&fitted).unwrap(),
+        json!({"values": {
+            "wait": {"type": "number", "value": 45, "unit": "s"},
+            "band": {"type": "range", "min": 10, "max": 30, "unit": "€", "unit_first": true},
+            "bare": {"type": "number", "value": 3}
+        }})
+    );
+    // An answer recorded before units were kept gets them on replay.
+    let old = answer(json!({"values": {"wait": {"type": "number", "value": 45}}}));
+    assert_eq!(
+        serde_json::to_value(labelled(&checked(blocks_json).unwrap(), old)).unwrap(),
+        json!({"values": {"wait": {"type": "number", "value": 45, "unit": "s"}}})
     );
 }

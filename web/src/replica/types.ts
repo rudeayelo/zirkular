@@ -107,8 +107,8 @@ export type Block = ViewBlock | AnswerBlock
 export type BlockValue =
   | { type: 'choice'; option: string; label?: string }
   | { type: 'multi'; options: string[]; labels?: string[] }
-  | { type: 'number'; value: number }
-  | { type: 'range'; min: number; max: number }
+  | { type: 'number'; value: number; unit?: string; unit_first?: boolean }
+  | { type: 'range'; min: number; max: number; unit?: string; unit_first?: boolean }
   | { type: 'variants'; option: string; label?: string }
   | { type: 'free_text'; text: string }
   | { type: 'approval'; approved: boolean; note?: string }

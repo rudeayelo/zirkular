@@ -725,7 +725,7 @@ async fn an_answer_is_typed_per_block_and_a_wrong_one_says_what_fits() {
         answered["request"]["answer"]["values"],
         json!({
             "order": {"type": "choice", "option": "2", "label": "Newest"},
-            "timeout": {"type": "number", "value": 45}
+            "timeout": {"type": "number", "value": 45, "unit": "s"}
         })
     );
 }

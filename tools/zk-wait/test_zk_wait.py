@@ -374,8 +374,9 @@ class ZkWaitTests(unittest.TestCase):
     def test_answers_read_as_what_the_person_typed(self):
         cases = [
             ({"values": {"b": {"type": "multi", "options": ["1", "2"], "labels": ["A", "B"]}}}, "picked A, B"),
-            ({"values": {"b": {"type": "range", "min": 10, "max": 30}}}, "10–30"),
-            ({"values": {"b": {"type": "number", "value": 45}}}, "45"),
+            ({"values": {"b": {"type": "range", "min": 10, "max": 30, "unit": "s"}}}, "10–30 s"),
+            ({"values": {"b": {"type": "range", "min": 10, "max": 30, "unit": "€", "unit_first": True}}}, "€10–30"),
+            ({"values": {"b": {"type": "number", "value": 45, "unit": "s"}}}, "45 s"),
             ({"values": {"b": {"type": "approval", "approved": False, "note": "too risky"}}}, "rejected — too risky"),
             ({"values": {"b": {"type": "draft", "approved": True, "changed": True}}}, "approved with edits"),
             ({"values": {"b": {"type": "free_text", "text": "Use the second"}}}, '"Use the second"'),
