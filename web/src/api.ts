@@ -1,4 +1,4 @@
-import type { AgentAccess, AgentRequest, Answer, Epic, Issue, LogEvent, Member, Project, Snapshot, Status } from './replica/types'
+import type { AgentAccess, AgentRequest, AnswerDraft, Epic, Issue, LogEvent, Member, Project, Snapshot, Status } from './replica/types'
 
 export type { Member }
 
@@ -80,8 +80,6 @@ export type NewIssue = {
 
 export type MoveBody = { status?: Status; before?: string; after?: string }
 
-export type AnswerBody = { kind: Answer['kind']; index?: number; text?: string; note?: string }
-
 export type InviteInfo = {
   valid: boolean
   reason?: string
@@ -130,7 +128,9 @@ export const api = {
   /** Humans release any claim. Claiming is for agents, through MCP or REST. */
   releaseClaim: (key: string) => request<Written>(`/api/issues/${encodeURIComponent(key)}/claim`, { method: 'DELETE' }),
 
-  answer: (id: string, body: AnswerBody) => post<Written>(`/api/requests/${encodeURIComponent(id)}/answer`, body),
+  /** A short-lived URL that shows one HTML demo in a sandboxed frame. */
+  demoTicket: (attachment: string) => post<{ url: string; expires_at: number }>(`/api/attachments/${encodeURIComponent(attachment)}/ticket`),
+  answer: (id: string, body: AnswerDraft) => post<Written>(`/api/requests/${encodeURIComponent(id)}/answer`, body),
   /** The human who answered takes it back, within ten minutes. */
   reopenRequest: (id: string) => post<Written>(`/api/requests/${encodeURIComponent(id)}/reopen`),
 
@@ -141,3 +141,8 @@ export const api = {
   createConnectCode: () => post<{ code: string; expires_at: number }>('/api/connect-codes'),
   revokeMember: (id: string) => post<Written>(`/api/members/${encodeURIComponent(id)}/revoke`),
 }
+
+/** An attachment's bytes: images go straight into an <img>. */
+export const attachmentUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}`
+/** The icon of an app a request names; 404 means none. */
+export const appIconUrl = (domain: string) => `/api/apps/${encodeURIComponent(domain)}/icon`

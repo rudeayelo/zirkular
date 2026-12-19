@@ -1,23 +1,24 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { AnswerInput } from '../../replica/actions'
-import type { AgentRequest } from '../../replica/types'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import type { AgentRequest, AnswerDraft } from '../../replica/types'
 import { Icon } from '../../ui/icons'
-import { useMember } from '../../ui/people'
-import { Rich } from '../../ui/rich'
-import { useAutoGrow } from '../../ui/autogrow'
-import { recommendedFirst } from '../answerOptions'
+import { usePhone } from '../../ui/state'
+import { keyedBlock } from '../decision/blocks'
+import { DecisionBody } from '../decision/Detail'
+import { kindOf } from '../decision/kind'
+import { AppLogo } from '../decision/parts'
 import { keyGuard } from '../keyGuard'
 import { answerNote, answerSummary, askers } from '../requestGroups'
-import { AnswerText, TYPE_ICON } from '../requests'
-import { answerForKey, neighbour, nextOpenId, openOf, recommendedPicks } from './groupModel'
+import { AnswerText } from '../requests'
+import { neighbour, nextOpenId, openOf, pickAnswer, recommendedPicks } from './groupModel'
 import { AnsweredBy, GroupBar, GroupHead, Pips, useAgentNames, useAnswers, useGroupKeys, type Group } from './shared'
-
-type Field = HTMLInputElement | HTMLTextAreaElement
 
 /** How long a line takes to open or fold; matches `--ag-reveal` in the stylesheet. */
 const REVEAL_MS = 150
 
-const recommendedLabel = (r: AgentRequest) => r.options.find((o) => o.recommended)?.label
+const recommendedLabel = (r: AgentRequest) => keyedBlock(r)?.options.find((o) => o.recommended)?.label
+
+/** Whether the line around a part is open: a line that is folding keeps its content but not the keys. */
+const LineOpen = createContext(false)
 
 /**
  * A · Agenda. One line per request, open one at a time: the line being answered opens in place and
@@ -28,9 +29,6 @@ export function AgendaDetail({ g, onAllSent, onEdge }: { g: Group; onAllSent: ()
   const ids = rs.map((r) => r.id)
   const { send, undo, undoable, accept } = useAnswers(rs)
   const [active, setActive] = useState<string | null>(openOf(rs)[0]?.id ?? null)
-  /** The answer field of each open line, so a line that folds cannot take the focus target of the next one. */
-  const fields = useRef(new Map<string, Field>())
-  const fieldOf = (id: string) => (el: Field | null) => void (el ? fields.current.set(id, el) : fields.current.delete(id))
   const list = useRef<HTMLDivElement>(null)
   const names = useAgentNames(askers(rs))
   const cur = rs.find((r) => r.id === active)
@@ -59,7 +57,7 @@ export function AgendaDetail({ g, onAllSent, onEdge }: { g: Group; onAllSent: ()
     }
   }
 
-  const answer = (r: AgentRequest, a: AnswerInput) => {
+  const answer = (r: AgentRequest, a: AnswerDraft) => {
     if (send(r, a)) advance(r.id, [r.id])
   }
   const acceptAll = () =>
@@ -77,20 +75,12 @@ export function AgendaDetail({ g, onAllSent, onEdge }: { g: Group; onAllSent: ()
       if (next) moveTo(next)
       else onEdge(dir)
     },
-    digit: (n) => {
-      if (!cur) return
-      const k = answerForKey(cur, n)
-      if (k && 'send' in k) answer(cur, k.send)
-      else if (k) (active ? fields.current.get(active) : undefined)?.focus()
-    },
+    // 1–9, ⌘↵, W, A and X belong to the open line; Enter takes its recommendation.
     enter: () => {
       if (!cur) return moveTo(openOf(rs)[0]?.id ?? null)
       if (cur.state !== 'pending') return
-      if (cur.type === 'question') (active ? fields.current.get(active) : undefined)?.focus()
-      else if (cur.type === 'choice') {
-        const pick = recommendedPicks([cur])[0]
-        if (pick) answer(cur, { kind: 'choose', index: pick.index })
-      }
+      const pick = recommendedPicks([cur])[0]
+      if (pick) answer(cur, pickAnswer(pick))
     },
   })
 
@@ -108,7 +98,6 @@ export function AgendaDetail({ g, onAllSent, onEdge }: { g: Group; onAllSent: ()
               r={r}
               on={r.id === active}
               undoable={undoable(r)}
-              field={fieldOf(r.id)}
               onToggle={() => moveTo(r.id === active ? null : r.id)}
               onAnswer={answer}
               onUndo={(x) => {
@@ -133,7 +122,6 @@ function Line({
   r,
   on,
   undoable,
-  field,
   onToggle,
   onAnswer,
   onUndo,
@@ -141,9 +129,8 @@ function Line({
   r: AgentRequest
   on: boolean
   undoable: boolean
-  field: (el: Field | null) => void
   onToggle: () => void
-  onAnswer: (r: AgentRequest, a: AnswerInput) => void
+  onAnswer: (r: AgentRequest, a: AnswerDraft) => void
   onUndo: (r: AgentRequest) => void
 }) {
   const done = r.state === 'answered'
@@ -152,13 +139,16 @@ function Line({
     <div className={'ag-row' + (on ? ' on' : '') + (done ? ' done' : '')} data-ag={r.id}>
       <button className="ag-head" onClick={onToggle} aria-expanded={on}>
         <Pips rs={[r]} />
-        <Icon name={TYPE_ICON[r.type]} size="sm" className="ag-type" />
+        <Icon name={kindOf(r).icon} size="sm" className="ag-type" />
         <span className="ag-main">
-          <span className="ag-q">{r.title}</span>
+          <span className="ag-title">
+            <span className="ag-q">{r.title}</span>
+            {r.app && <AppLogo app={r.app} size={16} />}
+          </span>
           {!on && (done ? <Answer r={r} undoable={undoable} onUndo={onUndo} /> : rec && <Recommended label={rec} />)}
         </span>
       </button>
-      <Reveal open={on}>{done ? <ReadOnly r={r} undoable={undoable} onUndo={onUndo} /> : <Open r={r} field={field} onAnswer={onAnswer} />}</Reveal>
+      <Reveal open={on}>{done ? <ReadOnly r={r} undoable={undoable} onUndo={onUndo} /> : <Open r={r} onAnswer={onAnswer} />}</Reveal>
     </div>
   )
 }
@@ -176,7 +166,9 @@ function Reveal({ open, children }: { open: boolean; children: ReactNode }) {
   if (!open && !mounted) return null
   return (
     <div className={'ag-reveal' + (open ? '' : ' out')} inert={!open || undefined}>
-      <div className="ag-reveal-in">{last.current}</div>
+      <div className="ag-reveal-in">
+        <LineOpen.Provider value={open}>{last.current}</LineOpen.Provider>
+      </div>
     </div>
   )
 }
@@ -222,142 +214,27 @@ function UndoLink({ onClick }: { onClick: () => void }) {
   )
 }
 
-function Body({ r }: { r: AgentRequest }) {
-  return r.body ? (
-    <div className="ag-text">
-      <Rich text={r.body} />
-    </div>
-  ) : null
-}
-
-/** The open line: the question, then the answers as a compact list. */
-function Open({ r, field, onAnswer }: { r: AgentRequest; field: (el: Field | null) => void; onAnswer: (r: AgentRequest, a: AnswerInput) => void }) {
-  const agent = useMember(r.from)?.short ?? 'the agent'
-  const [text, setText] = useState('')
-  const area = useRef<HTMLTextAreaElement>(null)
-  useAutoGrow(area, text)
-  const value = text.trim()
-
-  if (r.type === 'choice') {
-    const n = r.options.length
-    return (
-      <div className="ag-body">
-        <Body r={r} />
-        <div className="ag-opts" role="group" aria-label="Choose one; it sends at once">
-          {recommendedFirst(r.options).map(({ option: o, index }, k) => (
-            <button key={index} className="ag-opt" onClick={() => onAnswer(r, { kind: 'choose', index })}>
-              <span className="opt-n">{k + 1}</span>
-              <span className="ag-ol">{o.label}</span>
-              {o.recommended && <span className="rec">Recommended by {agent}</span>}
-            </button>
-          ))}
-          <div className="ag-opt other">
-            <span className="opt-n">{n + 1}</span>
-            <input
-              ref={field}
-              className="other-in"
-              placeholder="Something else…"
-              aria-label="Something else: write your own answer"
-              autoComplete="off"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && value) onAnswer(r, { kind: 'other', text: value })
-                else if (e.key === 'Escape') e.currentTarget.blur()
-              }}
-            />
-            <button className="btn primary other-send" disabled={!value} onClick={() => onAnswer(r, { kind: 'other', text: value })}>
-              Send
-            </button>
-          </div>
-        </div>
-      </div>
-    )
-  }
-  if (r.type === 'approval') {
-    return (
-      <div className="ag-body">
-        <Body r={r} />
-        <div className="ag-opts" role="group" aria-label="Approve or reject; it sends at once">
-          {(['approve', 'reject'] as const).map((kind, k) => (
-            <button key={kind} className="ag-opt" onClick={() => onAnswer(r, { kind, note: value })}>
-              <span className="opt-n">{k + 1}</span>
-              <span className="ag-ol">{kind === 'approve' ? 'Approve' : 'Reject'}</span>
-            </button>
-          ))}
-          <div className="ag-opt other">
-            <input
-              ref={field}
-              className="other-in"
-              placeholder={`Add a note for ${agent} (optional)`}
-              aria-label="Note"
-              autoComplete="off"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.blur()}
-            />
-          </div>
-        </div>
-      </div>
-    )
-  }
+/** The open line: what to look at and the controls, as in the inbox, without its head. */
+function Open({ r, onAnswer }: { r: AgentRequest; onAnswer: (r: AgentRequest, a: AnswerDraft) => void }) {
+  const open = useContext(LineOpen)
+  const phone = usePhone()
   return (
-    <div className="ag-body">
-      <Body r={r} />
-      <textarea
-        ref={(el) => {
-          area.current = el
-          field(el)
-        }}
-        className="note ag-note"
-        rows={3}
-        placeholder={`Answer ${agent}`}
-        aria-label="Answer"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && value) {
-            e.preventDefault()
-            onAnswer(r, { kind: 'answer', text: value })
-          } else if (e.key === 'Escape') e.currentTarget.blur()
-        }}
-      />
-      <div className="ag-send">
-        <span className="hint">
-          <kbd>⌘</kbd>
-          <kbd>↵</kbd> send
-        </span>
-        <button className="btn primary" disabled={!value} onClick={() => onAnswer(r, { kind: 'answer', text: value })}>
-          Send answer
-        </button>
-      </div>
+    <div className="ag-body rq-d rq-embed">
+      <DecisionBody r={r} phone={phone} keys={open} deliver={onAnswer} />
     </div>
   )
 }
 
-/** An answered line opened: the question as asked, every option with the chosen one marked, the full answer. */
+/** An answered line opened: what the request showed, then the answer as given. */
 function ReadOnly({ r, undoable, onUndo }: { r: AgentRequest; undoable: boolean; onUndo: (r: AgentRequest) => void }) {
-  const agent = useMember(r.from)?.short ?? 'the agent'
-  const a = r.answer
+  const phone = usePhone()
   return (
-    <div className="ag-body ro">
-      <Body r={r} />
-      {r.options.length > 0 && (
-        <ul className="ag-ro" aria-label="Options">
-          {recommendedFirst(r.options).map(({ option, index }) => {
-            const chosen = a?.kind === 'choose' && a.index === index
-            return (
-              <li key={index} className={chosen ? 'on' : ''}>
-                <span className="mk">{chosen && <Icon name="check" size="sm" />}</span>
-                <span>{option.label}</span>
-                {option.recommended && <span className="rec">Recommended by {agent}</span>}
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      <div className={'ag-given' + (a?.kind === 'choose' && !a.note && !a.via ? ' bare' : '')}>
-        <div className="ag-given-t">{a?.kind === 'choose' && !a.note && !a.via ? null : <AnswerText r={r} />}</div>
+    <div className="ag-body ro rq-d rq-embed">
+      <DecisionBody r={r} phone={phone} keys={false} readOnly />
+      <div className="ag-given">
+        <div className="ag-given-t">
+          <AnswerText r={r} />
+        </div>
         <AnsweredBy r={r} />
         {undoable && <UndoLink onClick={() => onUndo(r)} />}
       </div>

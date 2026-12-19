@@ -1,0 +1,376 @@
+use serde_json::{json, Value};
+
+use super::*;
+
+fn blocks(value: Value) -> Vec<Block> {
+    serde_json::from_value(value).expect("blocks parse")
+}
+
+fn checked(value: Value) -> Result<Vec<Block>> {
+    checked_blocks(blocks(value))
+}
+
+fn refusal(value: Value) -> String {
+    match checked(value) {
+        Err(Error::Invalid(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn answer(value: Value) -> AnswerDraft {
+    serde_json::from_value(value).expect("answer parses")
+}
+
+fn fit(blocks_json: Value, answer_json: Value) -> Result<AnswerDraft> {
+    let blocks = checked(blocks_json).expect("blocks are valid");
+    fitted_answer(&blocks, &answer(answer_json))
+}
+
+fn fit_refusal(blocks_json: Value, answer_json: Value) -> String {
+    match fit(blocks_json, answer_json) {
+        Err(Error::Invalid(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn choice() -> Value {
+    json!([{"type": "text", "text": "Context"},
+           {"type": "choice", "options": [{"label": "Ship"}, {"label": "Wait", "recommended": true}]}])
+}
+
+fn approval() -> Value {
+    json!([{"type": "approval", "label": "Deploy v2"}])
+}
+
+fn draft() -> Value {
+    json!([{"type": "draft", "text": "Hello team,\nv2 is out.", "format": "email",
+            "meta": [{"label": "To", "value": "team@example.com"}]}])
+}
+
+#[test]
+fn answer_blocks_and_options_get_ids_when_the_asker_gives_none() {
+    let out = checked(choice()).unwrap();
+    assert_eq!(out[1].answer_id(), Some("choice"));
+    let Block::Choice { options, .. } = &out[1] else {
+        panic!("a choice")
+    };
+    let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, ["1", "2"]);
+}
+
+#[test]
+fn a_request_needs_one_decision_to_answer() {
+    assert!(refusal(json!([{"type": "text", "text": "FYI"}])).contains("needs a block to answer"));
+    let five: Vec<Value> = (0..5)
+        .map(|i| json!({"type": "free_text", "id": format!("q{i}")}))
+        .collect();
+    assert!(refusal(Value::Array(five)).contains("one decision per request"));
+    let mixed = json!([{"type": "approval"}, {"type": "free_text"}]);
+    assert!(refusal(mixed).contains("only block to answer"));
+}
+
+#[test]
+fn a_draft_with_an_approval_is_refused_saying_the_draft_is_approved_itself() {
+    let both = json!([{"type": "draft", "text": "v2 is out."}, {"type": "approval"}]);
+    assert!(refusal(both).contains("a draft is approved by itself"));
+}
+
+#[test]
+fn two_answer_blocks_cannot_share_an_id() {
+    let twice = json!([{"type": "free_text", "id": "why"}, {"type": "number", "id": "why", "min": 1, "max": 2}]);
+    assert!(refusal(twice).contains("\"why\""));
+}
+
+#[test]
+fn scales_teach_what_was_wrong() {
+    let backwards = json!([{"type": "range", "min": 10, "max": 5}]);
+    assert_eq!(
+        refusal(backwards),
+        "blocks[0] (range): a range needs min < max; you sent min 10, max 5"
+    );
+    let off_step = json!([{"type": "number", "min": 0, "max": 100, "step": 5, "suggested": 12}]);
+    assert!(refusal(off_step).contains("suggested 12 is not on the step"));
+    let outside = json!([{"type": "range", "min": 0, "max": 10, "suggested": [2, 11]}]);
+    assert!(refusal(outside).contains("suggested 11 is outside 0..10"));
+    let upside_down = json!([{"type": "range", "min": 0, "max": 10, "suggested": [6, 2]}]);
+    assert!(refusal(upside_down).contains("low <= high"));
+    let big_step = json!([{"type": "number", "min": 0, "max": 1, "step": 2}]);
+    assert!(refusal(big_step).contains("step must be above 0"));
+}
+
+#[test]
+fn fractional_steps_count_as_on_step() {
+    let fine = json!([{"type": "number", "min": 0, "max": 1, "step": 0.1, "suggested": 0.3}]);
+    assert!(checked(fine).is_ok());
+}
+
+#[test]
+fn options_have_two_to_nine_and_one_recommendation_at_most() {
+    let one = json!([{"type": "choice", "options": [{"label": "Only"}]}]);
+    assert!(refusal(one).contains("needs 2 to 9 options; you sent 1"));
+    let two_picks = json!([{"type": "choice", "options": [
+        {"label": "A", "recommended": true}, {"label": "B", "recommended": true}]}]);
+    assert!(refusal(two_picks).contains("at most one option recommended"));
+    let multi = json!([{"type": "multi", "min": 3, "options": [{"label": "A"}, {"label": "B"}]}]);
+    assert!(refusal(multi).contains("1 <= min <= max <= 2"));
+}
+
+#[test]
+fn a_variant_shows_an_image_or_a_demo() {
+    let bare = json!([{"type": "variants", "options": [
+        {"label": "A", "image": "att_1"}, {"label": "B"}]}]);
+    assert!(refusal(bare).contains("image or a demo"));
+    let both = json!([{"type": "variants", "options": [
+        {"label": "A", "image": "att_1", "demo": "att_2"}, {"label": "B", "image": "att_3"}]}]);
+    assert!(refusal(both).contains("image or a demo"));
+}
+
+#[test]
+fn a_demo_variant_keeps_the_width_it_was_made_for() {
+    let phone = checked(json!([{"type": "variants", "options": [
+        {"label": "A", "demo": "att_1", "frame": "phone"}, {"label": "B", "demo": "att_2"}]}]))
+    .expect("frames are valid");
+    let Block::Variants { options, .. } = &phone[0] else {
+        panic!("variants")
+    };
+    assert_eq!(options[0].frame, Some(Frame::Phone));
+    assert_eq!(options[1].frame, None);
+    let pictured = json!([{"type": "variants", "options": [
+        {"label": "A", "image": "att_1", "frame": "phone"}, {"label": "B", "image": "att_2"}]}]);
+    assert!(refusal(pictured).contains("frame"));
+}
+
+#[test]
+fn unknown_block_types_and_fields_are_refused() {
+    let typo: std::result::Result<Vec<Block>, _> =
+        serde_json::from_value(json!([{"type": "choice", "choices": []}]));
+    assert!(typo.is_err());
+    let kind: std::result::Result<Vec<Block>, _> =
+        serde_json::from_value(json!([{"type": "slider"}]));
+    assert!(kind.is_err());
+}
+
+#[test]
+fn the_app_is_a_host_name_and_names_itself_after_it() {
+    let app = checked_app(Some(App {
+        domain: "WWW.Linear.app".into(),
+        name: None,
+    }))
+    .unwrap()
+    .unwrap();
+    assert_eq!(app.domain, "www.linear.app");
+    assert_eq!(app.name.as_deref(), Some("linear.app"));
+    let url = checked_app(Some(App {
+        domain: "https://linear.app/x".into(),
+        name: None,
+    }));
+    assert!(matches!(url, Err(Error::Invalid(m)) if m.contains("not a URL")));
+}
+
+#[test]
+fn attachments_are_listed_with_what_they_are_used_as() {
+    let out = checked(json!([
+        {"type": "image", "attachment": "att_a"},
+        {"type": "compare", "a": {"label": "Before", "attachment": "att_b"}, "b": {"label": "After", "attachment": "att_c"}},
+        {"type": "demo", "attachment": "att_d"},
+        {"type": "variants", "options": [{"label": "1", "image": "att_e"}, {"label": "2", "demo": "att_f"}]}
+    ]))
+    .unwrap();
+    assert_eq!(
+        attachment_uses(&out),
+        vec![
+            ("att_a", Use::Image),
+            ("att_b", Use::Image),
+            ("att_c", Use::Image),
+            ("att_d", Use::Demo),
+            ("att_e", Use::Image),
+            ("att_f", Use::Demo),
+        ]
+    );
+}
+
+#[test]
+fn every_answer_block_takes_a_value_of_its_own_type() {
+    let all = json!([
+        {"type": "choice", "options": [{"label": "A"}, {"label": "B"}]},
+        {"type": "multi", "options": [{"label": "X"}, {"label": "Y"}, {"label": "Z"}], "max": 2},
+        {"type": "number", "min": 1, "max": 60, "unit": "s"},
+        {"type": "range", "min": 0, "max": 100, "step": 10}
+    ]);
+    let fitted = fit(
+        all.clone(),
+        json!({"values": {
+            "choice": {"type": "choice", "option": "2"},
+            "multi": {"type": "multi", "options": ["3", "1"]},
+            "number": {"type": "number", "value": 30},
+            "range": {"type": "range", "min": 20, "max": 40}
+        }}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&fitted).unwrap(),
+        json!({"values": {
+            "choice": {"type": "choice", "option": "2", "label": "B"},
+            "multi": {"type": "multi", "options": ["1", "3"], "labels": ["X", "Z"]},
+            "number": {"type": "number", "value": 30, "unit": "s"},
+            "range": {"type": "range", "min": 20, "max": 40}
+        }})
+    );
+    let wrong_type = fit_refusal(
+        all.clone(),
+        json!({"values": {"choice": {"type": "free_text", "text": "B"}}}),
+    );
+    assert!(wrong_type.contains("values.choice is a choice block"));
+}
+
+#[test]
+fn answers_must_sit_inside_their_blocks() {
+    let number = json!([{"type": "number", "min": 1, "max": 10, "step": 1}]);
+    assert!(fit_refusal(
+        number.clone(),
+        json!({"values": {"number": {"type": "number", "value": 11}}})
+    )
+    .contains("outside 1..10"));
+    assert!(fit_refusal(number, json!({"values": {}})).contains("needs values"));
+    let multi = json!([{"type": "multi", "options": [{"label": "X"}, {"label": "Y"}]}]);
+    assert!(fit_refusal(
+        multi.clone(),
+        json!({"values": {"multi": {"type": "multi", "options": []}}})
+    )
+    .contains("pick 1 to 2"));
+    assert!(fit_refusal(
+        multi,
+        json!({"values": {"multi": {"type": "multi", "options": ["9"]}}})
+    )
+    .contains("option \"9\" is not one of 1, 2"));
+    let two = json!([{"type": "free_text", "id": "why"}, {"type": "free_text", "id": "when"}]);
+    assert!(fit_refusal(
+        two.clone(),
+        json!({"values": {"why": {"type": "free_text", "text": "x"}}})
+    )
+    .contains("values.when is missing"));
+    assert!(fit_refusal(
+        two,
+        json!({"values": {
+        "why": {"type": "free_text", "text": "x"}, "when": {"type": "free_text", "text": "y"},
+        "who": {"type": "free_text", "text": "z"}}})
+    )
+    .contains("values.who: no block to answer has that id"));
+}
+
+#[test]
+fn own_words_answer_any_request_but_an_approval() {
+    assert_eq!(
+        fit(choice(), json!({"words": "  neither, ask Ana  "})).unwrap(),
+        AnswerDraft::words("neither, ask Ana")
+    );
+    assert!(fit_refusal(approval(), json!({"words": "fine"})).contains("own words go in the note"));
+    assert!(fit_refusal(draft(), json!({"words": "fine"})).contains("own words go in the note"));
+    assert!(fit_refusal(
+        choice(),
+        json!({"words": "x", "values": {"choice": {"type": "choice", "option": "1"}}})
+    )
+    .contains("not both"));
+}
+
+#[test]
+fn an_approval_carries_own_words_as_its_note() {
+    let fitted = fit(
+        approval(),
+        json!({"values": {"approval": {"type": "approval", "approved": false, "note": " after the freeze "}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        fitted,
+        AnswerDraft::value(
+            "approval",
+            BlockValue::Approval {
+                approved: false,
+                note: Some("after the freeze".into())
+            }
+        )
+    );
+}
+
+#[test]
+fn a_draft_answer_carries_the_final_text_and_whether_it_changed() {
+    let kept = fit(
+        draft(),
+        json!({"values": {"draft": {"type": "draft", "approved": true}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        kept.values["draft"],
+        BlockValue::Draft {
+            approved: true,
+            text: Some("Hello team,\nv2 is out.".into()),
+            changed: false,
+            note: None
+        }
+    );
+    let edited = fit(
+        draft(),
+        json!({"values": {"draft": {"type": "draft", "approved": true, "text": "Hi all,\nv2 is out.", "changed": false}}}),
+    )
+    .unwrap();
+    assert!(matches!(
+        edited.values["draft"],
+        BlockValue::Draft { changed: true, .. }
+    ));
+    assert!(fit_refusal(
+        draft(),
+        json!({"values": {"draft": {"type": "draft", "approved": true, "text": "  "}}})
+    )
+    .contains("approved draft cannot be empty"));
+}
+
+#[test]
+fn labels_fill_in_from_the_blocks_when_an_answer_has_none() {
+    let blocks = checked(choice()).unwrap();
+    let old = AnswerDraft::value(
+        "choice",
+        BlockValue::Choice {
+            option: "2".into(),
+            label: String::new(),
+        },
+    );
+    assert_eq!(
+        labelled(&blocks, old).values["choice"],
+        BlockValue::Choice {
+            option: "2".into(),
+            label: "Wait".into()
+        }
+    );
+}
+
+#[test]
+fn numbers_and_ranges_carry_their_unit_and_the_side_a_currency_goes_on() {
+    let blocks_json = json!([
+        {"type": "number", "id": "wait", "min": 0, "max": 60, "unit": "s"},
+        {"type": "range", "id": "band", "min": 0, "max": 100, "unit": "€"},
+        {"type": "number", "id": "bare", "min": 0, "max": 10}
+    ]);
+    let fitted = fit(
+        blocks_json.clone(),
+        json!({"values": {
+            "wait": {"type": "number", "value": 45, "unit": "years"},
+            "band": {"type": "range", "min": 10, "max": 30},
+            "bare": {"type": "number", "value": 3}
+        }}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&fitted).unwrap(),
+        json!({"values": {
+            "wait": {"type": "number", "value": 45, "unit": "s"},
+            "band": {"type": "range", "min": 10, "max": 30, "unit": "€", "unit_first": true},
+            "bare": {"type": "number", "value": 3}
+        }})
+    );
+    // An answer recorded before units were kept gets them on replay.
+    let old = answer(json!({"values": {"wait": {"type": "number", "value": 45}}}));
+    assert_eq!(
+        serde_json::to_value(labelled(&checked(blocks_json).unwrap(), old)).unwrap(),
+        json!({"values": {"wait": {"type": "number", "value": 45, "unit": "s"}}})
+    );
+}

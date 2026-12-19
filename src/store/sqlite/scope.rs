@@ -310,7 +310,7 @@ mod tests {
         // A second start finds the version recorded and adds nothing.
         let mut conn = conn;
         super::super::migrate(&mut conn).unwrap();
-        let store = SqliteStore::init(conn).unwrap();
+        let store = SqliteStore::init(conn, crate::attachments::Files::memory()).unwrap();
 
         let projects = store.projects().unwrap();
         let mut owned: Vec<_> = projects
@@ -412,10 +412,28 @@ mod tests {
 
     /// Put the database back as version 12 left it: no agent access mode, no
     /// record of deleted projects, and no scope on events outside a personal project.
+    /// The decisions of migration 15 go too: the team asked nothing, so the old
+    /// requests table comes back empty.
     fn back_to_version_12(store: &SqliteStore) {
         store
             .raw_exec_for_tests(&format!(
-                "DROP TRIGGER events_no_update;
+                "DROP TABLE attachments;
+                 DROP TABLE app_icons;
+                 DROP TABLE demo_tickets;
+                 DROP TABLE requests;
+                 CREATE TABLE requests (
+                   id TEXT PRIMARY KEY, seq INTEGER NOT NULL, issue_key TEXT NOT NULL,
+                   from_id TEXT NOT NULL, to_id TEXT NOT NULL,
+                   kind TEXT NOT NULL CHECK (kind IN ('question', 'choice', 'approval')),
+                   title TEXT NOT NULL, body TEXT NOT NULL,
+                   options TEXT NOT NULL CHECK (json_valid(options)),
+                   state TEXT NOT NULL CHECK (state IN ('pending', 'answered', 'withdrawn')),
+                   answer TEXT CHECK (answer IS NULL OR json_valid(answer)),
+                   created_at INTEGER NOT NULL,
+                   withdrawal TEXT CHECK (withdrawal IS NULL OR json_valid(withdrawal)));
+                 CREATE INDEX requests_issue ON requests(issue_key, seq);
+                 CREATE INDEX requests_to ON requests(to_id, state);
+                 DROP TRIGGER events_no_update;
                  UPDATE events SET scope = NULL
                    WHERE scope IS NOT NULL
                      AND scope NOT IN (SELECT id FROM projects WHERE owner_id IS NOT NULL);

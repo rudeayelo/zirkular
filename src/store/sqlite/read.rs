@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::links;
+use crate::attachments::Attachment;
 use crate::error::Result;
 use crate::events::{IssueSlice, Kept};
 use crate::model::{
     sorted_labels, AgentAccess, Answer, Claim, Code, CodeKind, Comment, Epic, Issue, LaneEntry,
-    Project, Request, RequestKind, RequestState, Status,
+    Project, Request, RequestState, Status,
 };
 use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 
@@ -294,7 +295,7 @@ pub fn issue_slice(conn: &Connection, key: &str) -> Result<Option<IssueSlice>> {
     let requests = stmt
         .query_map([key], |r| {
             Ok(Kept {
-                seq: r.get(12)?,
+                seq: r.get(11)?,
                 row: request_from_row(r)?,
             })
         })?
@@ -309,29 +310,28 @@ pub fn issue_slice(conn: &Connection, key: &str) -> Result<Option<IssueSlice>> {
 }
 
 const REQUEST_COLUMNS: &str =
-    "id, issue_key, from_id, to_id, kind, title, body, options, state, answer, created_at, withdrawal";
+    "id, issue_key, from_id, to_id, title, app, blocks, state, answer, created_at, withdrawal";
 
 fn request_from_row(r: &Row) -> rusqlite::Result<Request> {
-    let kind: String = r.get(4)?;
-    let options: String = r.get(7)?;
-    let state: String = r.get(8)?;
-    let answer: Option<String> = r.get(9)?;
+    let app: Option<String> = r.get(5)?;
+    let blocks: String = r.get(6)?;
+    let state: String = r.get(7)?;
+    let answer: Option<String> = r.get(8)?;
     let answer = answer.and_then(|json| serde_json::from_str::<Answer>(&json).ok());
-    let withdrawal: Option<String> = r.get(11)?;
+    let withdrawal: Option<String> = r.get(10)?;
     let withdrawal = withdrawal.and_then(|json| serde_json::from_str(&json).ok());
     Ok(Request {
         id: r.get(0)?,
         issue_key: r.get(1)?,
         from: r.get(2)?,
         to: r.get(3)?,
-        kind: RequestKind::parse(&kind).unwrap_or(RequestKind::Question),
-        title: r.get(5)?,
-        body: r.get(6)?,
-        options: serde_json::from_str(&options).unwrap_or_default(),
+        title: r.get(4)?,
+        app: app.and_then(|json| serde_json::from_str(&json).ok()),
+        blocks: serde_json::from_str(&blocks).unwrap_or_default(),
         state: RequestState::parse(&state).unwrap_or(RequestState::Pending),
         answer,
         withdrawal,
-        created_at: r.get(10)?,
+        created_at: r.get(9)?,
     })
 }
 
@@ -367,6 +367,97 @@ pub fn issue_requests(conn: &Connection, issue_key: &str) -> Result<Vec<Request>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+pub fn attachment(conn: &Connection, id: &str) -> Result<Option<Attachment>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, sha256, media_type, size, name, source_url, created_by, created_at
+             FROM attachments WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(Attachment {
+                    id: r.get(0)?,
+                    sha256: r.get(1)?,
+                    media_type: r.get(2)?,
+                    size: r.get(3)?,
+                    name: r.get(4)?,
+                    source_url: r.get(5)?,
+                    created_by: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Migration 0015: the rows of `requests_legacy` (question, choice, approval)
+/// become decisions in `requests`, read the way old events are.
+pub fn convert_legacy_requests(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, serde_json::Value)> = {
+        let mut stmt = conn.prepare(
+            "SELECT seq, id, issue_key, from_id, to_id, kind, title, body, options, state,
+                    answer, created_at, withdrawal FROM requests_legacy",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let json = |i: usize| -> rusqlite::Result<serde_json::Value> {
+                let text: Option<String> = r.get(i)?;
+                Ok(text
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or(serde_json::Value::Null))
+            };
+            Ok((
+                r.get::<_, i64>(0)?,
+                serde_json::json!({
+                    "id": r.get::<_, String>(1)?,
+                    "issue_key": r.get::<_, String>(2)?,
+                    "from": r.get::<_, String>(3)?,
+                    "to": r.get::<_, String>(4)?,
+                    "type": r.get::<_, String>(5)?,
+                    "title": r.get::<_, String>(6)?,
+                    "body": r.get::<_, String>(7)?,
+                    "options": json(8)?,
+                    "state": r.get::<_, String>(9)?,
+                    "answer": json(10)?,
+                    "created_at": r.get::<_, i64>(11)?,
+                    "withdrawal": json(12)?,
+                }),
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (seq, mut row) in rows {
+        crate::decision::legacy::request_row(&mut row);
+        let request: Request = serde_json::from_value(row)?;
+        conn.execute(
+            "INSERT INTO requests (id, seq, issue_key, from_id, to_id, title, app, blocks,
+               state, answer, created_at, withdrawal)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                request.id,
+                seq,
+                request.issue_key,
+                request.from,
+                request.to,
+                request.title,
+                serde_json::to_string(&request.blocks)?,
+                request.state.as_str(),
+                request
+                    .answer
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                request.created_at,
+                request
+                    .withdrawal
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+            ],
+        )?;
+    }
+    conn.execute_batch("DROP TABLE requests_legacy")?;
+    Ok(())
+}
+
 const CODE_COLUMNS: &str = "kind, created_by, created_at, expires_at, used_at";
 
 fn code_from_row(r: &Row) -> rusqlite::Result<Code> {
@@ -393,4 +484,175 @@ pub fn codes(conn: &Connection) -> Result<Vec<(String, Code)>> {
     ))?;
     let rows = stmt.query_map([], |r| Ok((r.get(5)?, code_from_row(r)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod legacy_request_tests {
+    use rusqlite::{params, Connection};
+    use serde_json::{json, Value};
+
+    use super::super::{migrate, SqliteStore, DECISIONS_VERSION, MIGRATIONS};
+    use crate::events;
+    use crate::store::{RequestFilter, Store};
+
+    /// A database as the version before decisions left it: old requests rows
+    /// and the old events they were projected from.
+    fn before_decisions(log: &[(&str, &str, Value)], rows: &[Value]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+        )
+        .unwrap();
+        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v < DECISIONS_VERSION) {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                [version],
+            )
+            .unwrap();
+        }
+        for (n, (actor, kind, payload)) in log.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO events (at, actor, kind, issue_key, payload) VALUES (?1, ?2, ?3, 'ZIR-1', ?4)",
+                params![(n as i64 + 1) * 10, actor, kind, payload.to_string()],
+            )
+            .unwrap();
+        }
+        for row in rows {
+            let text = |field: &str| {
+                row.get(field)
+                    .filter(|v| !v.is_null())
+                    .map(Value::to_string)
+            };
+            conn.execute(
+                "INSERT INTO requests (id, seq, issue_key, from_id, to_id, kind, title, body, options,
+                   state, answer, created_at, withdrawal)
+                 VALUES (?1, ?2, 'ZIR-1', 'm_a', 'm_b', ?3, ?4, ?5, ?6, ?7, ?8, ?2 * 10, ?9)",
+                params![
+                    row["id"].as_str(),
+                    row["seq"].as_i64(),
+                    row["kind"].as_str(),
+                    row["title"].as_str(),
+                    row["body"].as_str(),
+                    row["options"].to_string(),
+                    row["state"].as_str(),
+                    text("answer"),
+                    text("withdrawal"),
+                ],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn old_requests_become_decisions_that_match_a_replay_of_the_log() {
+        let ab = json!([{"label": "A", "recommended": true}, {"label": "B"}]);
+        let log = [
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_pick", "to": "m_b", "type": "choice",
+                "title": "Which?", "body": "Because", "options": ab}),
+            ),
+            (
+                "m_b",
+                events::REQUEST_ANSWERED,
+                json!({"id": "r_pick", "request_type": "choice",
+                "label": "B", "kind": "choose", "index": 1}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_ship", "to": "m_b", "type": "approval",
+                "title": "Ship?", "body": "", "options": []}),
+            ),
+            (
+                "m_b",
+                events::REQUEST_ANSWERED,
+                json!({"id": "r_ship", "request_type": "approval",
+                "kind": "reject", "note": "not yet"}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_when", "to": "m_b", "type": "question",
+                "title": "When?", "body": "Pick a day", "options": []}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_gone", "to": "m_b", "type": "question",
+                "title": "Still needed?", "body": "", "options": []}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_RESOLVED,
+                json!({"id": "r_gone", "outcome": "withdrawn",
+                "request_type": "question", "reason": "done"}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_CREATED,
+                json!({"id": "r_slack", "to": "m_b", "type": "choice",
+                "title": "Which tab?", "body": "", "options": ab}),
+            ),
+            (
+                "m_a",
+                events::REQUEST_RESOLVED,
+                json!({"id": "r_slack", "outcome": "answered_elsewhere",
+                "request_type": "choice", "answer": {"kind": "choose", "index": 0}, "label": "A",
+                "where": "on Slack"}),
+            ),
+        ];
+        // The rows as the old projection wrote them from that log.
+        let rows = [
+            json!({"id": "r_pick", "seq": 1, "kind": "choice", "title": "Which?", "body": "Because",
+                "options": ab, "state": "answered", "answer": {"kind": "choose", "index": 1,
+                "request_type": "choice", "label": "B", "at": 20, "by": "m_b"}}),
+            json!({"id": "r_ship", "seq": 3, "kind": "approval", "title": "Ship?", "body": "",
+                "options": [], "state": "answered", "answer": {"kind": "reject", "note": "not yet",
+                "request_type": "approval", "at": 40, "by": "m_b"}}),
+            json!({"id": "r_when", "seq": 5, "kind": "question", "title": "When?",
+                "body": "Pick a day", "options": [], "state": "pending"}),
+            json!({"id": "r_gone", "seq": 6, "kind": "question", "title": "Still needed?",
+                "body": "", "options": [], "state": "withdrawn",
+                "withdrawal": {"reason": "done", "at": 70, "by": "m_a"}}),
+            json!({"id": "r_slack", "seq": 8, "kind": "choice", "title": "Which tab?", "body": "",
+                "options": ab, "state": "answered", "answer": {"kind": "choose", "index": 0,
+                "request_type": "choice", "label": "A", "via": "elsewhere", "where": "on Slack",
+                "at": 90, "by": "m_a"}}),
+        ];
+        let mut conn = before_decisions(&log, &rows);
+        migrate(&mut conn).unwrap();
+        let store = SqliteStore::init(conn, crate::attachments::Files::memory()).unwrap();
+
+        let migrated = store.requests(&RequestFilter::default()).unwrap();
+        let by_id =
+            |id: &str| serde_json::to_value(migrated.iter().find(|r| r.id == id).unwrap()).unwrap();
+        assert_eq!(
+            by_id("r_pick")["blocks"],
+            json!([{"type": "text", "text": "Because"},
+                {"type": "choice", "id": "choice", "options": [
+                    {"id": "1", "label": "A", "recommended": true}, {"id": "2", "label": "B"}]}])
+        );
+        assert_eq!(
+            by_id("r_pick")["answer"]["values"],
+            json!({"choice": {"type": "choice", "option": "2", "label": "B"}})
+        );
+        assert_eq!(
+            by_id("r_ship")["answer"]["values"],
+            json!({"approval": {"type": "approval", "approved": false, "note": "not yet"}})
+        );
+        assert_eq!(
+            by_id("r_when")["blocks"],
+            json!([{"type": "text", "text": "Pick a day"}, {"type": "free_text", "id": "free_text"}])
+        );
+        assert_eq!(by_id("r_gone")["withdrawal"]["reason"], "done");
+        assert_eq!(by_id("r_slack")["answer"]["where"], "on Slack");
+
+        store.rebuild_projections().unwrap();
+        assert_eq!(store.requests(&RequestFilter::default()).unwrap(), migrated);
+        assert_eq!(migrated.len(), 5);
+    }
 }

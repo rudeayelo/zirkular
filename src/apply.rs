@@ -184,11 +184,10 @@ fn decide_command(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Re
         Command::CreateRequest {
             issue_key,
             to,
-            kind,
             title,
-            body,
-            options,
-        } => requests::create_request(tx, who, now, issue_key, to, *kind, title, body, options),
+            app,
+            blocks,
+        } => requests::create_request(tx, who, now, issue_key, to, title, app.as_ref(), blocks),
         Command::AnswerRequest { id, answer } => requests::answer_request(tx, who, now, id, answer),
         Command::ReopenRequest { id } => restore::reopen_request(tx, who, now, id),
         Command::ResolveRequest { id, resolution } => {

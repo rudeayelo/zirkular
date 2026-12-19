@@ -1,6 +1,6 @@
 use crate::apply::fixtures::{payload_id, Team, T0};
 use crate::events;
-use crate::model::{Actor, AgentAccess, Command, IssueDraft, IssuePatch, RequestKind, Status};
+use crate::model::{Actor, AgentAccess, Block, Command, IssueDraft, IssuePatch, Status};
 use crate::store::Store;
 
 fn personal_of(team: &Team, member: &str) -> crate::model::Project {
@@ -367,16 +367,68 @@ fn a_request_goes_only_to_a_human_who_can_see_the_issue() {
     let ask = |to: &str| Command::CreateRequest {
         issue_key: key.clone(),
         to: to.into(),
-        kind: RequestKind::Question,
         title: "Which?".into(),
-        body: String::new(),
-        options: vec![],
+        app: None,
+        blocks: vec![Block::FreeText {
+            id: String::new(),
+            label: None,
+            placeholder: None,
+        }],
     };
     assert_eq!(
         team.refused(&team.agent(), ask(&team.bo), T0),
         "unprocessable"
     );
     team.run(&team.agent(), ask(&team.ana), T0).unwrap();
+}
+
+fn upload(team: &Team, id: &str, by: &str) {
+    team.store
+        .add_attachment(&crate::attachments::Attachment {
+            id: id.into(),
+            sha256: "0".repeat(64),
+            media_type: crate::attachments::PNG.into(),
+            size: 1,
+            name: None,
+            source_url: None,
+            created_by: by.into(),
+            created_at: T0,
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_attachment_is_seen_by_its_uploader_and_by_whoever_sees_an_issue_showing_it() {
+    let team = Team::new();
+    let (project, secret) = ana_secret(&team);
+    invite(&team, &team.ana, &project.id, &team.bot);
+    upload(&team, "att_secret", &team.bot);
+    upload(&team, "att_open", &team.bot);
+    upload(&team, "att_unused", &team.bot);
+    let ask = |issue_key: &str, to: &str, attachment: &str| Command::CreateRequest {
+        issue_key: issue_key.into(),
+        to: to.into(),
+        title: "Which?".into(),
+        app: None,
+        blocks: serde_json::from_value(serde_json::json!([
+            {"type": "image", "attachment": attachment},
+            {"type": "approval"}
+        ]))
+        .unwrap(),
+    };
+    team.run(&team.agent(), ask(&secret, &team.ana, "att_secret"), T0)
+        .unwrap();
+    team.run(&team.agent(), ask(&team.issue, &team.bo, "att_open"), T0)
+        .unwrap();
+
+    let sees = |id: &str, who: &str| team.store.attachment_visible_to(id, who).unwrap();
+    assert!(sees("att_secret", &team.ana) && sees("att_secret", &team.bot));
+    assert!(!sees("att_secret", &team.bo) && !sees("att_secret", &team.scout));
+    assert!([&team.ana, &team.bo, &team.scout]
+        .iter()
+        .all(|m| sees("att_open", m)));
+    assert!(sees("att_unused", &team.bot) && !sees("att_unused", &team.ana));
+    assert!(!sees("att_missing", &team.bot));
 }
 
 fn tst(team: &Team) -> crate::model::Project {

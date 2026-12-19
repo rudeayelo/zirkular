@@ -1,4 +1,5 @@
 import type { AgentRequest } from '../replica/types'
+import { noteOfAnswer, summarize } from './decision/draft'
 
 /** Two requests open together on one issue make a group; one stays a plain row. */
 export const GROUP_MIN = 2
@@ -84,33 +85,32 @@ export function splitAnswered(entries: InboxEntry[], now = Date.now()): { recent
   return { recent, older }
 }
 
+/** The entry a link opens: the row or group holding the request, or, for a request its asker
+ *  withdrew (no longer a row), that request alone, so the detail can say it was withdrawn. */
+export function entryFor(id: string, entries: InboxEntry[], all: Record<string, AgentRequest>, me: string): InboxEntry | undefined {
+  const found = entries.find((e) => e.id === id) ?? entries.find((e) => e.kind === 'group' && e.requests.some((r) => r.id === id))
+  if (found) return found
+  const r = all[id]
+  return r && r.to === me && r.state === 'withdrawn' ? { kind: 'one', id, request: r } : undefined
+}
+
 /** What the inbox badge counts: rows to answer, an issue group being one. */
 export const pendingRowCount = (all: AgentRequest[], me: string) => groupInbox(all, me).pending.length
 
 export const answeredCount = (rs: AgentRequest[]) => rs.filter((r) => r.state === 'answered').length
 
+const firstLine = (s: string) => s.split('\n')[0] ?? ''
+
 /** One line for a folded section: what was answered. */
 export function answerSummary(r: AgentRequest): string {
-  const a = r.answer
-  if (!a) return ''
-  switch (a.kind) {
-    case 'approve':
-      return 'Approved'
-    case 'reject':
-      return 'Rejected'
-    case 'choose':
-      return a.label ?? r.options[a.index ?? 0]?.label ?? 'Chosen'
-    default:
-      return a.text?.split('\n')[0] || 'Answered'
-  }
+  return r.answer ? firstLine(summarize(r, r.answer)) || 'Answered' : ''
 }
 
-/** The note that came with an answer, shown after it. Nothing when the answer is the note itself. */
+/** The note that came with an answer, shown after it. Nothing when the answer is the words themselves. */
 export function answerNote(r: AgentRequest): string {
   const a = r.answer
   if (a?.via === 'elsewhere') return a.where ?? ''
-  if (!a || a.kind === 'answer') return ''
-  return a.note?.split('\n')[0] ?? ''
+  return a ? firstLine(noteOfAnswer(a) ?? '') : ''
 }
 
 /** Distinct askers of a group, in the order they first asked. */

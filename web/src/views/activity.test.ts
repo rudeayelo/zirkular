@@ -42,8 +42,8 @@ describe('activityItems', () => {
     const items = activityItems(
       [
         ev('comment.created', { id: 'c1', body: 'hi', mentions: [] }),
-        ev('request.created', { id: 'r1', to: 'u1', type: 'approval', title: 't', body: '', options: [] }),
-        ev('request.answered', { id: 'r1', kind: 'approve' }),
+        ev('request.created', { id: 'r1', to: 'u1', title: 't', blocks: [{ type: 'approval', id: 'approval' }] }),
+        ev('request.answered', { id: 'r1', values: { approval: { type: 'approval', approved: true } } }),
       ])
     expect(items.map((i) => i.kind)).toEqual(['comment', 'request'])
   })

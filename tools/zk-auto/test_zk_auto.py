@@ -529,6 +529,18 @@ class WakeTests(ZkAutoCase):
         time.sleep(0.3)
         self.assertEqual(len(self.chats()), 1)  # delivered once
 
+    def test_an_answered_request_resumes_the_session_with_what_was_typed(self):
+        self.board.add_event("ZIR-2", "request.answered", id="r_1", values={"b": {"type": "choice", "option": "2", "label": "Dense"}})
+        self.board.add_event("ZIR-2", "request.answered", id="r_2", values={"b": {"type": "range", "min": 10, "max": 30, "unit": "s"}, "c": {"type": "number", "value": 45, "unit": "$", "unit_first": True}})
+        self.board.add_event("ZIR-2", "request.answered", id="r_3", values={"b": {"type": "draft", "approved": True, "changed": True}})
+        self.board.add_event("ZIR-2", "request.answered", id="r_4", words="Neither, ship Friday")
+        self.once()
+        prompt = self.wait_chats(1)[0]["prompt"]
+        self.assertIn('answered request r_1: picked Dense', prompt)
+        self.assertIn('answered request r_2: 10–30 s · $45', prompt)
+        self.assertIn('answered request r_3: approved with edits', prompt)
+        self.assertIn('answered request r_4: "Neither, ship Friday"', prompt)
+
     def test_events_wait_while_a_turn_of_that_session_is_live(self):
         run = self.live_run("ZIR-2")
         self.board.add_event("ZIR-2", "comment.created", body="One more thing")

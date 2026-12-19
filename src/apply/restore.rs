@@ -252,8 +252,8 @@ mod tests {
     use super::super::fixtures::{payload_id, Team, T0};
     use super::RESTORE_WINDOW_MS;
     use crate::model::{
-        Actor, AnswerDraft, AnswerKind, Command, IssueDraft, IssuePatch, LinkRef, Relation,
-        RequestKind, RequestState,
+        Actor, AnswerDraft, Block, BlockValue, Command, IssueDraft, IssuePatch, LinkRef, Relation,
+        RequestState,
     };
     use crate::store::Store;
 
@@ -286,10 +286,13 @@ mod tests {
                 Command::CreateRequest {
                     issue_key: team.issue.clone(),
                     to: team.bo.clone(),
-                    kind: RequestKind::Question,
                     title: "Which one?".into(),
-                    body: String::new(),
-                    options: vec![],
+                    app: None,
+                    blocks: vec![Block::FreeText {
+                        id: String::new(),
+                        label: None,
+                        placeholder: None,
+                    }],
                 },
                 T0,
             )
@@ -356,12 +359,12 @@ mod tests {
         let team = Team::new();
         let id = ask_bo(&team);
         let bo = Actor::Member(team.bo.clone());
-        let answer = AnswerDraft {
-            kind: AnswerKind::Answer,
-            index: None,
-            text: Some("The first".into()),
-            note: None,
-        };
+        let answer = AnswerDraft::value(
+            "free_text",
+            BlockValue::FreeText {
+                text: "The first".into(),
+            },
+        );
         let answered_at = T0 + 1;
         let answering = Command::AnswerRequest {
             id: id.clone(),

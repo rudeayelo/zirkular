@@ -1,18 +1,15 @@
 //! Requests (an agent asks a human) and pausing issues.
 
-use super::tracker::{find_issue, text_field, title_field};
+use super::tracker::{find_issue, title_field};
 use super::{required, Decision, Who};
+use crate::attachments;
+use crate::decision::{self, Use};
 use crate::error::{Error, Result};
 use crate::events::{
     self, IssuePaused, RequestAnswered, RequestCreated, RequestResolved, ResolveOutcome,
 };
-use crate::model::{
-    AnswerDraft, AnswerKind, Kind, MemberId, RequestKind, RequestOption, RequestState, Resolution,
-    MAX_OPTIONS, MIN_OPTIONS,
-};
+use crate::model::{App, Block, Kind, MemberId, Request, RequestState, Resolution};
 use crate::store::Tx;
-
-const MAX_OPTION_CHARS: usize = 300;
 
 /// The human a request is addressed to.
 fn resolve_addressee(tx: &mut dyn Tx, id: &str) -> Result<MemberId> {
@@ -24,33 +21,27 @@ fn resolve_addressee(tx: &mut dyn Tx, id: &str) -> Result<MemberId> {
     }
 }
 
-fn valid_options(kind: RequestKind, options: &[RequestOption]) -> Result<Vec<RequestOption>> {
-    if kind != RequestKind::Choice {
-        if options.is_empty() {
-            return Ok(vec![]);
-        }
-        return Err(Error::Invalid("only choice requests take options".into()));
-    }
-    if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&options.len()) {
-        return Err(Error::Invalid(format!(
-            "a choice needs {MIN_OPTIONS} to {MAX_OPTIONS} options"
+/// A request shows only attachments its asker uploaded, each as what it is.
+fn check_attachment(tx: &mut dyn Tx, who: &Who, id: &str, used: Use) -> Result<()> {
+    let found = tx
+        .attachment(id)?
+        .filter(|a| a.created_by == who.id)
+        .ok_or_else(|| {
+            Error::Unprocessable(format!(
+                "attachment {id} not found among yours: upload it first with POST /api/attachments"
+            ))
+        })?;
+    if !attachments::fits(used, &found.media_type) {
+        let wanted = match used {
+            Use::Image => "a png, jpeg, webp or gif image",
+            Use::Demo => "an HTML file",
+        };
+        return Err(Error::Unprocessable(format!(
+            "attachment {id} is {}, but this place shows {wanted}",
+            found.media_type
         )));
     }
-    options
-        .iter()
-        .map(|option| {
-            let label = required(&option.label, "option label")?;
-            if label.chars().count() > MAX_OPTION_CHARS {
-                return Err(Error::Invalid(format!(
-                    "an option label must have at most {MAX_OPTION_CHARS} characters"
-                )));
-            }
-            Ok(RequestOption {
-                label,
-                recommended: option.recommended,
-            })
-        })
-        .collect()
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,19 +51,23 @@ pub(super) fn create_request(
     now: i64,
     issue_key: &str,
     to: &str,
-    kind: RequestKind,
     title: &str,
-    body: &str,
-    options: &[RequestOption],
+    app: Option<&App>,
+    blocks: &[Block],
 ) -> Result<Decision> {
     let issue = find_issue(tx, issue_key)?;
+    let to = resolve_addressee(tx, to)?;
+    let title = title_field(title)?;
+    let blocks = decision::checked_blocks(blocks.to_vec())?;
+    for (id, used) in decision::attachment_uses(&blocks) {
+        check_attachment(tx, who, id, used)?;
+    }
     let payload = RequestCreated {
         id: format!("r_{}", crate::auth::random_hex(6)),
-        to: resolve_addressee(tx, to)?,
-        kind,
-        title: title_field(title)?,
-        body: text_field(body, "body")?,
-        options: valid_options(kind, options)?,
+        to,
+        title,
+        app: decision::checked_app(app.cloned())?,
+        blocks,
     };
     Ok(Decision {
         events: vec![who.event_on(now, events::REQUEST_CREATED, Some(&issue.key), &payload)?],
@@ -80,64 +75,19 @@ pub(super) fn create_request(
     })
 }
 
-fn nonempty_text(answer: &AnswerDraft) -> Result<String> {
-    match answer.text.as_deref().map(str::trim) {
-        Some(text) if !text.is_empty() => Ok(text.to_string()),
-        _ => Err(Error::Invalid("text is required".into())),
-    }
+fn find_request(tx: &mut dyn Tx, id: &str) -> Result<Request> {
+    tx.request(id)?
+        .ok_or_else(|| Error::NotFound(format!("request {id} not found")))
 }
 
-/// The answer as recorded, or why it does not fit the request.
-fn fitted_answer(
-    kind: RequestKind,
-    options: &[RequestOption],
-    answer: &AnswerDraft,
-) -> Result<AnswerDraft> {
-    let mismatch = || {
-        Err(Error::Invalid(format!(
-            "this answer does not fit a {} request",
-            kind.as_str()
-        )))
-    };
-    let note = answer
-        .note
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string);
-    let draft = |kind, index, text, note| AnswerDraft {
-        kind,
-        index,
-        text,
-        note,
-    };
-    match (kind, answer.kind) {
-        (RequestKind::Approval, AnswerKind::Approve | AnswerKind::Reject) => {
-            Ok(draft(answer.kind, None, None, note))
-        }
-        (RequestKind::Choice, AnswerKind::Choose) => match answer.index {
-            Some(index) if index < options.len() => {
-                Ok(draft(AnswerKind::Choose, Some(index), None, None))
-            }
-            _ => Err(Error::Invalid(format!(
-                "index must be 0 to {}",
-                options.len().saturating_sub(1)
-            ))),
-        },
-        (RequestKind::Choice, AnswerKind::Other) => Ok(draft(
-            AnswerKind::Other,
-            None,
-            Some(nonempty_text(answer)?),
-            None,
-        )),
-        (RequestKind::Question, AnswerKind::Answer) => Ok(draft(
-            AnswerKind::Answer,
-            None,
-            Some(nonempty_text(answer)?),
-            None,
-        )),
-        _ => mismatch(),
+fn ensure_pending(request: &Request) -> Result<()> {
+    if request.state != RequestState::Pending {
+        return Err(Error::Conflict(format!(
+            "this request is already {}",
+            request.state.as_str()
+        )));
     }
+    Ok(())
 }
 
 pub(super) fn answer_request(
@@ -145,33 +95,19 @@ pub(super) fn answer_request(
     who: &Who,
     now: i64,
     id: &str,
-    answer: &AnswerDraft,
+    answer: &decision::AnswerDraft,
 ) -> Result<Decision> {
     who.require_human()?;
-    let request = tx
-        .request(id)?
-        .ok_or_else(|| Error::NotFound(format!("request {id} not found")))?;
+    let request = find_request(tx, id)?;
     if request.to != who.id {
         return Err(Error::Forbidden(
             "only the human a request is addressed to can answer it".into(),
         ));
     }
-    if request.state != RequestState::Pending {
-        return Err(Error::Conflict(format!(
-            "this request is already {}",
-            request.state.as_str()
-        )));
-    }
-    let fitted = fitted_answer(request.kind, &request.options, answer)?;
-    let label = fitted
-        .index
-        .and_then(|i| request.options.get(i))
-        .map(|o| o.label.clone());
+    ensure_pending(&request)?;
     let payload = RequestAnswered {
+        answer: decision::fitted_answer(&request.blocks, answer)?,
         id: request.id,
-        request_type: Some(request.kind),
-        label,
-        answer: fitted,
     };
     Ok(Decision {
         events: vec![who.event_on(
@@ -193,38 +129,24 @@ pub(super) fn resolve_request(
     id: &str,
     resolution: &Resolution,
 ) -> Result<Decision> {
-    let request = tx
-        .request(id)?
-        .ok_or_else(|| Error::NotFound(format!("request {id} not found")))?;
+    let request = find_request(tx, id)?;
     if request.from != who.id {
         return Err(Error::NotRequester(
             "only the member who asked a request can close it".into(),
         ));
     }
-    if request.state != RequestState::Pending {
-        return Err(Error::Conflict(format!(
-            "this request is already {}",
-            request.state.as_str()
-        )));
-    }
+    ensure_pending(&request)?;
     let mut payload = RequestResolved {
         id: request.id.clone(),
         outcome: ResolveOutcome::Withdrawn,
-        request_type: request.kind,
         answer: None,
-        label: None,
         where_: None,
         reason: None,
     };
     match resolution {
         Resolution::AnsweredElsewhere { answer, note } => {
-            let fitted = fitted_answer(request.kind, &request.options, answer)?;
             payload.outcome = ResolveOutcome::AnsweredElsewhere;
-            payload.label = fitted
-                .index
-                .and_then(|i| request.options.get(i))
-                .map(|o| o.label.clone());
-            payload.answer = Some(fitted);
+            payload.answer = Some(decision::fitted_answer(&request.blocks, answer)?);
             payload.where_ = Some(required(note, "note")?);
         }
         Resolution::Withdrawn { reason } => {
@@ -273,37 +195,64 @@ pub(super) fn set_paused(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{json, Value};
+
     use super::super::fixtures::{payload_id, Team, T0};
-    use crate::model::Resolution;
-    use crate::model::{
-        Actor, AnswerDraft, AnswerKind, Command, RequestKind, RequestOption, RequestState,
-    };
+    use crate::attachments::Attachment;
+    use crate::model::{Actor, AnswerDraft, Block, BlockValue, Command, RequestState, Resolution};
     use crate::store::{RequestFilter, Store};
 
-    fn ask(team: &Team, kind: RequestKind, options: &[&str]) -> Command {
+    fn blocks(value: Value) -> Vec<Block> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn choice() -> Vec<Block> {
+        blocks(json!([
+            {"type": "text", "text": "Because"},
+            {"type": "choice", "options": [{"label": "SQLite"}, {"label": "Postgres", "recommended": true}]}
+        ]))
+    }
+
+    fn approval() -> Vec<Block> {
+        blocks(json!([{"type": "approval", "label": "Deploy"}]))
+    }
+
+    fn question() -> Vec<Block> {
+        blocks(json!([{"type": "free_text"}]))
+    }
+
+    fn ask(team: &Team, blocks: Vec<Block>) -> Command {
         Command::CreateRequest {
             issue_key: team.issue.clone(),
             to: team.bo.clone(),
-            kind,
             title: "Which one?".into(),
-            body: "Because".into(),
-            options: options
-                .iter()
-                .map(|label| RequestOption {
-                    label: (*label).into(),
-                    recommended: false,
-                })
-                .collect(),
+            app: None,
+            blocks,
         }
     }
 
-    fn answer(kind: AnswerKind, index: Option<usize>, text: Option<&str>) -> AnswerDraft {
-        AnswerDraft {
-            kind,
-            index,
-            text: text.map(str::to_string),
-            note: None,
-        }
+    fn chose(option: &str) -> AnswerDraft {
+        AnswerDraft::value(
+            "choice",
+            BlockValue::Choice {
+                option: option.into(),
+                label: String::new(),
+            },
+        )
+    }
+
+    fn approved(approved: bool, note: Option<&str>) -> AnswerDraft {
+        AnswerDraft::value(
+            "approval",
+            BlockValue::Approval {
+                approved,
+                note: note.map(str::to_string),
+            },
+        )
+    }
+
+    fn wrote(text: &str) -> AnswerDraft {
+        AnswerDraft::value("free_text", BlockValue::FreeText { text: text.into() })
     }
 
     fn bo(team: &Team) -> Actor {
@@ -311,22 +260,29 @@ mod tests {
     }
 
     /// Asks as the agent and returns the request id.
-    fn asked(team: &Team, kind: RequestKind, options: &[&str]) -> String {
-        let events = team
-            .run(&team.agent(), ask(team, kind, options), T0)
-            .unwrap();
+    fn asked(team: &Team, blocks: Vec<Block>) -> String {
+        let events = team.run(&team.agent(), ask(team, blocks), T0).unwrap();
         payload_id(&events[0])
+    }
+
+    fn answer(id: &str, answer: AnswerDraft) -> Command {
+        Command::AnswerRequest {
+            id: id.into(),
+            answer,
+        }
     }
 
     #[test]
     fn an_agent_asks_a_human_and_the_issue_shows_it_pending() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Choice, &["A", "B"]);
+        let id = asked(&team, choice());
         let request = team.store.request(&id).unwrap().unwrap();
         assert_eq!(request.from, team.bot);
         assert_eq!(request.to, team.bo);
         assert_eq!(request.state, RequestState::Pending);
         assert_eq!(request.issue_key, team.issue);
+        assert_eq!(request.blocks.len(), 2);
+        assert_eq!(request.blocks[1].answer_id(), Some("choice"));
         assert_eq!(team.store.issue_requests(&team.issue).unwrap().len(), 1);
     }
 
@@ -336,10 +292,9 @@ mod tests {
         let to = |id: &str| Command::CreateRequest {
             issue_key: team.issue.clone(),
             to: id.into(),
-            kind: RequestKind::Question,
             title: "Which one?".into(),
-            body: String::new(),
-            options: vec![],
+            app: None,
+            blocks: question(),
         };
         assert_eq!(
             team.refused(&team.agent(), to(&team.bot), T0),
@@ -364,60 +319,99 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_has_two_to_nine_options_and_others_have_none() {
+    fn a_request_must_ask_one_valid_decision() {
         let team = Team::new();
-        let nine = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
-        let ten = [nine.as_slice(), &["10"]].concat();
+        let refused = |value: Value| team.refused(&team.agent(), ask(&team, blocks(value)), T0);
         assert_eq!(
-            team.refused(
-                &team.agent(),
-                ask(&team, RequestKind::Choice, &["only"]),
-                T0
-            ),
+            refused(json!([{"type": "text", "text": "Only context"}])),
             "invalid"
         );
         assert_eq!(
-            team.refused(&team.agent(), ask(&team, RequestKind::Choice, &ten), T0),
+            refused(json!([{"type": "range", "min": 10, "max": 5}])),
             "invalid"
         );
         assert_eq!(
-            team.refused(
-                &team.agent(),
-                ask(&team, RequestKind::Question, &["A", "B"]),
-                T0
-            ),
+            refused(json!([{"type": "approval"}, {"type": "free_text"}])),
             "invalid"
         );
-        team.run(&team.agent(), ask(&team, RequestKind::Choice, &nine), T0)
+    }
+
+    #[test]
+    fn a_request_names_the_app_it_is_about() {
+        let team = Team::new();
+        let mut command = ask(&team, approval());
+        if let Command::CreateRequest { app, .. } = &mut command {
+            *app = Some(serde_json::from_value(json!({"domain": "WWW.Figma.com"})).unwrap());
+        }
+        let id = payload_id(&team.run(&team.agent(), command, T0).unwrap()[0]);
+        let app = team.store.request(&id).unwrap().unwrap().app.unwrap();
+        assert_eq!(app.domain, "www.figma.com");
+        assert_eq!(app.name.as_deref(), Some("figma.com"));
+    }
+
+    fn uploaded(team: &Team, id: &str, by: &str, media_type: &str) {
+        team.store
+            .add_attachment(&Attachment {
+                id: id.into(),
+                sha256: "0".repeat(64),
+                media_type: media_type.into(),
+                size: 10,
+                name: None,
+                source_url: None,
+                created_by: by.into(),
+                created_at: T0,
+            })
             .unwrap();
     }
 
     #[test]
-    fn a_human_chooses_another_answer_and_the_request_is_answered_once() {
+    fn a_request_shows_only_its_askers_attachments_each_as_what_it_is() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Choice, &["A", "B"]);
-        let other = Command::AnswerRequest {
-            id: id.clone(),
-            answer: answer(AnswerKind::Other, None, Some("Neither")),
-        };
-        team.run(&bo(&team), other.clone(), T0 + 5).unwrap();
+        uploaded(&team, "att_mine", &team.bot, "image/png");
+        uploaded(&team, "att_page", &team.bot, "text/html");
+        uploaded(&team, "att_theirs", &team.scout, "image/png");
+        let image =
+            |id: &str| blocks(json!([{"type": "image", "attachment": id}, {"type": "approval"}]));
+        let demo =
+            |id: &str| blocks(json!([{"type": "demo", "attachment": id}, {"type": "approval"}]));
+        for refused in [
+            image("att_theirs"),
+            image("att_missing"),
+            image("att_page"),
+            demo("att_mine"),
+        ] {
+            assert_eq!(
+                team.refused(&team.agent(), ask(&team, refused.clone()), T0),
+                "unprocessable",
+                "{refused:?}"
+            );
+        }
+        team.run(&team.agent(), ask(&team, image("att_mine")), T0)
+            .unwrap();
+        team.run(&team.agent(), ask(&team, demo("att_page")), T0)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_human_answers_in_their_own_words_and_the_request_is_answered_once() {
+        let team = Team::new();
+        let id = asked(&team, choice());
+        let own = answer(&id, AnswerDraft::words("Neither"));
+        team.run(&bo(&team), own.clone(), T0 + 5).unwrap();
 
         let request = team.store.request(&id).unwrap().unwrap();
         assert_eq!(request.state, RequestState::Answered);
         let recorded = request.answer.unwrap();
-        assert_eq!(recorded.draft.text.as_deref(), Some("Neither"));
+        assert_eq!(recorded.draft.words.as_deref(), Some("Neither"));
         assert_eq!((recorded.by, recorded.at), (team.bo.clone(), T0 + 5));
-        assert_eq!(team.refused(&bo(&team), other, T0 + 6), "conflict");
+        assert_eq!(team.refused(&bo(&team), own, T0 + 6), "conflict");
     }
 
     #[test]
     fn only_the_addressed_human_answers_and_agents_never_do() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Question, &[]);
-        let reply = Command::AnswerRequest {
-            id,
-            answer: answer(AnswerKind::Answer, None, Some("yes")),
-        };
+        let id = asked(&team, question());
+        let reply = answer(&id, wrote("yes"));
         assert_eq!(team.refused(&team.agent(), reply.clone(), T0), "human_only");
         assert_eq!(team.refused(&team.human(), reply.clone(), T0), "forbidden");
         team.run(&bo(&team), reply, T0).unwrap();
@@ -426,23 +420,20 @@ mod tests {
     #[test]
     fn answers_must_fit_the_request() {
         let team = Team::new();
-        let choice = asked(&team, RequestKind::Choice, &["A", "B"]);
-        let question = asked(&team, RequestKind::Question, &[]);
-        let approval = asked(&team, RequestKind::Approval, &[]);
+        let choice = asked(&team, choice());
+        let question = asked(&team, question());
+        let approval = asked(&team, approval());
         let bad = [
-            (&choice, answer(AnswerKind::Choose, Some(2), None)),
-            (&choice, answer(AnswerKind::Choose, None, None)),
-            (&choice, answer(AnswerKind::Other, None, Some("  "))),
-            (&choice, answer(AnswerKind::Approve, None, None)),
-            (&question, answer(AnswerKind::Answer, None, Some(""))),
-            (&question, answer(AnswerKind::Approve, None, None)),
-            (&approval, answer(AnswerKind::Answer, None, Some("ok"))),
+            (&choice, chose("3")),
+            (&choice, AnswerDraft::words("  ")),
+            (&choice, approved(true, None)),
+            (&question, wrote("")),
+            (&question, approved(true, None)),
+            (&approval, AnswerDraft::words("ok")),
+            (&approval, wrote("ok")),
         ];
-        for (id, answer) in bad {
-            let command = Command::AnswerRequest {
-                id: id.clone(),
-                answer,
-            };
+        for (id, draft) in bad {
+            let command = answer(id, draft);
             assert_eq!(
                 team.refused(&bo(&team), command.clone(), T0),
                 "invalid",
@@ -450,58 +441,58 @@ mod tests {
             );
         }
         let ok = [
-            (&choice, answer(AnswerKind::Choose, Some(1), None)),
-            (&question, answer(AnswerKind::Answer, None, Some("because"))),
-            (
-                &approval,
-                AnswerDraft {
-                    note: Some("go".into()),
-                    ..answer(AnswerKind::Reject, None, None)
-                },
-            ),
+            (&choice, chose("2")),
+            (&question, wrote("because")),
+            (&approval, approved(false, Some("not yet"))),
         ];
-        for (id, answer) in ok {
-            team.run(
-                &bo(&team),
-                Command::AnswerRequest {
-                    id: id.clone(),
-                    answer,
-                },
-                T0,
-            )
-            .unwrap();
+        for (id, draft) in ok {
+            team.run(&bo(&team), answer(id, draft), T0).unwrap();
         }
         assert_eq!(
-            team.refused(
-                &bo(&team),
-                Command::AnswerRequest {
-                    id: "r_missing".into(),
-                    answer: answer(AnswerKind::Approve, None, None)
-                },
-                T0
-            ),
+            team.refused(&bo(&team), answer("r_missing", approved(true, None)), T0),
             "not_found"
         );
     }
 
     #[test]
-    fn an_answer_event_says_what_was_asked_and_which_option_was_chosen() {
+    fn an_answer_event_carries_the_typed_value_with_its_label() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Choice, &["SQLite", "Postgres"]);
-        let events = team
-            .run(
-                &bo(&team),
-                Command::AnswerRequest {
-                    id,
-                    answer: answer(AnswerKind::Choose, Some(1), None),
-                },
-                T0,
-            )
-            .unwrap();
-        assert_eq!(events[0].payload["request_type"], "choice");
-        assert_eq!(events[0].payload["kind"], "choose");
-        assert_eq!(events[0].payload["index"], 1);
-        assert_eq!(events[0].payload["label"], "Postgres");
+        let id = asked(&team, choice());
+        let events = team.run(&bo(&team), answer(&id, chose("2")), T0).unwrap();
+        assert_eq!(
+            events[0].payload["values"]["choice"],
+            json!({"type": "choice", "option": "2", "label": "Postgres"})
+        );
+        assert!(events[0].payload.get("words").is_none());
+    }
+
+    #[test]
+    fn an_approved_draft_carries_the_final_text() {
+        let team = Team::new();
+        let id = asked(
+            &team,
+            blocks(json!([{"type": "draft", "text": "Hello all"}])),
+        );
+        let edited = AnswerDraft::value(
+            "draft",
+            BlockValue::Draft {
+                approved: true,
+                text: Some("Hello everyone".into()),
+                changed: false,
+                note: None,
+            },
+        );
+        team.run(&bo(&team), answer(&id, edited), T0).unwrap();
+        let recorded = team.store.request(&id).unwrap().unwrap().answer.unwrap();
+        assert_eq!(
+            recorded.draft.values["draft"],
+            BlockValue::Draft {
+                approved: true,
+                text: Some("Hello everyone".into()),
+                changed: true,
+                note: None,
+            }
+        );
     }
 
     fn resolve(id: &str, resolution: Resolution) -> Command {
@@ -530,31 +521,33 @@ mod tests {
     #[test]
     fn the_asker_records_an_answer_given_elsewhere_and_the_inbox_empties() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Choice, &["Agenda", "Notes"]);
+        let id = asked(&team, choice());
         assert_eq!(inbox(&team), 1);
         let events = team
             .run(
                 &team.agent(),
-                resolve(
-                    &id,
-                    elsewhere(
-                        answer(AnswerKind::Choose, Some(0), None),
-                        "Bo answered in chat",
-                    ),
-                ),
+                resolve(&id, elsewhere(chose("1"), "Bo answered in chat")),
                 T0 + 5,
             )
             .unwrap();
         assert_eq!(events[0].kind, "request.resolved");
         assert_eq!(events[0].payload["outcome"], "answered_elsewhere");
-        assert_eq!(events[0].payload["label"], "Agenda");
+        assert_eq!(
+            events[0].payload["answer"]["values"]["choice"]["label"],
+            "SQLite"
+        );
         assert_eq!(events[0].payload["where"], "Bo answered in chat");
 
         let request = team.store.request(&id).unwrap().unwrap();
         assert_eq!(request.state, RequestState::Answered);
         let recorded = request.answer.unwrap();
-        assert_eq!(recorded.draft.index, Some(0));
-        assert_eq!(recorded.label.as_deref(), Some("Agenda"));
+        assert_eq!(
+            recorded.draft.values["choice"],
+            BlockValue::Choice {
+                option: "1".into(),
+                label: "SQLite".into()
+            }
+        );
         assert_eq!(recorded.where_.as_deref(), Some("Bo answered in chat"));
         assert_eq!((recorded.by, recorded.at), (team.bot.clone(), T0 + 5));
         assert_eq!(inbox(&team), 0);
@@ -563,8 +556,8 @@ mod tests {
     #[test]
     fn the_asker_withdraws_a_request_with_or_without_a_reason() {
         let team = Team::new();
-        let first = asked(&team, RequestKind::Approval, &[]);
-        let second = asked(&team, RequestKind::Question, &[]);
+        let first = asked(&team, approval());
+        let second = asked(&team, question());
         let withdraw = |id: &str, reason: Option<&str>| {
             resolve(
                 id,
@@ -596,7 +589,7 @@ mod tests {
     #[test]
     fn only_the_asker_resolves_a_request_and_only_while_it_is_pending() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Question, &[]);
+        let id = asked(&team, question());
         let withdraw = resolve(&id, Resolution::Withdrawn { reason: None });
         // Not the addressee, not another human, not another agent.
         assert_eq!(
@@ -615,26 +608,16 @@ mod tests {
 
         team.run(&team.agent(), withdraw.clone(), T0 + 1).unwrap();
         assert_eq!(team.refused(&team.agent(), withdraw, T0 + 2), "conflict");
-        let elsewhere_again = resolve(
-            &id,
-            elsewhere(answer(AnswerKind::Answer, None, Some("x")), "in chat"),
-        );
+        let elsewhere_again = resolve(&id, elsewhere(wrote("x"), "in chat"));
         assert_eq!(
             team.refused(&team.agent(), elsewhere_again, T0 + 3),
             "conflict"
         );
 
         // An answered request cannot be withdrawn, and the human cannot answer a withdrawn one.
-        let answered = asked(&team, RequestKind::Question, &[]);
-        team.run(
-            &bo(&team),
-            Command::AnswerRequest {
-                id: answered.clone(),
-                answer: answer(AnswerKind::Answer, None, Some("yes")),
-            },
-            T0 + 4,
-        )
-        .unwrap();
+        let answered = asked(&team, question());
+        team.run(&bo(&team), answer(&answered, wrote("yes")), T0 + 4)
+            .unwrap();
         assert_eq!(
             team.refused(
                 &team.agent(),
@@ -644,14 +627,7 @@ mod tests {
             "conflict"
         );
         assert_eq!(
-            team.refused(
-                &bo(&team),
-                Command::AnswerRequest {
-                    id,
-                    answer: answer(AnswerKind::Answer, None, Some("late")),
-                },
-                T0 + 6
-            ),
+            team.refused(&bo(&team), answer(&id, wrote("late")), T0 + 6),
             "conflict"
         );
     }
@@ -659,40 +635,32 @@ mod tests {
     #[test]
     fn an_answer_given_elsewhere_fits_the_request_and_says_where() {
         let team = Team::new();
-        let choice = asked(&team, RequestKind::Choice, &["A", "B"]);
-        let question = asked(&team, RequestKind::Question, &[]);
-        let approval = asked(&team, RequestKind::Approval, &[]);
+        let choice = asked(&team, choice());
+        let question = asked(&team, question());
+        let approval = asked(&team, approval());
         let bad = [
-            (&choice, answer(AnswerKind::Choose, Some(2), None), "chat"),
-            (&choice, answer(AnswerKind::Approve, None, None), "chat"),
-            (
-                &question,
-                answer(AnswerKind::Answer, None, Some(" ")),
-                "chat",
-            ),
-            (
-                &approval,
-                answer(AnswerKind::Answer, None, Some("ok")),
-                "chat",
-            ),
-            (&approval, answer(AnswerKind::Approve, None, None), "  "),
+            (&choice, chose("3"), "chat"),
+            (&choice, approved(true, None), "chat"),
+            (&question, wrote(" "), "chat"),
+            (&approval, AnswerDraft::words("ok"), "chat"),
+            (&approval, approved(true, None), "  "),
         ];
-        for (id, answer, note) in bad {
+        for (id, draft, note) in bad {
             assert_eq!(
-                team.refused(&team.agent(), resolve(id, elsewhere(answer, note)), T0),
+                team.refused(&team.agent(), resolve(id, elsewhere(draft, note)), T0),
                 "invalid"
             );
         }
         assert_eq!(inbox(&team), 3);
         let ok = [
-            (&choice, answer(AnswerKind::Other, None, Some("Neither"))),
-            (&question, answer(AnswerKind::Answer, None, Some("Friday"))),
-            (&approval, answer(AnswerKind::Reject, None, None)),
+            (&choice, AnswerDraft::words("Neither")),
+            (&question, wrote("Friday")),
+            (&approval, approved(false, None)),
         ];
-        for (id, answer) in ok {
+        for (id, draft) in ok {
             team.run(
                 &team.agent(),
-                resolve(id, elsewhere(answer, "on a call")),
+                resolve(id, elsewhere(draft, "on a call")),
                 T0,
             )
             .unwrap();
@@ -743,7 +711,7 @@ mod tests {
     #[test]
     fn deleting_an_issue_takes_its_pending_requests_out_of_every_inbox() {
         let team = Team::new();
-        let id = asked(&team, RequestKind::Approval, &[]);
+        let id = asked(&team, approval());
         let inbox = || {
             let filter = RequestFilter {
                 to: Some(team.bo.clone()),

@@ -1,4 +1,4 @@
-//! Property tests for the laws in `LAWS.md` (all seventeen).
+//! Property tests for the laws in `LAWS.md` (all eighteen).
 //!
 //! Each case runs a random sequence of commands from random actors against a
 //! fresh in-memory store, then checks the laws on the result.
@@ -15,15 +15,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::http::{header, Request as HttpRequest, StatusCode};
+use http_body_util::BodyExt;
 use proptest::prelude::*;
+use serde_json::{json, Value};
+use tower::ServiceExt;
 use zirkular::apply::apply_in;
+use zirkular::attachments::{self, Attachment};
 use zirkular::auth::hash_secret;
+use zirkular::decision::attachment_uses;
 use zirkular::events;
 use zirkular::model::{
-    Actor, AgentAccess, AnswerDraft, AnswerKind, Code, CodeKind, Command, Event, Issue, IssueDraft,
-    IssuePatch, Kind, LinkKind, LinkRef, Member, Relation, Request, RequestKind, RequestOption,
-    RequestState, Resolution, Status, DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS,
-    MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS,
+    Actor, AgentAccess, AnswerDraft, Block, BlockValue, Code, CodeKind, Command, Event, Issue,
+    IssueDraft, IssuePatch, Kind, LinkKind, LinkRef, Member, Relation, Request, RequestState,
+    Resolution, Status, DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS,
+    MIN_CLAIM_TTL_SECS,
 };
 use zirkular::store::{Snapshot, SqliteStore, Store};
 use zirkular::Error;
@@ -50,14 +56,43 @@ enum ActorSpec {
     OwnerOf(usize),
 }
 
+/// What a request asks for, as answer blocks.
+#[derive(Debug, Clone, Copy)]
+enum Shape {
+    Question,
+    Approval,
+    Choice,
+    Multi,
+    Number,
+    Draft,
+    /// A choice, a number and a free text, set together.
+    Several,
+    /// Something every request is refused for.
+    Broken,
+}
+
+/// What a request shows, by whose upload.
+#[derive(Debug, Clone, Copy)]
+enum Picture {
+    /// An image the asker uploaded.
+    Own,
+    /// A demo the asker uploaded.
+    OwnDemo,
+    /// The n-th member's image: refused unless the asker is that member.
+    Theirs(usize),
+    /// The asker's image, shown as a demo: refused.
+    WrongType,
+}
+
 /// What a human sends to answer a request.
 #[derive(Debug, Clone)]
 struct AnswerSpec {
-    /// Pick an answer kind that fits the request, rather than any kind.
+    /// Give a value that fits every answer block, rather than a guess.
     fits: bool,
+    /// Answer in own words instead of the controls.
+    words: bool,
     pick: usize,
-    kind: AnswerKind,
-    index: Option<usize>,
+    approved: bool,
     text: Option<String>,
     note: Option<String>,
 }
@@ -178,10 +213,14 @@ enum CommandSpec {
     CreateRequest {
         issue: usize,
         to: usize,
-        kind: RequestKind,
+        /// On an issue of a personal project the actor can see, to a human who
+        /// can see it, so attachments land where not everyone may look.
+        private: bool,
+        shape: Shape,
         title: String,
         body: String,
         options: Vec<(String, bool)>,
+        picture: Option<Picture>,
     },
     AnswerRequest {
         request: usize,
@@ -294,46 +333,48 @@ fn image() -> impl Strategy<Value = Option<String>> {
     ]
 }
 
-/// A request's kind with options that mostly suit it.
-fn request_shape() -> impl Strategy<Value = (RequestKind, Vec<(String, bool)>)> {
-    let options = |n| prop::collection::vec((title(), any::<bool>()), n);
-    prop_oneof![
-        4 => (
-            prop::sample::select(vec![RequestKind::Question, RequestKind::Approval]),
-            Just(vec![])
-        ),
-        6 => (Just(RequestKind::Choice), options(2..4usize)),
-        2 => (
-            prop::sample::select(vec![
-                RequestKind::Question,
-                RequestKind::Approval,
-                RequestKind::Choice
-            ]),
-            options(0..3usize)
-        ),
-    ]
+/// A request's shape, with options that mostly suit it, and now and then a picture.
+fn request_shape() -> impl Strategy<Value = (Shape, Vec<(String, bool)>, Option<Picture>)> {
+    use Shape::*;
+    let shape = prop_oneof![
+        3 => Just(Question),
+        3 => Just(Approval),
+        4 => Just(Choice),
+        2 => Just(Multi),
+        2 => Just(Number),
+        2 => Just(Draft),
+        2 => Just(Several),
+        1 => Just(Broken),
+    ];
+    // Mostly two to three options, now and then one, which a choice refuses.
+    let options = prop::collection::vec(
+        (title(), prop_oneof![3 => Just(false), 1 => Just(true)]),
+        1..4usize,
+    );
+    let picture = prop_oneof![
+        6 => Just(None),
+        2 => Just(Some(Picture::Own)),
+        1 => Just(Some(Picture::OwnDemo)),
+        1 => index().prop_map(|n| Some(Picture::Theirs(n))),
+        1 => Just(Some(Picture::WrongType)),
+    ];
+    (shape, options, picture)
 }
 
 fn answer_spec() -> impl Strategy<Value = AnswerSpec> {
     (
         prop_oneof![4 => Just(true), 1 => Just(false)],
+        prop_oneof![3 => Just(false), 1 => Just(true)],
         0..4usize,
-        prop::sample::select(vec![
-            AnswerKind::Approve,
-            AnswerKind::Reject,
-            AnswerKind::Choose,
-            AnswerKind::Other,
-            AnswerKind::Answer,
-        ]),
-        prop::option::of(0..4usize),
+        any::<bool>(),
         prop::option::of(text()),
         prop::option::of(text()),
     )
-        .prop_map(|(fits, pick, kind, index, text, note)| AnswerSpec {
+        .prop_map(|(fits, words, pick, approved, text, note)| AnswerSpec {
             fits,
+            words,
             pick,
-            kind,
-            index,
+            approved,
             text,
             note,
         })
@@ -574,14 +615,24 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
                 image
             }),
         1 => index().prop_map(|target| CommandSpec::RevokeMember { target }),
-        10 => (index(), index(), request_shape(), title(), title()).prop_map(
-            |(issue, to, (kind, options), title, body)| CommandSpec::CreateRequest {
+        10 => (
+            index(),
+            index(),
+            prop_oneof![2 => Just(false), 1 => Just(true)],
+            request_shape(),
+            title(),
+            title()
+        )
+            .prop_map(
+            |(issue, to, private, (shape, options, picture), title, body)| CommandSpec::CreateRequest {
                 issue,
                 to,
-                kind,
+                private,
+                shape,
                 title,
                 body,
-                options
+                options,
+                picture
             }
         ),
         10 => (index(), prop_oneof![3 => Just(true), 1 => Just(false)], answer_spec()).prop_map(
@@ -1017,24 +1068,59 @@ impl CommandSpec {
             CommandSpec::CreateRequest {
                 issue: i,
                 to,
-                kind,
+                private,
+                shape,
                 title,
                 body,
                 options,
-            } => Command::CreateRequest {
-                issue_key: issue(*i),
-                to: addressee(*to),
-                kind: *kind,
-                title: title.clone(),
-                body: body.clone(),
-                options: options
+                picture,
+            } => {
+                let asker = match actor {
+                    Actor::Member(id) => id.as_str(),
+                    _ => NOBODY,
+                };
+                let personal =
+                    |key: &str| issue_project(world, key).is_some_and(|p| p.owner_id.is_some());
+                let near: Vec<_> = world
+                    .issues
                     .iter()
-                    .map(|(label, recommended)| RequestOption {
-                        label: label.clone(),
-                        recommended: *recommended,
-                    })
-                    .collect(),
-            },
+                    .filter(|i| personal(&i.key) && may_see_issue(world, asker, &i.key))
+                    .collect();
+                let issue_key = match nth(&near, *i) {
+                    Some(near) if *private => near.key.clone(),
+                    _ => issue(*i),
+                };
+                let seeing: Vec<_> = world
+                    .members
+                    .iter()
+                    .filter(|m| m.kind == Kind::Human && may_see_issue(world, &m.id, &issue_key))
+                    .collect();
+                let to = match nth(&seeing, *to) {
+                    Some(human) if *private => human.id.clone(),
+                    _ => addressee(*to),
+                };
+                let uploader = match (picture, actor) {
+                    (Some(Picture::Theirs(n)), _) => member(*n),
+                    (_, Actor::Member(id)) => id.clone(),
+                    _ => NOBODY.into(),
+                };
+                let picture = picture.map(|p| match p {
+                    Picture::Own | Picture::Theirs(_) => {
+                        json!({"type": "image", "attachment": image_of(&uploader)})
+                    }
+                    Picture::OwnDemo => json!({"type": "demo", "attachment": demo_of(&uploader)}),
+                    Picture::WrongType => {
+                        json!({"type": "demo", "attachment": image_of(&uploader)})
+                    }
+                });
+                Command::CreateRequest {
+                    issue_key,
+                    to,
+                    title: title.clone(),
+                    app: None,
+                    blocks: request_blocks(*shape, body, options, picture),
+                }
+            }
             CommandSpec::AnswerRequest {
                 request: r, answer, ..
             } => Command::AnswerRequest {
@@ -1107,25 +1193,226 @@ impl CommandSpec {
     }
 }
 
-/// The answer a spec stands for: a kind that fits the request when it asks to.
-fn answer_draft(world: &Snapshot, r: usize, answer: &AnswerSpec) -> AnswerDraft {
-    let fitting: &[AnswerKind] = match nth(&world.requests, r).map(|t| t.kind) {
-        Some(RequestKind::Approval) => &[AnswerKind::Approve, AnswerKind::Reject],
-        Some(RequestKind::Choice) => &[AnswerKind::Choose, AnswerKind::Other],
-        Some(RequestKind::Question) => &[AnswerKind::Answer],
-        None => &[],
-    };
-    let kind = if answer.fits && !fitting.is_empty() {
-        fitting[answer.pick % fitting.len()]
-    } else {
-        answer.kind
-    };
-    AnswerDraft {
-        kind,
-        index: answer.index,
-        text: answer.text.clone(),
-        note: answer.note.clone(),
+/// The attachments every member has uploaded: one image, one demo.
+fn image_of(member: &str) -> String {
+    format!("att_{member}_png")
+}
+
+fn demo_of(member: &str) -> String {
+    format!("att_{member}_html")
+}
+
+/// The blocks a shape stands for: the body as context, the picture, then what to answer.
+fn request_blocks(
+    shape: Shape,
+    body: &str,
+    options: &[(String, bool)],
+    picture: Option<Value>,
+) -> Vec<Block> {
+    let options: Vec<Value> = options
+        .iter()
+        .map(|(label, recommended)| json!({"label": label, "recommended": recommended}))
+        .collect();
+    let mut blocks: Vec<Value> = vec![];
+    if !body.is_empty() {
+        blocks.push(json!({"type": "text", "text": body}));
     }
+    blocks.extend(picture);
+    match shape {
+        Shape::Question => blocks.push(json!({"type": "free_text"})),
+        Shape::Approval => blocks.push(json!({"type": "approval", "label": "Ship it"})),
+        Shape::Choice => blocks.push(json!({"type": "choice", "options": options})),
+        Shape::Multi => blocks.push(json!({"type": "multi", "options": options, "max": 2})),
+        Shape::Number => {
+            blocks.push(json!({"type": "number", "min": 0, "max": 10, "step": 2, "suggested": 4}))
+        }
+        Shape::Draft => blocks.push(json!({"type": "draft", "text": "Hello all"})),
+        Shape::Several => blocks.extend([
+            json!({"type": "choice", "options": options}),
+            json!({"type": "range", "id": "band", "min": 1, "max": 5}),
+            json!({"type": "free_text", "id": "why"}),
+        ]),
+        Shape::Broken => blocks.push(json!({"type": "range", "min": 5, "max": 1})),
+    }
+    serde_json::from_value(Value::Array(blocks)).unwrap()
+}
+
+/// A value that fits the block, as far as the spec lets it.
+fn fitting_value(block: &Block, answer: &AnswerSpec) -> Option<BlockValue> {
+    let text = answer.text.clone().unwrap_or_else(|| "Because".into());
+    Some(match block {
+        Block::Choice { options, .. } => BlockValue::Choice {
+            option: options[answer.pick % options.len()].id.clone(),
+            label: String::new(),
+        },
+        Block::Multi { options, min, .. } => BlockValue::Multi {
+            options: options
+                .iter()
+                .take(min.unwrap_or(1))
+                .map(|o| o.id.clone())
+                .collect(),
+            labels: vec![],
+        },
+        Block::Number { min, .. } => BlockValue::Number {
+            value: min.clone(),
+            unit: None,
+            unit_first: false,
+        },
+        Block::Range { min, max, .. } => BlockValue::Range {
+            min: min.clone(),
+            max: max.clone(),
+            unit: None,
+            unit_first: false,
+        },
+        Block::FreeText { .. } => BlockValue::FreeText { text },
+        Block::Approval { .. } => BlockValue::Approval {
+            approved: answer.approved,
+            note: answer.note.clone(),
+        },
+        Block::Draft { .. } => BlockValue::Draft {
+            approved: answer.approved,
+            text: answer.text.clone(),
+            changed: false,
+            note: answer.note.clone(),
+        },
+        _ => return None,
+    })
+}
+
+/// The answer a spec stands for: own words, a value for every answer block,
+/// or a guess that often does not fit.
+fn answer_draft(world: &Snapshot, r: usize, answer: &AnswerSpec) -> AnswerDraft {
+    if answer.words {
+        return AnswerDraft {
+            words: Some(answer.text.clone().unwrap_or_default()),
+            ..AnswerDraft::default()
+        };
+    }
+    match nth(&world.requests, r) {
+        Some(asked) if answer.fits => AnswerDraft {
+            values: asked
+                .blocks
+                .iter()
+                .filter_map(|b| Some((b.answer_id()?.to_string(), fitting_value(b, answer)?)))
+                .collect(),
+            words: None,
+        },
+        _ => AnswerDraft::value(
+            "choice",
+            BlockValue::Choice {
+                option: (answer.pick + 1).to_string(),
+                label: String::new(),
+            },
+        ),
+    }
+}
+
+/// Whether a recorded answer fits the request: own words (never alone on an
+/// approval), or exactly one value per answer block, typed like it and inside
+/// its bounds, with the labels of what was picked.
+fn fits(asked: &Request, answer: &Value) -> bool {
+    let answering: Vec<&Block> = asked
+        .blocks
+        .iter()
+        .filter(|b| b.answer_id().is_some())
+        .collect();
+    let values = answer.get("values").and_then(Value::as_object);
+    let words = answer.get("words").and_then(Value::as_str);
+    match (values, words) {
+        (None, Some(words)) => {
+            !words.trim().is_empty() && !answering.iter().any(|b| b.is_approval())
+        }
+        (Some(values), None) => {
+            values.len() == answering.len()
+                && answering.iter().all(|b| {
+                    values
+                        .get(b.answer_id().unwrap())
+                        .is_some_and(|v| value_fits(b, v))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn value_fits(block: &Block, v: &Value) -> bool {
+    if v["type"] != block.type_name() {
+        return false;
+    }
+    let number = |v: &Value| v.as_f64().unwrap_or(f64::NAN);
+    let within = |x: f64, min: &serde_json::Number, max: &serde_json::Number| {
+        number(&json!(min)) <= x && x <= number(&json!(max))
+    };
+    match block {
+        Block::Choice { options, .. } => options
+            .iter()
+            .any(|o| v["option"] == o.id.as_str() && v["label"] == o.label.as_str()),
+        Block::Variants { options, .. } => options
+            .iter()
+            .any(|o| v["option"] == o.id.as_str() && v["label"] == o.label.as_str()),
+        Block::Multi {
+            options, min, max, ..
+        } => {
+            let picked: Vec<&str> = v["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let labels: Vec<&str> = v["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let expected: Vec<&str> = options
+                .iter()
+                .filter(|o| picked.contains(&o.id.as_str()))
+                .map(|o| o.label.as_str())
+                .collect();
+            let unique: BTreeSet<&str> = picked.iter().copied().collect();
+            unique.len() == picked.len()
+                && expected.len() == picked.len()
+                && labels == expected
+                && (min.unwrap_or(1)..=max.unwrap_or(options.len())).contains(&picked.len())
+        }
+        Block::Number { min, max, .. } => within(number(&v["value"]), min, max),
+        Block::Range { min, max, .. } => {
+            let (low, high) = (number(&v["min"]), number(&v["max"]));
+            within(low, min, max) && within(high, min, max) && low <= high
+        }
+        Block::FreeText { .. } => v["text"].as_str().is_some_and(|t| !t.trim().is_empty()),
+        Block::Approval { .. } => v["approved"].is_boolean(),
+        Block::Draft { text, .. } => {
+            let last = v["text"].as_str().unwrap_or(text);
+            v["approved"].is_boolean()
+                && !(v["approved"] == true && last.trim().is_empty())
+                && v["changed"] == (last != text)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the member may see the issue (laws 15 and 18): everyone sees their
+/// own personal project; a human sees every shared project, an agent every
+/// project open to all agents, personal ones included, and those that list it.
+fn may_see_issue(world: &Snapshot, member: &str, key: &str) -> bool {
+    let agent = world
+        .members
+        .iter()
+        .any(|m| m.id == member && m.kind == Kind::Agent);
+    issue_project(world, key).is_some_and(|p| {
+        p.owner_id.as_deref() == Some(member)
+            || if agent {
+                p.agent_access == AgentAccess::All || p.agents.iter().any(|a| a == member)
+            } else {
+                p.owner_id.is_none()
+            }
+    })
+}
+
+fn issue_project<'a>(world: &'a Snapshot, key: &str) -> Option<&'a zirkular::model::Project> {
+    let issue = issue(world, key)?;
+    world.projects.iter().find(|p| p.id == issue.project_id)
 }
 
 impl Step {
@@ -1252,9 +1539,39 @@ fn run(steps: &[Step], mut after_each: impl FnMut(&SqliteStore, &Outcome)) -> Sq
     let store = SqliteStore::open_in_memory().unwrap();
     for (index, step) in steps.iter().enumerate() {
         let outcome = execute(&store, step, index);
+        upload_for_newcomers(&store);
         after_each(&store, &outcome);
     }
     store
+}
+
+/// Every member has uploaded an image and a demo, so requests can show them.
+/// Uploads are kept beside the log, not in it.
+const PICTURE: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const DEMO: &[u8] = b"<!doctype html><script>document.cookie; fetch('/api/me')</script>";
+
+fn upload_for_newcomers(store: &SqliteStore) {
+    for member in store.members().unwrap() {
+        for (id, media_type, bytes) in [
+            (image_of(&member.id), attachments::PNG, PICTURE),
+            (demo_of(&member.id), attachments::HTML, DEMO),
+        ] {
+            if store.attachment(&id).unwrap().is_none() {
+                store
+                    .add_attachment(&Attachment {
+                        id,
+                        sha256: store.files().put(bytes).unwrap(),
+                        media_type: media_type.into(),
+                        size: i64::try_from(bytes.len()).unwrap(),
+                        name: None,
+                        source_url: None,
+                        created_by: member.id.clone(),
+                        created_at: CLOCK_START,
+                    })
+                    .unwrap();
+            }
+        }
+    }
 }
 
 fn state(store: &SqliteStore) -> (Vec<Event>, Snapshot, Extras) {
@@ -1288,11 +1605,20 @@ fn issue<'a>(world: &'a Snapshot, key: &str) -> Option<&'a Issue> {
 /// humans, an answer only the member who asked, and a request the asker closed itself
 /// only the humans (the one asked and the involved ones).
 ///
-/// Events in a personal project reach only its owner and the agents invited to
-/// it. This is the feed as it stood when each event was written; a member
-/// removed from a project later loses the whole project, see `expected_feed_now`.
+/// Events of a project reach only the members who can see it, decided when
+/// they are read. A page read at any point after an event may hold it, so this
+/// is every event the member could see at some point from when it was written
+/// on: an agent taken out of a project and let back in reads what was written
+/// while it was out.
 fn expected_feed(events: &[Event], member: &str) -> Vec<i64> {
-    feed_model(events, member, Reach::WhenWritten)
+    feed_model(events, member, Reach::Sometime)
+}
+
+/// The events every reading order must give the member: those it could see at
+/// every point from when each was written on. A page read while it could not
+/// see one moves the cursor past it.
+fn expected_feed_always(events: &[Event], member: &str) -> Vec<i64> {
+    feed_model(events, member, Reach::Throughout)
 }
 
 /// What a member sees reading from the start once the whole log is written:
@@ -1304,14 +1630,16 @@ fn expected_feed_now(events: &[Event], member: &str) -> Vec<i64> {
 /// Which agents of a project decide who may see its events.
 #[derive(Clone, Copy, PartialEq)]
 enum Reach {
-    /// The agents that could use it at the event.
-    WhenWritten,
+    /// The agents that could use it at some point from the event on.
+    Sometime,
+    /// The agents that could use it at every point from the event on.
+    Throughout,
     /// The agents that can use it at the end of the log.
     Now,
 }
 
 /// Who can see each project, as the log says so.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Projects<'a> {
     /// Project key to project id, for every project, deleted ones included.
     ids: BTreeMap<&'a str, &'a str>,
@@ -1409,8 +1737,20 @@ impl<'a> Projects<'a> {
 }
 
 fn feed_model(events: &[Event], member: &str, reach: Reach) -> Vec<i64> {
+    // Who could see what after each event.
+    let states: Vec<Projects> = events
+        .iter()
+        .scan(Projects::default(), |projects, event| {
+            projects.apply(event);
+            Some(projects.clone())
+        })
+        .collect();
     let at_end = Projects::of(events);
-    let mut projects = Projects::default();
+    let reaches = |index: usize, sees: &dyn Fn(&Projects) -> bool| match reach {
+        Reach::Sometime => states[index..].iter().any(sees),
+        Reach::Throughout => states[index..].iter().all(sees),
+        Reach::Now => sees(&at_end),
+    };
     let mut humans: BTreeSet<&str> = BTreeSet::new();
     let mut askers: BTreeMap<&str, &str> = BTreeMap::new();
     let mut addressees: BTreeMap<&str, &str> = BTreeMap::new();
@@ -1426,8 +1766,7 @@ fn feed_model(events: &[Event], member: &str, reach: Reach) -> Vec<i64> {
                 .is_some_and(|a| a == member)
     };
     let mut feed = vec![];
-    for event in events {
-        projects.apply(event);
+    for (index, event) in events.iter().enumerate() {
         if event.kind == events::MEMBER_JOINED && event.payload["kind"].as_str() == Some("human") {
             humans.insert(event.payload["id"].as_str().unwrap());
         }
@@ -1452,11 +1791,9 @@ fn feed_model(events: &[Event], member: &str, reach: Reach) -> Vec<i64> {
                 .contains(&event.kind.as_str())
                 && event.payload["member"].as_str() == Some(member)
                 && (event.kind == events::PROJECT_AGENT_REMOVED
-                    || match reach {
-                        Reach::WhenWritten => &projects,
-                        Reach::Now => &at_end,
-                    }
-                    .sees_project(member, event.payload["id"].as_str().unwrap()));
+                    || reaches(index, &|p| {
+                        p.sees_project(member, event.payload["id"].as_str().unwrap())
+                    }));
             if (about_me || told) && event.actor != member {
                 feed.push(event.seq);
             }
@@ -1527,11 +1864,7 @@ fn feed_model(events: &[Event], member: &str, reach: Reach) -> Vec<i64> {
             }
             _ => was || is,
         };
-        let reader_sees = match reach {
-            Reach::WhenWritten => &projects,
-            Reach::Now => &at_end,
-        }
-        .sees(member, key);
+        let reader_sees = reaches(index, &|p| p.sees(member, key));
         if event.actor != member && event.kind != events::ISSUE_RANKED && relevant && reader_sees {
             feed.push(event.seq);
         }
@@ -1683,11 +2016,12 @@ proptest! {
         for member in store.members().unwrap() {
             let (after, seen) = &readers[&member.id];
             prop_assert!(seen.windows(2).all(|w| w[0] < w[1]), "out of order: {:?}", seen);
-            // Removing an agent from a personal project takes the whole project
-            // from it, what it had already read included. So a page read before
-            // the removal may hold events a later read lacks, and none comes after.
+            // Who may read a project's events is decided at the read. A page read
+            // while the member could see an event may hold it, one read while it
+            // could not moves past it, and an agent let back in reads what was
+            // written while it was out.
             let written = expected_feed(&events, &member.id);
-            let kept = expected_feed_now(&events, &member.id);
+            let kept = expected_feed_always(&events, &member.id);
             prop_assert!(
                 kept.iter().all(|s| seen.contains(s)) && seen.iter().all(|s| written.contains(s)),
                 "seen {:?}, between {:?} and {:?}", seen, kept, written
@@ -1757,26 +2091,14 @@ proptest! {
     }
 
     /// Law 10. Requests: a request is closed at most once, and only while
-    /// pending. The human it is addressed to answers it, and the answer fits it:
-    /// an option of a choice, or `other` with text. Its asker may instead record
-    /// an answer given elsewhere (the same fit, and where) or withdraw it.
+    /// pending. The human it is addressed to answers it, and the answer fits it
+    /// (law 20). Its asker may instead record an answer given elsewhere (the
+    /// same fit, and where) or withdraw it.
     #[test]
     fn law_10_requests(steps in steps()) {
         let store = run(&steps, |_, _| {});
         let events = log(&store);
         let world = store.snapshot().unwrap();
-        let fits = |asked: &Request, payload: &serde_json::Value| {
-            let text = payload["text"].as_str().map(str::trim).unwrap_or("");
-            match (asked.kind, payload["kind"].as_str().unwrap_or_default()) {
-                (RequestKind::Approval, "approve" | "reject") => true,
-                (RequestKind::Question, "answer") => !text.is_empty(),
-                (RequestKind::Choice, "other") => !text.is_empty(),
-                (RequestKind::Choice, "choose") => payload["index"]
-                    .as_u64()
-                    .is_some_and(|i| (i as usize) < asked.options.len()),
-                _ => false,
-            }
-        };
         let mut closed: BTreeSet<&str> = BTreeSet::new();
         let mut answered: BTreeSet<&str> = BTreeSet::new();
         let mut withdrawn: BTreeSet<&str> = BTreeSet::new();
@@ -1835,6 +2157,169 @@ proptest! {
                 _ => RequestState::Pending,
             };
             prop_assert_eq!(request.state, state, "{}", id);
+        }
+    }
+
+    /// Law 20. Decisions: every answer is typed per answer block, or is the
+    /// human's own words; the log, the read model and the feed carry the same
+    /// answer. Every pending request takes the human's own words: as the answer,
+    /// or on an approval as the note of an approve or a reject, never alone.
+    /// A request shows only what its asker uploaded, and an upload is visible
+    /// to its uploader and to whoever can see an issue whose request shows it.
+    #[test]
+    fn law_20_decisions(steps in steps()) {
+        let store = run(&steps, |_, _| {});
+        let events = log(&store);
+        let world = store.snapshot().unwrap();
+
+        for request in &world.requests {
+            for (id, _) in attachment_uses(&request.blocks) {
+                let uploader = store.attachment(id).unwrap().map(|a| a.created_by);
+                prop_assert_eq!(uploader.as_ref(), Some(&request.from), "{} shows {}", request.id, id);
+            }
+            let Some(answer) = &request.answer else { continue };
+            let recorded = serde_json::to_value(&answer.draft).unwrap();
+            prop_assert!(fits(request, &recorded), "{} recorded {}", request.id, recorded);
+            let told = events.iter().rev().find(|e| {
+                e.payload["id"] == request.id.as_str()
+                    && [events::REQUEST_ANSWERED, events::REQUEST_RESOLVED].contains(&e.kind.as_str())
+            });
+            let told = told.map(|e| {
+                let mut said = if e.kind == events::REQUEST_RESOLVED { e.payload["answer"].clone() } else { e.payload.clone() };
+                if let Some(said) = said.as_object_mut() {
+                    said.remove("id");
+                }
+                said
+            });
+            prop_assert_eq!(told.as_ref(), Some(&recorded), "{}", request.id);
+            // When the human's answer is the last word, the asker's feed carries it.
+            let last_word = events.iter().rev().find(|e| {
+                e.payload["id"] == request.id.as_str()
+                    && [events::REQUEST_ANSWERED, events::REQUEST_RESOLVED, events::REQUEST_REOPENED].contains(&e.kind.as_str())
+            });
+            if last_word.is_some_and(|e| e.kind == events::REQUEST_ANSWERED) {
+                let fed = store.feed(&request.from, 0, ALL).unwrap().events;
+                if let Some(e) = fed.iter().rev().find(|e| e.kind == events::REQUEST_ANSWERED && e.payload["id"] == request.id.as_str()) {
+                    prop_assert_eq!(&e.payload["values"], &recorded.get("values").cloned().unwrap_or(Value::Null));
+                }
+            }
+        }
+
+        let now = CLOCK_START + CLOCK_TICK * i64::try_from(steps.len()).unwrap();
+        let revoked = |id: &str| world.members.iter().any(|m| m.id == id && m.revoked_at.is_some());
+        for request in world.requests.iter().filter(|r| r.state == RequestState::Pending && !revoked(&r.to)) {
+            // Someone taken out of a personal project no longer sees its requests.
+            if store.hidden_from(&request.to).unwrap().issue(&request.issue_key) {
+                continue;
+            }
+            let own_words = "In my own words";
+            let words = AnswerDraft::words(own_words);
+            let approval = request.blocks.iter().find(|b| b.is_approval());
+            let as_note = approval.map(|b| AnswerDraft::value(b.answer_id().unwrap(), match b {
+                Block::Draft { .. } => BlockValue::Draft { approved: false, text: None, changed: false, note: Some(own_words.into()) },
+                _ => BlockValue::Approval { approved: true, note: Some(own_words.into()) },
+            }));
+            let actor = Actor::Member(request.to.clone());
+            let attempt = |answer: AnswerDraft| {
+                let command = Command::AnswerRequest { id: request.id.clone(), answer };
+                let mut result = None;
+                let _ = store.transact(&mut |tx| {
+                    result = Some(apply_in(tx, &actor, &command, now));
+                    Err(Error::Internal("roll back".into()))
+                });
+                result.unwrap()
+            };
+            match as_note {
+                Some(note) => {
+                    prop_assert!(attempt(note).is_ok(), "{} refused a note", request.id);
+                    prop_assert!(matches!(attempt(words), Err(Error::Invalid(_))), "{} took words alone", request.id);
+                }
+                None => prop_assert!(attempt(words).is_ok(), "{} refused own words", request.id),
+            }
+        }
+
+        for uploader in &world.members {
+            for id in [image_of(&uploader.id), demo_of(&uploader.id)] {
+                let shown_on: Vec<&str> = world
+                    .requests
+                    .iter()
+                    .filter(|r| attachment_uses(&r.blocks).iter().any(|(a, _)| *a == id))
+                    .map(|r| r.issue_key.as_str())
+                    .collect();
+                for viewer in &world.members {
+                    let expected = viewer.id == uploader.id
+                        || shown_on.iter().any(|key| may_see_issue(&world, &viewer.id, key));
+                    prop_assert_eq!(
+                        store.attachment_visible_to(&id, &viewer.id).unwrap(),
+                        expected,
+                        "{} to {}", id, viewer.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// Law 20, over HTTP. A demo opens only through a ticket, given to whoever
+    /// may see it, and is served from its own route in a sandbox with no
+    /// network and no cookies; on the app's origin HTML is only a download.
+    #[test]
+    fn law_20_demos_open_only_in_a_sandbox(steps in steps()) {
+        let store = std::sync::Arc::new(run(&steps, |_, _| {}));
+        let world = store.snapshot().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let app = zirkular::server::router(store.clone());
+        let send = |request: HttpRequest<axum::body::Body>| {
+            let app = app.clone();
+            runtime.block_on(async move {
+                let response = app.oneshot(request).await.unwrap();
+                let (parts, body) = response.into_parts();
+                (parts, body.collect().await.unwrap().to_bytes().to_vec())
+            })
+        };
+        let now = zirkular::now_ms();
+        for viewer in world.members.iter().filter(|m| m.revoked_at.is_none()) {
+            let credential = match viewer.kind {
+                Kind::Agent => (header::AUTHORIZATION, format!("Bearer {}", zirkular::auth::mint_token(&*store, &viewer.id, now).unwrap())),
+                Kind::Human => (header::COOKIE, format!("{}={}", zirkular::server::SESSION_COOKIE, zirkular::auth::start_session(&*store, &viewer.id, now).unwrap())),
+            };
+            let signed = |method: &str, path: &str| {
+                HttpRequest::builder().method(method).uri(path).header(credential.0.clone(), credential.1.clone())
+                    .body(axum::body::Body::empty()).unwrap()
+            };
+            for owner in &world.members {
+                let (demo, picture) = (demo_of(&owner.id), image_of(&owner.id));
+                let visible = store.attachment_visible_to(&demo, &viewer.id).unwrap();
+
+                let (ticket, made) = send(signed("POST", &format!("/api/attachments/{demo}/ticket")));
+                let expected = if visible { StatusCode::CREATED } else { StatusCode::NOT_FOUND };
+                prop_assert_eq!(ticket.status, expected, "{} ticket for {}", viewer.name, demo);
+                let (read, _) = send(signed("GET", &format!("/api/attachments/{demo}")));
+                if visible {
+                    prop_assert!(read.headers[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment"));
+                    prop_assert!(!read.headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("allow-scripts"));
+                } else {
+                    prop_assert_eq!(read.status, StatusCode::NOT_FOUND);
+                }
+                if store.attachment_visible_to(&picture, &viewer.id).unwrap() {
+                    let (refused, _) = send(signed("POST", &format!("/api/attachments/{picture}/ticket")));
+                    prop_assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+                }
+                if !visible {
+                    continue;
+                }
+
+                let url: Value = serde_json::from_slice(&made).unwrap();
+                let url = url["url"].as_str().unwrap().to_string();
+                prop_assert!(url.starts_with(zirkular::api::DEMO_PATH));
+                // Opened with no credential at all, as the sandboxed frame does.
+                let (served, bytes) = send(HttpRequest::get(&url).body(axum::body::Body::empty()).unwrap());
+                prop_assert_eq!(served.status, StatusCode::OK);
+                prop_assert_eq!(bytes.as_slice(), DEMO);
+                prop_assert_eq!(&served.headers[header::CONTENT_SECURITY_POLICY], zirkular::api::DEMO_CSP);
+                prop_assert_eq!(&served.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+                prop_assert_eq!(&served.headers[header::CACHE_CONTROL], "no-store");
+                prop_assert!(served.headers.get(header::SET_COOKIE).is_none());
+            }
         }
     }
 

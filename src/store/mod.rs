@@ -3,6 +3,8 @@
 
 pub mod sqlite;
 
+use crate::app_icon::AppIcon;
+use crate::attachments::{Attachment, Files};
 use crate::error::Result;
 use crate::events::IssueSlice;
 use crate::model::{
@@ -38,6 +40,7 @@ pub trait Tx {
     /// The epics of a project, oldest first.
     fn project_epics(&mut self, project_id: &str) -> Result<Vec<Epic>>;
     fn request(&mut self, id: &str) -> Result<Option<Request>>;
+    fn attachment(&mut self, id: &str) -> Result<Option<Attachment>>;
     /// A one-time code of this kind, found by the hash of its plaintext.
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>>;
     /// The issues of one status of one project, in rank order.
@@ -136,6 +139,32 @@ pub trait Store: Send + Sync + 'static {
 
     /// Schema version, integrity check result and counts, for `doctor`.
     fn health(&self) -> Result<Health>;
+
+    /// Attachments are kept beside the log, never in it: requests name them.
+    fn add_attachment(&self, attachment: &Attachment) -> Result<()>;
+    fn attachment(&self, id: &str) -> Result<Option<Attachment>>;
+    /// Whether the viewer may see the attachment: they uploaded it, or a
+    /// request on an issue they can see shows it.
+    fn attachment_visible_to(&self, id: &str, viewer: &str) -> Result<bool>;
+    /// Where attachment and icon bytes are kept.
+    fn files(&self) -> &Files;
+
+    /// A key to view one demo until `expires_at`, kept by its hash.
+    fn add_demo_ticket(
+        &self,
+        hash: &str,
+        attachment_id: &str,
+        member_id: &str,
+        expires_at: i64,
+    ) -> Result<()>;
+    /// The attachment and member of a ticket that has not expired at `now`.
+    fn demo_ticket(&self, hash: &str, now: i64) -> Result<Option<(String, String)>>;
+
+    /// Whether a request on an issue the viewer can see names this app domain.
+    fn app_visible_to(&self, domain: &str, viewer: &str) -> Result<bool>;
+    /// The cached icon of an app domain, once fetched.
+    fn app_icon(&self, domain: &str) -> Result<Option<AppIcon>>;
+    fn put_app_icon(&self, icon: &AppIcon) -> Result<()>;
 }
 
 /// The personal projects a reader may not see.

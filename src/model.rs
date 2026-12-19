@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::decision::{AnswerDraft, App, Block, BlockValue};
+
 pub type MemberId = String;
 pub type ProjectId = String;
 pub type EpicId = String;
@@ -14,10 +16,6 @@ pub const SYSTEM_ACTOR: &str = "system";
 
 /// The avatar glyphs an agent can pick: the keys of the prototype's `GLYPHS`.
 pub const GLYPHS: [&str; 4] = ["orbit", "stack", "grid", "star"];
-
-/// A choice request offers between these many options.
-pub const MIN_OPTIONS: usize = 2;
-pub const MAX_OPTIONS: usize = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -254,42 +252,6 @@ pub struct Comment {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RequestKind {
-    Question,
-    Choice,
-    Approval,
-}
-
-impl RequestKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RequestKind::Question => "question",
-            RequestKind::Choice => "choice",
-            RequestKind::Approval => "approval",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<RequestKind> {
-        [
-            RequestKind::Question,
-            RequestKind::Choice,
-            RequestKind::Approval,
-        ]
-        .into_iter()
-        .find(|kind| kind.as_str() == s)
-    }
-}
-
-/// One option of a choice request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestOption {
-    pub label: String,
-    #[serde(default)]
-    pub recommended: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum RequestState {
     Pending,
     Answered,
@@ -317,44 +279,11 @@ impl RequestState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AnswerKind {
-    /// Approval requests.
-    Approve,
-    Reject,
-    /// Choice requests: one of the options, or something else. Agents often
-    /// write `choice`, the request type, so that is read as `choose` too.
-    #[serde(alias = "choice")]
-    Choose,
-    Other,
-    /// Question requests.
-    Answer,
-}
-
-/// What a human sends to answer a request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnswerDraft {
-    pub kind: AnswerKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub index: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
 /// An answer as recorded: the draft plus when and by whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     #[serde(flatten)]
     pub draft: AnswerDraft,
-    /// What was asked: approval, choice or question.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_type: Option<RequestKind>,
-    /// The chosen option's label, for a `choose` answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
     /// Set when the asker recorded an answer given outside Zirkular; then `by`
     /// is the asker, not the human, and `where` says where it was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,13 +332,12 @@ pub struct Request {
     pub from: MemberId,
     /// The human who is asked.
     pub to: MemberId,
-    #[serde(rename = "type")]
-    pub kind: RequestKind,
     pub title: String,
-    /// Markdown.
-    pub body: String,
-    /// Choice requests only.
-    pub options: Vec<RequestOption>,
+    /// The external app it is about, if any.
+    #[serde(default)]
+    pub app: Option<App>,
+    /// What to read, then what to answer.
+    pub blocks: Vec<Block>,
     pub state: RequestState,
     pub answer: Option<Answer>,
     pub withdrawal: Option<Withdrawal>,
@@ -719,10 +647,9 @@ pub enum Command {
     CreateRequest {
         issue_key: IssueKey,
         to: MemberId,
-        kind: RequestKind,
         title: String,
-        body: String,
-        options: Vec<RequestOption>,
+        app: Option<App>,
+        blocks: Vec<Block>,
     },
     /// The human a request is addressed to answers it, once.
     AnswerRequest {

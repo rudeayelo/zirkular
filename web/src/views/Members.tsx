@@ -14,7 +14,7 @@ import { useUi } from '../ui/state'
 import { rel, useNow } from '../ui/time'
 import { IssueRow } from './IssueRow'
 import { NotFound } from './NotFound'
-import { TYPE_ICON } from './requests'
+import { kindOf } from './decision/kind'
 
 function MemberRow({ m }: { m: MemberT }) {
   const open = useReplica((s) => openCount(s.view, m.id))
@@ -147,7 +147,7 @@ export function Member() {
                     role="link"
                     onClick={() => void navigate(r.to === me ? path.inbox(r.id) : path.issue(r.issue_key))}
                   >
-                    <Icon name={TYPE_ICON[r.type]} size="sm" />
+                    <Icon name={kindOf(r).icon} size="sm" />
                     <span className="key">{r.issue_key}</span>
                     <span className="r-title">
                       <span>{r.title}</span>

@@ -1,6 +1,6 @@
 //! The projection updater: the only code that writes projection tables.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::links;
 use crate::error::{Error, Result};
@@ -11,7 +11,9 @@ use crate::events::{
     ProjectRestored, ProjectUpdated, RequestAnswered, RequestCreated, RequestReopened,
     RequestResolved, ResolveOutcome, TextSettled,
 };
-use crate::model::{AgentAccess, Answer, AnswerVia, Epic, Event, RequestState, Withdrawal};
+use crate::model::{
+    AgentAccess, Answer, AnswerDraft, AnswerVia, Epic, Event, RequestState, Withdrawal,
+};
 
 /// Projection tables, children before parents, so they can be cleared in order.
 pub const PROJECTION_TABLES: &[&str] = &[
@@ -343,18 +345,17 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
             let key = issue_key(event)?;
             conn.execute(
                 "INSERT INTO requests
-                   (id, seq, issue_key, from_id, to_id, kind, title, body, options, state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                   (id, seq, issue_key, from_id, to_id, title, app, blocks, state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     p.id,
                     event.seq,
                     key,
                     event.actor,
                     p.to,
-                    p.kind.as_str(),
                     p.title,
-                    p.body,
-                    serde_json::to_string(&p.options)?,
+                    p.app.as_ref().map(serde_json::to_string).transpose()?,
+                    serde_json::to_string(&p.blocks)?,
                     RequestState::Pending.as_str(),
                     event.at
                 ],
@@ -369,9 +370,7 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
             let p: RequestAnswered = serde_json::from_value(event.payload.clone())?;
             let key = issue_key(event)?;
             let answer = Answer {
-                draft: p.answer,
-                request_type: p.request_type,
-                label: p.label,
+                draft: labelled(conn, &p.id, p.answer)?,
                 via: None,
                 where_: None,
                 at: event.at,
@@ -396,9 +395,7 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
             match (p.outcome, p.answer) {
                 (ResolveOutcome::AnsweredElsewhere, Some(draft)) => {
                     let answer = Answer {
-                        draft,
-                        request_type: Some(p.request_type),
-                        label: p.label,
+                        draft: labelled(conn, &p.id, draft)?,
                         via: Some(AnswerVia::Elsewhere),
                         where_: p.where_,
                         at: event.at,
@@ -626,19 +623,18 @@ fn restore_issue(conn: &Connection, slice: &IssueSlice, seq: i64) -> Result<()> 
     }
     for r in &slice.requests {
         conn.execute(
-            "INSERT INTO requests (id, seq, issue_key, from_id, to_id, kind, title, body, options,
+            "INSERT INTO requests (id, seq, issue_key, from_id, to_id, title, app, blocks,
                state, answer, created_at, withdrawal)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 r.row.id,
                 r.seq,
                 r.row.issue_key,
                 r.row.from,
                 r.row.to,
-                r.row.kind.as_str(),
                 r.row.title,
-                r.row.body,
-                serde_json::to_string(&r.row.options)?,
+                r.row.app.as_ref().map(serde_json::to_string).transpose()?,
+                serde_json::to_string(&r.row.blocks)?,
                 r.row.state.as_str(),
                 r.row
                     .answer
@@ -681,6 +677,19 @@ fn set_labels(conn: &Connection, key: &str, labels: &[String]) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The answer with the option labels its request gives, where it has none.
+fn labelled(conn: &Connection, id: &str, draft: AnswerDraft) -> Result<AnswerDraft> {
+    let blocks: Option<String> = conn
+        .query_row("SELECT blocks FROM requests WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let blocks: Vec<crate::model::Block> = blocks
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or_default();
+    Ok(crate::decision::labelled(&blocks, draft))
 }
 
 fn set_pull_requests(conn: &Connection, key: &str, urls: &[String]) -> Result<()> {

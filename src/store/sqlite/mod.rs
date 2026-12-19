@@ -11,6 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 
 use super::{Feed, Hidden, IssueFilter, RequestFilter, Snapshot};
 use super::{Health, Store, Tx};
+use crate::app_icon::AppIcon;
+use crate::attachments::{Attachment, Files};
 use crate::error::Result;
 use crate::events::{self, IssueSlice};
 use crate::model::{
@@ -37,12 +39,16 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (12, include_str!("migrations/0012_due_date.sql")),
     (13, include_str!("migrations/0013_agent_access.sql")),
     (14, include_str!("migrations/0014_epic_archived.sql")),
+    (15, include_str!("migrations/0015_decisions.sql")),
 ];
 
 /// The migration that gave every project an agent access mode: from it on,
 /// every event of a project names it in `events.scope`, so the events written
 /// before get theirs from the log once.
 const AGENT_ACCESS: i64 = 13;
+
+/// The migration that made requests decisions: old rows are converted.
+const DECISIONS_VERSION: i64 = 15;
 
 /// The migration that added the mention index: a database from before it has
 /// text that names issues, so the index is built from the log once.
@@ -52,20 +58,25 @@ const MEMBER_COLUMNS: &str =
     "id, kind, name, short, avatar, email, role, created_at, revoked_at, avatar_image";
 const EVENT_COLUMNS: &str = "seq, at, actor, kind, issue_key, payload";
 
+/// The folder beside the database file that holds attachment bytes.
+const FILES_DIR: &str = "attachments";
+
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    files: Files,
 }
 
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        Self::init(Connection::open(path)?, Files::disk(dir.join(FILES_DIR)))
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, Files::memory())
     }
 
-    fn init(mut conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection, files: Files) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -73,6 +84,7 @@ impl SqliteStore {
         migrate(&mut conn)?;
         Ok(SqliteStore {
             conn: Mutex::new(conn),
+            files,
         })
     }
 
@@ -105,6 +117,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         if *version == AGENT_ACCESS {
             scope::backfill_scopes(&tx)?;
         }
+        if *version == DECISIONS_VERSION {
+            read::convert_legacy_requests(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             params![version, crate::now_ms()],
@@ -131,14 +146,17 @@ fn member_from_row(r: &Row) -> rusqlite::Result<Member> {
 }
 
 fn event_from_row(r: &Row) -> rusqlite::Result<Event> {
+    let kind: String = r.get(3)?;
     let payload: String = r.get(5)?;
+    let payload = serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null);
     Ok(Event {
         seq: r.get(0)?,
         at: r.get(1)?,
         actor: r.get(2)?,
-        kind: r.get(3)?,
+        // Requests from before decisions are read in today's shape.
+        payload: crate::decision::legacy::upcast(&kind, payload),
+        kind,
         issue_key: r.get(4)?,
-        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
     })
 }
 
@@ -258,6 +276,10 @@ impl Tx for SqliteTx<'_> {
 
     fn request(&mut self, id: &str) -> Result<Option<Request>> {
         read::request(&self.0, id)
+    }
+
+    fn attachment(&mut self, id: &str) -> Result<Option<Attachment>> {
+        read::attachment(&self.0, id)
     }
 
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>> {
@@ -591,6 +613,131 @@ impl Store for SqliteStore {
             members: count("members")?,
         })
     }
+
+    fn add_attachment(&self, a: &Attachment) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO attachments (id, sha256, media_type, size, name, source_url, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                a.id,
+                a.sha256,
+                a.media_type,
+                a.size,
+                a.name,
+                a.source_url,
+                a.created_by,
+                a.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn attachment(&self, id: &str) -> Result<Option<Attachment>> {
+        read::attachment(&self.conn(), id)
+    }
+
+    fn attachment_visible_to(&self, id: &str, viewer: &str) -> Result<bool> {
+        let conn = self.conn();
+        let Some(attachment) = read::attachment(&conn, id)? else {
+            return Ok(false);
+        };
+        if attachment.created_by == viewer {
+            return Ok(true);
+        }
+        // Ids are quoted in the blocks' JSON, so one id never matches inside another.
+        any_issue_visible(
+            &conn,
+            viewer,
+            "SELECT issue_key FROM requests WHERE instr(blocks, ?1) > 0",
+            &format!("\"{id}\""),
+        )
+    }
+
+    fn files(&self) -> &Files {
+        &self.files
+    }
+
+    fn add_demo_ticket(
+        &self,
+        hash: &str,
+        attachment_id: &str,
+        member_id: &str,
+        expires_at: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        // Expired tickets are swept as new ones are made.
+        conn.execute(
+            "DELETE FROM demo_tickets WHERE expires_at <= ?1",
+            [crate::now_ms()],
+        )?;
+        conn.execute(
+            "INSERT INTO demo_tickets (hash, attachment_id, member_id, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![hash, attachment_id, member_id, expires_at],
+        )?;
+        Ok(())
+    }
+
+    fn demo_ticket(&self, hash: &str, now: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT attachment_id, member_id FROM demo_tickets
+                 WHERE hash = ?1 AND expires_at > ?2",
+                params![hash, now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    fn app_visible_to(&self, domain: &str, viewer: &str) -> Result<bool> {
+        any_issue_visible(
+            &self.conn(),
+            viewer,
+            "SELECT issue_key FROM requests WHERE json_extract(app, '$.domain') = ?1",
+            domain,
+        )
+    }
+
+    fn app_icon(&self, domain: &str) -> Result<Option<AppIcon>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT domain, sha256, media_type, fetched_at FROM app_icons WHERE domain = ?1",
+                [domain],
+                |r| {
+                    Ok(AppIcon {
+                        domain: r.get(0)?,
+                        sha256: r.get(1)?,
+                        media_type: r.get(2)?,
+                        fetched_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn put_app_icon(&self, icon: &AppIcon) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO app_icons (domain, sha256, media_type, fetched_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![icon.domain, icon.sha256, icon.media_type, icon.fetched_at],
+        )?;
+        Ok(())
+    }
+}
+
+/// Whether any issue the query finds for `arg` is visible to the viewer.
+fn any_issue_visible(conn: &Connection, viewer: &str, sql: &str, arg: &str) -> Result<bool> {
+    let hidden = scope::hidden_from(conn, viewer)?;
+    let mut stmt = conn.prepare(sql)?;
+    let keys = stmt.query_map([arg], |r| r.get::<_, String>(0))?;
+    for key in keys {
+        if !hidden.issue(&key?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn prefixed_member_columns() -> String {

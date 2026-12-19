@@ -1,12 +1,16 @@
 pub mod access;
 pub mod api;
+pub mod app_icon;
 pub mod apply;
+pub mod attachments;
 pub mod auth;
 pub mod avatar_image;
 pub mod cli;
 pub mod coalesce;
+pub mod decision;
 pub mod error;
 pub mod events;
+pub mod fetch;
 pub mod hub;
 pub mod mcp;
 pub mod mentions;

@@ -1,16 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentRequest } from '../../replica/types'
-import { acceptLabel, answerForKey, neighbour, nextOpenId, openLabel, recommendedPicks } from './groupModel'
+import type { AgentRequest, Block } from '../../replica/types'
+import { acceptLabel, neighbour, nextOpenId, openLabel, pickAnswer, recommendedPicks, sharedApp } from './groupModel'
 
+const question: Block[] = [{ type: 'free_text', id: 'free_text' }]
 const req = (id: string, over: Partial<AgentRequest> = {}): AgentRequest => ({
   id,
   issue_key: 'ZIR-1',
   from: 'tenex',
   to: 'me',
-  type: 'question',
   title: id,
-  body: '',
-  options: [],
+  blocks: question,
   state: 'pending',
   answer: null,
   created_at: 1,
@@ -18,19 +17,24 @@ const req = (id: string, over: Partial<AgentRequest> = {}): AgentRequest => ({
 })
 const choice = (id: string, recommended?: number, over: Partial<AgentRequest> = {}) =>
   req(id, {
-    type: 'choice',
-    options: ['One', 'Two', 'Three'].map((label, i) => ({ label, recommended: i === recommended })),
+    blocks: [{ type: 'choice', id: 'pick', options: ['One', 'Two', 'Three'].map((label, i) => ({ id: String(i + 1), label, recommended: i === recommended })) }],
     ...over,
   })
+const approval = (id: string) => req(id, { blocks: [{ type: 'approval', id: 'approval' }] })
 const done = (r: AgentRequest): AgentRequest => ({ ...r, state: 'answered' })
 
 describe('recommendedPicks', () => {
-  it('takes the recommended option of every open choice, and nothing else', () => {
-    const rs = [choice('a', 1), choice('b'), req('c'), req('d', { type: 'approval' }), done(choice('e', 0)), choice('f', 2)]
-    expect(recommendedPicks(rs).map((p) => [p.request.id, p.index])).toEqual([
-      ['a', 1],
-      ['f', 2],
+  it('takes the recommended option of every open lone choice, and nothing else', () => {
+    const withMore = choice('g', 0, { blocks: [...choice('g', 0).blocks, { type: 'free_text', id: 'why' }] })
+    const rs = [choice('a', 1), choice('b'), req('c'), approval('d'), done(choice('e', 0)), choice('f', 2), withMore]
+    expect(recommendedPicks(rs).map((p) => [p.request.id, p.option])).toEqual([
+      ['a', '2'],
+      ['f', '3'],
     ])
+  })
+  it('answers with the pick as the choice block’s typed value', () => {
+    const [p] = recommendedPicks([choice('a', 1)])
+    expect(pickAnswer(p!)).toEqual({ values: { pick: { type: 'choice', option: '2', label: 'Two' } } })
   })
 })
 
@@ -68,22 +72,15 @@ describe('neighbour', () => {
   })
 })
 
-describe('answerForKey', () => {
-  it('chooses the nth option as listed, recommended first, by its place in the request', () => {
-    expect(answerForKey(choice('a', 2), 1)).toEqual({ send: { kind: 'choose', index: 2 } })
-    expect(answerForKey(choice('a', 2), 2)).toEqual({ send: { kind: 'choose', index: 0 } })
+describe('sharedApp', () => {
+  const gh = { domain: 'github.com', name: 'GitHub' }
+  it('is the app every open request names, and nothing when they differ or one has none', () => {
+    expect(sharedApp([req('a', { app: gh }), req('b', { app: { ...gh } })])).toEqual(gh)
+    expect(sharedApp([req('a', { app: gh }), req('b', { app: { domain: 'mail.google.com' } })])).toBeNull()
+    expect(sharedApp([req('a', { app: gh }), req('b')])).toBeNull()
   })
-  it('opens "Something else" one past the last option', () => expect(answerForKey(choice('a'), 4)).toEqual({ focus: true }))
-  it('does nothing beyond that', () => expect(answerForKey(choice('a'), 5)).toBeNull())
-  it('approves with 1 and rejects with 2', () => {
-    const a = req('a', { type: 'approval' })
-    expect(answerForKey(a, 1)).toEqual({ send: { kind: 'approve' } })
-    expect(answerForKey(a, 2)).toEqual({ send: { kind: 'reject' } })
-    expect(answerForKey(a, 3)).toBeNull()
+  it('looks at the open requests only', () => {
+    expect(sharedApp([req('a', { app: gh }), done(req('b', { app: { domain: 'mail.google.com' } }))])).toEqual(gh)
+    expect(sharedApp([done(req('a', { app: gh }))])).toBeNull()
   })
-  it('moves to the field for a question', () => {
-    expect(answerForKey(req('a'), 1)).toEqual({ focus: true })
-    expect(answerForKey(req('a'), 2)).toBeNull()
-  })
-  it('never answers a request that is answered', () => expect(answerForKey(done(choice('a', 0)), 1)).toBeNull())
 })

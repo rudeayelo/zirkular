@@ -133,7 +133,7 @@ describe('personal projects', () => {
 
 describe('project.deleted', () => {
   it('removes the project with its epics, issues, requests and history, and leaves other projects', () => {
-    const request = ev('request.created', { id: 'r1', to: 'u2', type: 'approval', title: 'OK?', body: '', options: [] }, { issue_key: 'ZIR-1' })
+    const request = ev('request.created', { id: 'r1', to: 'u2', title: 'OK?', blocks: [{ type: 'approval', id: 'approval' }] }, { issue_key: 'ZIR-1' })
     let r = applyEvents(EMPTY_REPLICA, [
       ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }),
       ev('project.created', { id: 'p2', key: 'OTH', name: 'Other' }),
@@ -154,7 +154,7 @@ describe('project.deleted', () => {
 describe('issue.deleted', () => {
   it('removes the issue, its requests and its history, and leaves the others', () => {
     const request = (id: string, key: string) =>
-      ev('request.created', { id, to: 'u2', type: 'approval', title: 'OK?', body: '', options: [] }, { issue_key: key })
+      ev('request.created', { id, to: 'u2', title: 'OK?', blocks: [{ type: 'approval', id: 'approval' }] }, { issue_key: key })
     const comment = ev('comment.created', { id: 'c1', body: 'hi', mentions: [] }, { issue_key: 'ZIR-1' })
     let r = applyEvents(EMPTY_REPLICA, [issueCreated('ZIR-1'), issueCreated('ZIR-2'), comment, request('r1', 'ZIR-1'), request('r2', 'ZIR-2')])
     r = applyEvent(r, ev('issue.deleted', { key: 'ZIR-1', title: 'First', project_id: 'p1' }, { issue_key: 'ZIR-1' }))
@@ -178,7 +178,7 @@ describe('restores', () => {
     updated_at: 1_010,
     ...extra,
   })
-  const request = { id: 'r1', issue_key: 'ZIR-1', from: 'a1', to: 'u1', type: 'question', title: 'Why?', body: '', options: [], state: 'pending', answer: null, withdrawal: null, created_at: 1_005 }
+  const request = { id: 'r1', issue_key: 'ZIR-1', from: 'a1', to: 'u1', title: 'Why?', blocks: [{ type: 'free_text', id: 'free_text' }], state: 'pending', answer: null, withdrawal: null, created_at: 1_005 }
   const slice = (key: string) => ({
     issue: restoredIssue(key),
     comments: [kept({ id: 'c1', issue_key: key, author_id: 'u1', body: 'hi', mentions: [], at: 1_006 }, 6)],
@@ -212,8 +212,8 @@ describe('restores', () => {
 
   it('a reopened request is pending again with no answer', () => {
     let r = applyEvents(withIssue(), [
-      ev('request.created', { id: 'r1', to: 'u1', type: 'question', title: 'Why?', body: '', options: [] }, { issue_key: 'ZIR-1', actor: 'a1' }),
-      ev('request.answered', { id: 'r1', kind: 'answer', text: 'Because' }, { issue_key: 'ZIR-1' }),
+      ev('request.created', { id: 'r1', to: 'u1', title: 'Why?', blocks: [{ type: 'free_text', id: 'free_text' }] }, { issue_key: 'ZIR-1', actor: 'a1' }),
+      ev('request.answered', { id: 'r1', words: 'Because' }, { issue_key: 'ZIR-1' }),
     ])
     r = applyEvent(r, ev('request.reopened', { id: 'r1' }, { issue_key: 'ZIR-1' }))
     expect(r.requests['r1']).toMatchObject({ state: 'pending', answer: null })
@@ -342,24 +342,37 @@ describe('applyEvent', () => {
     expect(issue(r)).toMatchObject({ paused_by: null, paused_at: null })
   })
 
-  it('creates a pending request from the actor and answers it', () => {
+  const choice = { type: 'choice', id: 'db', options: [{ id: '1', label: 'A', recommended: true }, { id: '2', label: 'B' }] }
+
+  it('creates a pending request from the actor, with its blocks and app, and answers it with typed values', () => {
     const base = withIssue()
-    const created = ev('request.created', { id: 'r1', to: 'u1', type: 'choice', title: 'Pick', body: 'b', options: [{ label: 'A', recommended: true }, { label: 'B' }] }, { issue_key: 'ZIR-1', actor: 'a1' })
+    const blocks = [{ type: 'text', text: 'Context' }, choice]
+    const created = ev('request.created', { id: 'r1', to: 'u1', title: 'Pick', app: { domain: 'figma.com' }, blocks }, { issue_key: 'ZIR-1', actor: 'a1' })
     let r = applyEvent(base, created)
-    expect(r.requests.r1).toMatchObject({ from: 'a1', to: 'u1', state: 'pending', answer: null, issue_key: 'ZIR-1', created_at: created.at })
-    const answered = ev('request.answered', { id: 'r1', kind: 'choose', index: 1 }, { issue_key: 'ZIR-1', actor: 'u1' })
+    expect(r.requests.r1).toEqual({ id: 'r1', issue_key: 'ZIR-1', from: 'a1', to: 'u1', title: 'Pick', app: { domain: 'figma.com' }, blocks, state: 'pending', answer: null, created_at: created.at })
+    const values = { db: { type: 'choice', option: '2', label: 'B' } }
+    const answered = ev('request.answered', { id: 'r1', values }, { issue_key: 'ZIR-1', actor: 'u1' })
     r = applyEvent(r, answered)
-    expect(r.requests.r1).toMatchObject({ state: 'answered', answer: { kind: 'choose', index: 1, by: 'u1', at: answered.at } })
+    expect(r.requests.r1).toMatchObject({ state: 'answered', answer: { values, by: 'u1', at: answered.at } })
+  })
+
+  it('answers a request in own words instead of its controls', () => {
+    const base = withIssue()
+    const asked = ev('request.created', { id: 'r1', to: 'u1', title: 'Pick', blocks: [choice] }, { issue_key: 'ZIR-1', actor: 'a1' })
+    const r = applyEvents(base, [asked, ev('request.answered', { id: 'r1', words: 'Neither' }, { issue_key: 'ZIR-1', actor: 'u1' })])
+    expect(r.requests.r1!.answer).toMatchObject({ words: 'Neither', by: 'u1' })
+    expect(r.requests.r1!.answer!.values).toBeUndefined()
   })
 
   it('records an answer the asker took from elsewhere, and a withdrawal', () => {
     const base = withIssue()
-    const ask = (id: string) => ev('request.created', { id, to: 'u1', type: 'choice', title: 'Pick', body: '', options: [{ label: 'A' }, { label: 'B' }] }, { issue_key: 'ZIR-1', actor: 'a1' })
+    const ask = (id: string) => ev('request.created', { id, to: 'u1', title: 'Pick', blocks: [choice] }, { issue_key: 'ZIR-1', actor: 'a1' })
     let r = applyEvent(applyEvent(base, ask('r1')), ask('r2'))
-    const elsewhere = ev('request.resolved', { id: 'r1', outcome: 'answered_elsewhere', request_type: 'choice', label: 'B', answer: { kind: 'choose', index: 1 }, where: 'Unai answered in chat' }, { issue_key: 'ZIR-1', actor: 'a1' })
+    const values = { db: { type: 'choice', option: '2', label: 'B' } }
+    const elsewhere = ev('request.resolved', { id: 'r1', outcome: 'answered_elsewhere', answer: { values }, where: 'Unai answered in chat' }, { issue_key: 'ZIR-1', actor: 'a1' })
     r = applyEvent(r, elsewhere)
-    expect(r.requests.r1).toMatchObject({ state: 'answered', answer: { kind: 'choose', index: 1, label: 'B', via: 'elsewhere', where: 'Unai answered in chat', by: 'a1', at: elsewhere.at } })
-    const withdrawn = ev('request.resolved', { id: 'r2', outcome: 'withdrawn', request_type: 'choice', reason: 'Not needed' }, { issue_key: 'ZIR-1', actor: 'a1' })
+    expect(r.requests.r1).toMatchObject({ state: 'answered', answer: { values, via: 'elsewhere', where: 'Unai answered in chat', by: 'a1', at: elsewhere.at } })
+    const withdrawn = ev('request.resolved', { id: 'r2', outcome: 'withdrawn', reason: 'Not needed' }, { issue_key: 'ZIR-1', actor: 'a1' })
     r = applyEvent(r, withdrawn)
     expect(r.requests.r2).toMatchObject({ state: 'withdrawn', answer: null, withdrawal: { reason: 'Not needed', by: 'a1', at: withdrawn.at } })
   })
@@ -412,12 +425,12 @@ describe('fromSnapshot', () => {
       epics: [{ id: 'e1', project_id: 'p1', name: 'E', description: '', created_at: 1 }],
       labels: ['bug'],
       issues: [issue(withIssue())],
-      requests: [{ id: 'r1', issue_key: 'ZIR-1', from: 'a1', to: 'u1', type: 'approval', title: 't', body: 'b', state: 'pending', created_at: 5 }],
+      requests: [{ id: 'r1', issue_key: 'ZIR-1', from: 'a1', to: 'u1', title: 't', state: 'pending', created_at: 5 }],
     }
     const r = fromSnapshot(snap)
     expect(r.seq).toBe(42)
     expect(Object.keys(r.issues)).toEqual(['ZIR-1'])
-    expect(r.requests.r1).toMatchObject({ options: [], answer: null })
+    expect(r.requests.r1).toMatchObject({ blocks: [], answer: null })
     expect(r.members.u1!.name).toBe('U')
   })
 

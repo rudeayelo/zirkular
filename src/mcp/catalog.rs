@@ -62,7 +62,7 @@ const fn member(name: &'static str, toolset: Toolset) -> Spec {
     }
 }
 
-pub const SPECS: [Spec; 19] = [
+pub const SPECS: [Spec; 20] = [
     member("get_workspace", Toolset::Workspace),
     member("create_project", Toolset::Workspace),
     member("update_project", Toolset::Workspace),
@@ -81,6 +81,7 @@ pub const SPECS: [Spec; 19] = [
     member("release_issue", Toolset::Claims),
     member("ask_human", Toolset::Requests),
     member("resolve_request", Toolset::Requests),
+    member("attach_file", Toolset::Requests),
     Spec {
         name: "connect_agent",
         toolset: None,
@@ -156,25 +157,30 @@ fn inline_refs(value: &mut Value, defs: &Map<String, Value>) {
 }
 
 fn collapse_nullable(schema: &mut Value, tool: &str) {
+    if let Some(items) = schema.get_mut("items") {
+        collapse_nullable(items, "");
+    }
+    if let Some(Value::Array(variants)) = schema.get_mut("oneOf") {
+        variants.iter_mut().for_each(|v| collapse_nullable(v, ""));
+    }
     let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
         return;
     };
     for (name, prop) in props.iter_mut() {
-        // An optional object is `anyOf: [{object}, {type: null}]`: keep the object.
-        let object = prop
+        // An optional object or enum is `anyOf: [{..}, {type: null}]`: keep the `{..}`.
+        let null = json!({"type": "null"});
+        let kept = prop
             .get("anyOf")
             .and_then(Value::as_array)
-            .filter(|any| any.len() == 2 && any.contains(&json!({"type": "null"})))
-            .and_then(|any| any.iter().find(|v| v.get("type") == Some(&json!("object"))))
+            .filter(|any| any.len() == 2 && any.contains(&null))
+            .and_then(|any| any.iter().find(|v| **v != null))
             .and_then(Value::as_object)
             .cloned();
-        if let (Some(object), Some(map)) = (object, prop.as_object_mut()) {
+        if let (Some(kept), Some(map)) = (kept, prop.as_object_mut()) {
             map.remove("anyOf");
-            map.extend(object);
+            map.extend(kept);
         }
-        if prop.get("type") == Some(&json!("object")) {
-            collapse_nullable(prop, "");
-        }
+        collapse_nullable(prop, "");
         let Some(types) = prop.get("type").and_then(Value::as_array) else {
             continue;
         };

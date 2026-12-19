@@ -540,9 +540,7 @@ mod tests {
 
     mod requests {
         use crate::apply::fixtures::{payload_id, Team, T0};
-        use crate::model::{
-            Actor, AnswerDraft, AnswerKind, Command, RequestKind, RequestOption, Resolution,
-        };
+        use crate::model::{Actor, AnswerDraft, Block, Command, Resolution};
         use crate::store::Store;
 
         fn kinds(team: &Team, member: &str) -> Vec<String> {
@@ -578,19 +576,15 @@ mod tests {
                     Command::CreateRequest {
                         issue_key: team.issue.clone(),
                         to: team.bo.clone(),
-                        kind: RequestKind::Choice,
                         title: "Which?".into(),
-                        body: String::new(),
-                        options: vec![
-                            RequestOption {
-                                label: "A".into(),
-                                recommended: true,
-                            },
-                            RequestOption {
-                                label: "B".into(),
-                                recommended: false,
-                            },
-                        ],
+                        app: None,
+                        blocks: serde_json::from_value::<Vec<Block>>(serde_json::json!([
+                            {"type": "choice", "options": [
+                                {"label": "A", "recommended": true},
+                                {"label": "B"}
+                            ]}
+                        ]))
+                        .unwrap(),
                     },
                     now,
                 )
@@ -621,12 +615,7 @@ mod tests {
                 &Actor::Member(team.bo.clone()),
                 Command::AnswerRequest {
                     id,
-                    answer: AnswerDraft {
-                        kind: AnswerKind::Other,
-                        index: None,
-                        text: Some("Neither".into()),
-                        note: None,
-                    },
+                    answer: AnswerDraft::words("Neither"),
                 },
                 T0 + 2,
             )

@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::{decide_command, Decision, Who};
+use crate::attachments::Attachment;
 use crate::error::{Error, Result};
 use crate::events::{
     self, Delta, IssueReleased, IssueSlice, IssueUpdated, MemberJoined, ProjectAgent,
@@ -489,6 +490,9 @@ impl Tx for Masked<'_> {
             .tx
             .request(id)?
             .filter(|r| !self.hidden.issue(&r.issue_key)))
+    }
+    fn attachment(&mut self, id: &str) -> Result<Option<Attachment>> {
+        self.tx.attachment(id)
     }
     fn code(&mut self, kind: CodeKind, code_hash: &str) -> Result<Option<Code>> {
         self.tx.code(kind, code_hash)

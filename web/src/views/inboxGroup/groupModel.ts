@@ -1,9 +1,16 @@
-import type { AnswerInput } from '../../replica/actions'
-import type { AgentRequest } from '../../replica/types'
-import { recommendedFirst } from '../answerOptions'
+import type { AgentRequest, AnswerDraft, App } from '../../replica/types'
+import { answerBlocks, sendsOnPick } from '../decision/blocks'
 
 export const isOpen = (r: AgentRequest) => r.state === 'pending'
 export const openOf = (rs: AgentRequest[]) => rs.filter(isOpen)
+
+/** The app every open request is about, when they all name the same one. */
+export function sharedApp(rs: AgentRequest[]): App | null {
+  const open = openOf(rs)
+  const first = open[0]?.app
+  if (!first || !open.every((r) => r.app?.domain === first.domain)) return null
+  return first
+}
 
 /** What the pips line says: how many are still open. */
 export const openLabel = (rs: AgentRequest[]) => {
@@ -11,16 +18,20 @@ export const openLabel = (rs: AgentRequest[]) => {
   return n ? `${n} open` : 'All answered'
 }
 
-export type Pick = { request: AgentRequest; /** Where the recommended option sits in the request. */ index: number }
+export type Pick = { request: AgentRequest; /** The choice block. */ block: string; option: string; label: string }
 
-/** The open choices that come with a recommendation. Approvals and questions are never part of it. */
+/** The open lone choices that come with a recommendation: each sends on its pick, so "accept" can send it. */
 export function recommendedPicks(rs: AgentRequest[]): Pick[] {
   return openOf(rs).flatMap((request) => {
-    if (request.type !== 'choice') return []
-    const index = request.options.findIndex((o) => o.recommended)
-    return index < 0 ? [] : [{ request, index }]
+    const b = answerBlocks(request)[0]
+    if (!sendsOnPick(request) || b?.type !== 'choice') return []
+    const o = b.options.find((x) => x.recommended)
+    return o ? [{ request, block: b.id, option: o.id, label: o.label }] : []
   })
 }
+
+/** The answer that accepts a pick, as the server records it. */
+export const pickAnswer = (p: Pick): AnswerDraft => ({ values: { [p.block]: { type: 'choice', option: p.option, label: p.label } } })
 
 export const acceptLabel = (n: number) => `Accept ${n} recommended`
 
@@ -36,16 +47,4 @@ export function neighbour(ids: string[], id: string | null, dir: 1 | -1): string
   const at = id === null ? -1 : ids.indexOf(id)
   if (at < 0) return (dir === 1 ? ids[0] : ids[ids.length - 1]) ?? null
   return ids[at + dir] ?? null
-}
-
-export type KeyAnswer = { send: AnswerInput } | { focus: true } | null
-
-/** What a number key does to a request: answer it as listed, or go to its field. */
-export function answerForKey(r: AgentRequest, n: number): KeyAnswer {
-  if (!isOpen(r)) return null
-  if (r.type === 'approval') return n === 1 ? { send: { kind: 'approve' } } : n === 2 ? { send: { kind: 'reject' } } : null
-  if (r.type === 'question') return n === 1 ? { focus: true } : null
-  const shown = recommendedFirst(r.options)[n - 1]
-  if (shown) return { send: { kind: 'choose', index: shown.index } }
-  return n === r.options.length + 1 ? { focus: true } : null
 }

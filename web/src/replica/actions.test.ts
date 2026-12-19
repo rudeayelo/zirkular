@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type Member } from '../api'
 import { useSession } from '../session'
-import { answerRequest, createEpic, setEpicArchived, deleteEpic, deleteIssue, deleteProject, describeEpic, pickAllowedAgent, renameEpic, renameProject, setDueDate, updateIssue } from './actions'
+import { answerRequest, createEpic, reopenRequest, setEpicArchived, deleteEpic, deleteIssue, deleteProject, describeEpic, pickAllowedAgent, renameEpic, renameProject, setDueDate, updateIssue } from './actions'
 import { applyEvents } from './reducer'
-import { receiveEvents, useReplica } from './store'
+import { receiveEvents, settledRequest, useReplica } from './store'
 import { EMPTY_REPLICA, type LogEvent } from './types'
 import { useToast } from '../ui/toast'
 
@@ -68,10 +68,11 @@ describe('deleteIssue', () => {
 })
 
 describe('answers', () => {
-  const asked: LogEvent = { seq: 2, at: 2_000, actor: 'a1', kind: 'request.created', issue_key: 'ZIR-1', payload: { id: 'r1', to: 'u1', type: 'question', title: 'Why?', body: '', options: [] } }
-  const answered: LogEvent = { seq: 3, at: 3_000, actor: 'u1', kind: 'request.answered', issue_key: 'ZIR-1', payload: { id: 'r1', kind: 'answer', text: 'Because' } }
+  const asked: LogEvent = { seq: 2, at: 2_000, actor: 'a1', kind: 'request.created', issue_key: 'ZIR-1', payload: { id: 'r1', to: 'u1', title: 'Why?', blocks: [{ type: 'free_text', id: 'free_text' }] } }
+  const answered: LogEvent = { seq: 3, at: 3_000, actor: 'u1', kind: 'request.answered', issue_key: 'ZIR-1', payload: { id: 'r1', values: { free_text: { type: 'free_text', text: 'Because' } } } }
   const reopened: LogEvent = { seq: 4, at: 4_000, actor: 'u1', kind: 'request.reopened', issue_key: 'ZIR-1', payload: { id: 'r1' } }
   const state = () => useReplica.getState().view.requests['r1']!.state
+  const received = (id: string) => settledRequest(useReplica.getState(), id)
 
   beforeEach(() => {
     const base = applyEvents(EMPTY_REPLICA, [created, asked])
@@ -82,9 +83,9 @@ describe('answers', () => {
   it('an answer goes out at once, and Undo takes it back with a reopen', async () => {
     const answer = vi.spyOn(api, 'answer').mockResolvedValue({ events: [answered] })
     const reopen = vi.spyOn(api, 'reopenRequest').mockResolvedValue({ events: [reopened] } as never)
-    const handle = answerRequest('r1', { kind: 'answer', text: 'Because' })!
+    const handle = answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })!
     expect(state()).toBe('answered')
-    expect(answer).toHaveBeenCalledWith('r1', { kind: 'answer', text: 'Because' })
+    expect(answer).toHaveBeenCalledWith('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
     const undone = handle.undo()
     expect(state()).toBe('pending')
     expect(await undone).toBe(true)
@@ -92,6 +93,34 @@ describe('answers', () => {
     receiveEvents([answered, reopened])
     expect(state()).toBe('pending')
     expect(overlays()).toHaveLength(0)
+  })
+
+  it('reopening an answered request shows it pending at once and sends the reopen', async () => {
+    receiveEvents([answered])
+    const reopen = vi.spyOn(api, 'reopenRequest').mockResolvedValue({ events: [reopened] } as never)
+    const done = reopenRequest('r1')
+    expect(state()).toBe('pending')
+    expect(await done).toBe(true)
+    expect(reopen).toHaveBeenCalledWith('r1')
+  })
+
+  it('what the agent receives is the answer the log holds: nothing while it is on its way, then the server\'s', async () => {
+    const withLabel: LogEvent = { ...answered, payload: { id: 'r1', values: { free_text: { type: 'free_text', text: 'Because', changed: true } } } }
+    vi.spyOn(api, 'answer').mockResolvedValue({ events: [withLabel] })
+    answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
+    expect(state()).toBe('answered')
+    expect(received('r1')).toBeUndefined()
+    await vi.waitFor(() => expect(overlays()[0]?.confirmedSeq).toBe(3))
+    expect(received('r1')).toBeUndefined()
+    receiveEvents([withLabel])
+    expect(received('r1')?.answer?.values?.free_text).toEqual({ type: 'free_text', text: 'Because', changed: true })
+  })
+
+  it('a refused reopen leaves the answer standing', async () => {
+    receiveEvents([answered])
+    vi.spyOn(api, 'reopenRequest').mockRejectedValue(new Error('an answer can be taken back for ten minutes'))
+    expect(await reopenRequest('r1')).toBe(false)
+    expect(state()).toBe('answered')
   })
 })
 

@@ -1,8 +1,10 @@
 //! The tracker's REST endpoints. Every write goes through `apply`.
 
 mod agents;
+mod attachments;
 
 pub use agents::{invite_url, PUBLIC_URL_ENV};
+pub use attachments::{DEMO_CSP, DEMO_PATH};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -57,6 +59,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me/events", get(my_events))
         .route("/api/snapshot", get(snapshot))
         .merge(agents::routes())
+        .merge(attachments::routes())
 }
 
 fn query<T>(params: Params<T>) -> Result<T> {

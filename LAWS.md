@@ -28,8 +28,10 @@ Rules that no change may break. Each law has a property test in
     only when the human who answered it takes the answer back
     (`request.reopened`, within the restore window of law 17); only its asker
     hears of that. The
-    human it is addressed to answers it; a choice answer is either one of its
-    options or `other` with non-empty text. Its asker (and nobody else) may
+    human it is addressed to answers it; the answer fits the request: a value
+    for every answer block, typed like the block and inside its bounds (one of
+    its options, a number on its step between min and max, an edited draft),
+    or the human's own words instead. Its asker (and nobody else) may
     instead record an answer given elsewhere (`request.resolved`, same fit, plus a
     non-empty `where`) or withdraw it. Only humans hear of that, no agent.
 11. **Keys.** Issue keys in a project are unique and never reused, also after
@@ -98,6 +100,18 @@ Rules that no change may break. Each law has a property test in
     already in it keep working, including an update that names the same epic,
     and leaving it is always allowed. An epic that is deleted and restored
     (law 17), or whose project is, comes back as archived as it was.
+20. **Decisions.** Every request is one decision: blocks to read, then one to
+    four blocks to answer, an approval or a draft alone. Own words are always
+    accepted instead of the controls; on an approval or a draft they travel
+    as the note of an approve or a reject, and words alone are refused. A
+    recorded answer is the same JSON in the log, the read model and the feed.
+    A request shows only attachments its asker uploaded, each as what it is
+    (an image as an image, an HTML demo as a demo), and an attachment is
+    visible to its uploader and to whoever may see an issue whose request
+    shows it (laws 15 and 18), to nobody else. An HTML demo opens only
+    through a ticket given to someone who may see it, served from `/demo/`
+    with a sandbox CSP (scripts in an opaque origin, no network) and no
+    cookie read or set; on the app's origin HTML is only ever a download.
 
 ## Reads that fold the log
 

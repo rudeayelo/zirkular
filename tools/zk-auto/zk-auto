@@ -236,6 +236,45 @@ def excerpt(text, limit=200):
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def number_text(value, number):
+    unit = value.get("unit")
+    if not unit:
+        return str(number)
+    return "%s%s" % (unit, number) if value.get("unit_first") else "%s %s" % (number, unit)
+
+
+def answer_summary(payload):
+    """What the person answered, in a few words: "picked Dense", "10–30", "approved with edits"."""
+    words = payload.get("words")
+    if words:
+        return excerpt('"%s"' % words)
+    parts = []
+    values = payload.get("values")
+    for value in (values.values() if isinstance(values, dict) else []):
+        if not isinstance(value, dict):
+            continue
+        kind = value.get("type")
+        if kind in ("choice", "variants"):
+            parts.append("picked %s" % (value.get("label") or value.get("option")))
+        elif kind == "multi":
+            parts.append("picked %s" % ", ".join(value.get("labels") or value.get("options") or []))
+        elif kind == "number":
+            parts.append(number_text(value, value.get("value")))
+        elif kind == "range":
+            parts.append(number_text(value, "%s–%s" % (value.get("min"), value.get("max"))))
+        elif kind == "free_text":
+            parts.append('"%s"' % value.get("text", ""))
+        elif kind in ("approval", "draft"):
+            if not value.get("approved"):
+                said = "rejected"
+            elif kind == "draft":
+                said = "approved with edits" if value.get("changed") else "approved as written"
+            else:
+                said = "approved"
+            parts.append("%s — %s" % (said, value["note"]) if value.get("note") else said)
+    return excerpt(" · ".join(parts) or "answered")
+
+
 def describe(event, names):
     """One digest line for a wake event."""
     kind = event.get("kind")
@@ -244,11 +283,7 @@ def describe(event, names):
     if kind == "comment.created":
         return f'- {who} commented: "{excerpt(p.get("body"))}"'
     if kind == "request.answered":
-        answer = p.get("label") or p.get("text") or {"approve": "approved", "reject": "rejected"}.get(
-            p.get("kind"), p.get("kind") or "answered")
-        if p.get("note"):
-            answer = f"{answer} — note: {p['note']}"
-        return f'- {who} answered request {p.get("id", "?")}: "{excerpt(answer)}"'
+        return f'- {who} answered request {p.get("id", "?")}: {answer_summary(p)}'
     if kind == "issue.updated":
         to = (p.get("status") or {}).get("to")
         return f"- {who} moved the issue to {STATUS_LABELS.get(to, to)}"

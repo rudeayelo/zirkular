@@ -176,13 +176,17 @@ async fn an_agent_connects_asks_a_choice_and_reads_the_answer_in_its_feed() {
             &format!("/api/issues/{key}/requests"),
             json!({
                 "to": ana.id().await,
-                "type": "choice",
                 "title": "Which order?",
-                "options": [{"label": "Oldest", "recommended": true}, {"label": "Newest"}],
+                "blocks": [
+                    {"type": "text", "text": "Agents wait while you decide."},
+                    {"type": "choice", "options": [{"label": "Oldest", "recommended": true}, {"label": "Newest"}]}
+                ],
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["request"]["blocks"][1]["id"], "choice");
+    assert_eq!(made["request"]["blocks"][1]["options"][1]["id"], "2");
     let id = made["request"]["id"].as_str().unwrap();
 
     let (_, pending) = ana.get("/api/requests?to=me&state=pending").await;
@@ -191,7 +195,7 @@ async fn an_agent_connects_asks_a_choice_and_reads_the_answer_in_its_feed() {
     let (status, answered) = ana
         .post(
             &format!("/api/requests/{id}/answer"),
-            json!({"kind": "other", "text": "Group by project"}),
+            json!({"words": "Group by project"}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answered}");
@@ -204,10 +208,10 @@ async fn an_agent_connects_asks_a_choice_and_reads_the_answer_in_its_feed() {
         .iter()
         .find(|e| e["kind"] == "request.answered")
         .expect("the agent sees the answer");
-    assert_eq!(reply["payload"]["text"], "Group by project");
+    assert_eq!(reply["payload"]["words"], "Group by project");
 
     let (_, detail) = ana.get(&format!("/api/issues/{key}")).await;
-    assert_eq!(detail["requests"][0]["answer"]["kind"], "other");
+    assert_eq!(detail["requests"][0]["answer"]["words"], "Group by project");
     let (_, snapshot) = ana.get("/api/snapshot").await;
     assert_eq!(snapshot["requests"].as_array().unwrap().len(), 1);
     let (_, none_pending) = ana.get("/api/requests?to=me&state=pending").await;
@@ -223,13 +227,13 @@ async fn the_human_who_answered_takes_the_answer_back_and_the_asker_hears_of_it(
     let (_, made) = forge
         .post(
             &format!("/api/issues/{key}/requests"),
-            json!({"to": ana.id().await, "type": "question", "title": "Why?"}),
+            json!({"to": ana.id().await, "title": "Why?", "blocks": [{"type": "free_text"}]}),
         )
         .await;
     let id = made["request"]["id"].as_str().unwrap();
     ana.post(
         &format!("/api/requests/{id}/answer"),
-        json!({"kind": "answer", "text": "Because"}),
+        json!({"values": {"free_text": {"type": "free_text", "text": "Because"}}}),
     )
     .await;
 
@@ -273,7 +277,7 @@ async fn agents_cannot_answer_pause_resume_invite_connect_or_revoke() {
     let (_, made) = forge
         .post(
             &format!("/api/issues/{key}/requests"),
-            json!({"to": ana.id().await, "type": "question", "title": "Why?"}),
+            json!({"to": ana.id().await, "title": "Why?", "blocks": [{"type": "free_text"}]}),
         )
         .await;
     let id = made["request"]["id"].as_str().unwrap();
@@ -283,7 +287,7 @@ async fn agents_cannot_answer_pause_resume_invite_connect_or_revoke() {
         (
             "POST",
             format!("/api/requests/{id}/answer"),
-            json!({"kind": "answer", "text": "x"}),
+            json!({"words": "x"}),
         ),
         ("POST", format!("/api/issues/{key}/pause"), json!({})),
         ("POST", format!("/api/issues/{key}/resume"), json!({})),
@@ -672,33 +676,58 @@ async fn the_agent_feed_tells_of_the_join_but_never_carries_image_bytes() {
 }
 
 #[tokio::test]
-async fn a_choice_answer_may_say_choice_for_choose() {
+async fn an_answer_is_typed_per_block_and_a_wrong_one_says_what_fits() {
     let app = Client::new();
     let ana = app.human("Ana Ruiz", "ana@example.com").await;
     let forge = ana.connect_agent("Forge").await;
     let key = ana.issue().await;
-    let (_, made) = forge
+    let (status, made) = forge
         .post(
             &format!("/api/issues/{key}/requests"),
             json!({
                 "to": ana.id().await,
-                "type": "choice",
-                "title": "Which order?",
-                "options": [{"label": "Oldest"}, {"label": "Newest"}],
+                "title": "Retries and timeout",
+                "blocks": [
+                    {"type": "choice", "id": "order", "options": [{"label": "Oldest"}, {"label": "Newest"}]},
+                    {"type": "number", "id": "timeout", "unit": "s", "min": 5, "max": 60, "step": 5, "suggested": 30}
+                ],
             }),
         )
         .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
     let id = made["request"]["id"].as_str().unwrap();
+    let answer = format!("/api/requests/{id}/answer");
+
+    let (status, refused) = ana
+        .post(
+            &answer,
+            json!({"values": {"order": {"type": "choice", "option": "2"}, "timeout": {"type": "number", "value": 61}}}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&refused)),
+        (StatusCode::BAD_REQUEST, "invalid")
+    );
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("timeout") && message.contains("60"),
+        "{message}"
+    );
 
     let (status, answered) = ana
         .post(
-            &format!("/api/requests/{id}/answer"),
-            json!({"kind": "choice", "index": 1}),
+            &answer,
+            json!({"values": {"order": {"type": "choice", "option": "2"}, "timeout": {"type": "number", "value": 45}}}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answered}");
-    assert_eq!(answered["request"]["answer"]["kind"], "choose");
-    assert_eq!(answered["request"]["answer"]["label"], "Newest");
+    assert_eq!(
+        answered["request"]["answer"]["values"],
+        json!({
+            "order": {"type": "choice", "option": "2", "label": "Newest"},
+            "timeout": {"type": "number", "value": 45, "unit": "s"}
+        })
+    );
 }
 
 #[tokio::test]
@@ -711,9 +740,8 @@ async fn the_asker_closes_a_request_over_rest_and_nobody_else_can() {
     let ask = |title: &str| {
         json!({
             "to": "",
-            "type": "choice",
             "title": title,
-            "options": [{"label": "Agenda"}, {"label": "Notes"}],
+            "blocks": [{"type": "choice", "options": [{"label": "Agenda"}, {"label": "Notes"}]}],
         })
     };
     let mut body = ask("Which first?");
@@ -729,7 +757,7 @@ async fn the_asker_closes_a_request_over_rest_and_nobody_else_can() {
     let path = |id: &str| format!("/api/requests/{id}/resolve");
     let elsewhere = json!({
         "outcome": "answered_elsewhere",
-        "answer": {"kind": "choose", "index": 0},
+        "answer": {"values": {"choice": {"type": "choice", "option": "1"}}},
         "note": "Ana answered in chat",
     });
 
@@ -746,7 +774,7 @@ async fn the_asker_closes_a_request_over_rest_and_nobody_else_can() {
     let (status, refused) = forge
         .post(
             &path(first),
-            json!({"outcome": "answered_elsewhere", "answer": {"kind": "choose", "index": 0}}),
+            json!({"outcome": "answered_elsewhere", "answer": {"values": {"choice": {"type": "choice", "option": "1"}}}}),
         )
         .await;
     assert_eq!(
@@ -760,7 +788,10 @@ async fn the_asker_closes_a_request_over_rest_and_nobody_else_can() {
     let (status, done) = forge.post(&path(first), elsewhere.clone()).await;
     assert_eq!(status, StatusCode::OK, "{done}");
     assert_eq!(done["request"]["state"], "answered");
-    assert_eq!(done["request"]["answer"]["label"], "Agenda");
+    assert_eq!(
+        done["request"]["answer"]["values"]["choice"]["label"],
+        "Agenda"
+    );
     assert_eq!(done["request"]["answer"]["via"], "elsewhere");
     assert_eq!(done["request"]["answer"]["where"], "Ana answered in chat");
     let (status, again) = forge.post(&path(first), elsewhere).await;

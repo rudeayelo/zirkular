@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRequest } from '../replica/types'
-import { answerNote, answerSummary, answeredCount, askers, groupId, groupInbox, groupIssueKey, pendingRowCount, splitAnswered } from './requestGroups'
+import { answerNote, answerSummary, answeredCount, askers, entryFor, groupId, groupInbox, groupIssueKey, pendingRowCount, splitAnswered } from './requestGroups'
 
 const ME = 'me'
 const req = (id: string, issue: string, over: Partial<AgentRequest> = {}): AgentRequest => ({
@@ -8,17 +8,15 @@ const req = (id: string, issue: string, over: Partial<AgentRequest> = {}): Agent
   issue_key: issue,
   from: 'tenex',
   to: ME,
-  type: 'question',
   title: id,
-  body: '',
-  options: [],
+  blocks: [{ type: 'free_text', id: 'free_text' }],
   state: 'pending',
   answer: null,
   created_at: 1,
   ...over,
 })
 const answered = (id: string, issue: string, created: number, at: number) =>
-  req(id, issue, { state: 'answered', created_at: created, answer: { kind: 'answer', at, by: ME } as AgentRequest['answer'] })
+  req(id, issue, { state: 'answered', created_at: created, answer: { words: 'Yes', at, by: ME } })
 
 describe('groupInbox', () => {
   it('keeps one pending request on an issue as a plain row', () => {
@@ -120,18 +118,19 @@ describe('answeredCount', () => {
 })
 
 describe('answerSummary', () => {
-  const withAnswer = (a: Partial<NonNullable<AgentRequest['answer']>>, options: AgentRequest['options'] = []) =>
-    req('a', 'ZIR-1', { state: 'answered', options, answer: { kind: 'answer', at: 1, by: ME, ...a } })
+  const pick: AgentRequest['blocks'] = [{ type: 'choice', id: 'pick', options: [{ id: '1', label: 'A' }, { id: '2', label: 'Only the sidebar' }] }]
+  const withAnswer = (a: Omit<NonNullable<AgentRequest['answer']>, 'at' | 'by'>, blocks?: AgentRequest['blocks']) =>
+    req('a', 'ZIR-1', { state: 'answered', ...(blocks ? { blocks } : {}), answer: { at: 1, by: ME, ...a } })
   it('says what was chosen, approved or written', () => {
-    expect(answerSummary(withAnswer({ kind: 'choose', index: 1 }, [{ label: 'A', recommended: false }, { label: 'Only the sidebar', recommended: false }]))).toBe('Only the sidebar')
-    expect(answerSummary(withAnswer({ kind: 'approve' }))).toBe('Approved')
-    expect(answerSummary(withAnswer({ kind: 'reject' }))).toBe('Rejected')
-    expect(answerSummary(withAnswer({ kind: 'answer', text: 'Yes, go' }))).toBe('Yes, go')
+    expect(answerSummary(withAnswer({ values: { pick: { type: 'choice', option: '2', label: 'Only the sidebar' } } }, pick))).toBe('Only the sidebar')
+    expect(answerSummary(withAnswer({ values: { approval: { type: 'approval', approved: true } } }, [{ type: 'approval', id: 'approval' }]))).toBe('Approved')
+    expect(answerSummary(withAnswer({ values: { approval: { type: 'approval', approved: false } } }, [{ type: 'approval', id: 'approval' }]))).toBe('Rejected')
+    expect(answerSummary(withAnswer({ values: { free_text: { type: 'free_text', text: 'Yes, go' } } }))).toBe('Yes, go')
   })
 
   it('shows the first line of a longer written answer', () => {
-    expect(answerSummary(withAnswer({ kind: 'answer', text: 'Yes, go\nBut keep the old route for a week.' }))).toBe('Yes, go')
-    expect(answerSummary(withAnswer({ kind: 'other', text: 'Only mobile\nfirst' }))).toBe('Only mobile')
+    expect(answerSummary(withAnswer({ values: { free_text: { type: 'free_text', text: 'Yes, go\nBut keep the old route for a week.' } } }))).toBe('Yes, go')
+    expect(answerSummary(withAnswer({ words: 'Only mobile\nfirst' }, pick))).toBe('Only mobile')
   })
 })
 
@@ -144,22 +143,33 @@ describe('requests the asker closed', () => {
     expect(groupInbox([withdrawn], ME)).toEqual({ pending: [], answered: [] })
   })
 
+  it('a link to a withdrawn request still opens it, alone, so it can say it was withdrawn', () => {
+    const withdrawn = req('w', 'ZIR-1', { state: 'withdrawn', created_at: 1, withdrawal: { at: 5, by: 'tenex' } })
+    const all = [withdrawn, req('p', 'ZIR-1', { created_at: 2 }), req('q', 'ZIR-1', { created_at: 3 })]
+    const { pending, answered: done } = groupInbox(all, ME)
+    const byId = Object.fromEntries(all.map((r) => [r.id, r]))
+    expect(entryFor('w', [...pending, ...done], byId, ME)).toEqual({ kind: 'one', id: 'w', request: withdrawn })
+    expect(entryFor('q', [...pending, ...done], byId, ME)).toBe(pending[0])
+    expect(entryFor('w', [], { w: { ...withdrawn, to: 'someone-else' } }, ME)).toBeUndefined()
+    expect(entryFor('nope', [], byId, ME)).toBeUndefined()
+  })
+
   it('an answer recorded from elsewhere says where it came from, as its note', () => {
-    const r = req('a', 'ZIR-1', { state: 'answered', answer: { kind: 'approve', at: 1, by: 'tenex', via: 'elsewhere', where: 'Unai said yes in chat' } })
+    const r = req('a', 'ZIR-1', { state: 'answered', answer: { values: { approval: { type: 'approval', approved: true } }, at: 1, by: 'tenex', via: 'elsewhere', where: 'Unai said yes in chat' } })
     expect(answerNote(r)).toBe('Unai said yes in chat')
   })
 })
 
 describe('answerNote', () => {
-  const withAnswer = (a: Partial<NonNullable<AgentRequest['answer']>>) =>
-    req('a', 'ZIR-1', { state: 'answered', answer: { kind: 'approve', at: 1, by: ME, ...a } })
-  it('is the note that came with an approval, a choice or something else', () => {
-    expect(answerNote(withAnswer({ kind: 'approve', note: 'Go, but watch the logs\nlater' }))).toBe('Go, but watch the logs')
-    expect(answerNote(withAnswer({ kind: 'other', text: 'Mobile first', note: 'Not now' }))).toBe('Not now')
+  const approval: AgentRequest['blocks'] = [{ type: 'approval', id: 'approval' }]
+  const withAnswer = (a: Omit<NonNullable<AgentRequest['answer']>, 'at' | 'by'>) =>
+    req('a', 'ZIR-1', { state: 'answered', blocks: approval, answer: { at: 1, by: ME, ...a } })
+  it('is the note that came with an approval', () => {
+    expect(answerNote(withAnswer({ values: { approval: { type: 'approval', approved: true, note: 'Go, but watch the logs\nlater' } } }))).toBe('Go, but watch the logs')
   })
-  it('is empty without a note, and for a written answer, which already is the text', () => {
-    expect(answerNote(withAnswer({ kind: 'reject' }))).toBe('')
-    expect(answerNote(withAnswer({ kind: 'answer', text: 'Yes', note: 'x' }))).toBe('')
+  it('is empty without a note, and for own words, which already are the answer', () => {
+    expect(answerNote(withAnswer({ values: { approval: { type: 'approval', approved: false } } }))).toBe('')
+    expect(answerNote(withAnswer({ words: 'Yes' }))).toBe('')
   })
 })
 
