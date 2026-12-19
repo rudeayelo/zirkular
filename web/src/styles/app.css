@@ -1129,7 +1129,7 @@ body.side-resizing,body.side-resizing *{cursor:col-resize!important;user-select:
 
 /* Project icons: the button over a sidebar row's icon, the header's, and the picker */
 .row-ico{position:absolute;left:4px;top:0;bottom:0;margin:auto 0;width:28px;height:24px;border:0;border-radius:5px;background:none;padding:0;cursor:pointer;color:inherit}
-.row-ico:hover,.row-ico:focus-visible{background:var(--sel)}
+.row-ico:hover,.row-ico:focus-visible{background:color-mix(in srgb,var(--t1) 9%,transparent)}
 .nav-row:has(.row-ico:hover) .nav-item{background:var(--hover);color:var(--t1)}
 .app.rail .row-ico,.nav-row span.row-ico{display:none}
 @media (hover:none) and (pointer:coarse){.row-ico{display:none}}
