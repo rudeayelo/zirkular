@@ -38,7 +38,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("migrations/0011_avatar_image.sql")),
     (12, include_str!("migrations/0012_due_date.sql")),
     (13, include_str!("migrations/0013_agent_access.sql")),
-    (14, include_str!("migrations/0014_decisions.sql")),
+    (14, include_str!("migrations/0014_epic_archived.sql")),
+    (15, include_str!("migrations/0015_decisions.sql")),
 ];
 
 /// The migration that gave every project an agent access mode: from it on,
@@ -47,7 +48,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
 const AGENT_ACCESS: i64 = 13;
 
 /// The migration that made requests decisions: old rows are converted.
-const DECISIONS_VERSION: i64 = 14;
+const DECISIONS_VERSION: i64 = 15;
 
 /// The migration that added the mention index: a database from before it has
 /// text that names issues, so the index is built from the log once.

@@ -412,7 +412,7 @@ mod tests {
 
     /// Put the database back as version 12 left it: no agent access mode, no
     /// record of deleted projects, and no scope on events outside a personal project.
-    /// The decisions of migration 14 go too: the team asked nothing, so the old
+    /// The decisions of migration 15 go too: the team asked nothing, so the old
     /// requests table comes back empty.
     fn back_to_version_12(store: &SqliteStore) {
         store
@@ -439,6 +439,7 @@ mod tests {
                      AND scope NOT IN (SELECT id FROM projects WHERE owner_id IS NOT NULL);
                  {no_update};
                  ALTER TABLE projects DROP COLUMN agents_restricted;
+                 ALTER TABLE epics DROP COLUMN archived;
                  DROP TABLE deleted_projects;
                  DELETE FROM schema_migrations WHERE version > 12;",
                 no_update = super::NO_UPDATE

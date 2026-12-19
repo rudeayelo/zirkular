@@ -1,13 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { Link, matchPath, useLocation } from 'react-router'
 import { renameProject } from '../replica/actions'
-import { projectEpics } from '../replica/select'
+import { everyEpic } from '../replica/select'
 import { useReplica } from '../replica/store'
 import type { Project } from '../replica/types'
 import { useSession } from '../session'
 import { Icon } from '../ui/icons'
 import { IconMore } from '../ui/icons-more'
 import { openMenu } from '../ui/menu'
+import { ARCHIVED_EPICS, archivedEpicsItem, openArchivedEpics } from './archivedEpicsItem'
 import { useUi } from '../ui/state'
 import '../styles/personal.css'
 import { NavCaret } from './NavCaret'
@@ -21,7 +22,7 @@ const MENU_INVITE = 'invite'
 /** The row above the shared projects: the lock says who can see it, the menu renames it and invites agents. */
 export function PersonalProjectRow({ project, open, onToggle }: { project: Project; open: boolean; onToggle: () => void }) {
   const renaming = useUi((s) => s.renaming === project.id)
-  const hasEpics = useReplica((s) => projectEpics(s.view, project.id).length > 0)
+  const hasEpics = useReplica((s) => everyEpic(s.view, project.id).length > 0)
   const { pathname } = useLocation()
   if (renaming) return <PersonalRename project={project} />
   const active = !!matchPath({ path: path.project(project.id), end: true }, pathname)
@@ -54,10 +55,12 @@ export function openPersonalMenu(project: Project, anchor: Element) {
       { id: MENU_RENAME, label: 'Rename', lead: <Icon name="pencil" size="sm" /> },
       // Only the owner lets agents in or out: the server refuses anyone else.
       ...(choosesAgents(project, useSession.getState().member) ? [{ id: MENU_INVITE, label: ALLOWED_AGENTS, lead: <Icon name="plug" size="sm" /> }] : []),
+      ...archivedEpicsItem(project.id),
     ],
     selected: () => [],
     onPick: (id) => {
       if (id === MENU_RENAME) useUi.getState().setRenaming(project.id)
+      else if (id === ARCHIVED_EPICS) openArchivedEpics(project.id)
       // The menu closes right after this runs, and would close the picker with it.
       else setTimeout(() => openAgentsMenu(project.id, anchor))
     },

@@ -18,7 +18,7 @@ use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id, agents_restricted,
     (SELECT json_group_array(member_id) FROM
        (SELECT member_id FROM project_agents a WHERE a.project_id = projects.id ORDER BY position))";
-const EPIC_COLUMNS: &str = "id, project_id, name, description, created_at";
+const EPIC_COLUMNS: &str = "id, project_id, name, description, created_at, archived";
 
 fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -44,6 +44,7 @@ fn epic_from_row(r: &Row) -> rusqlite::Result<Epic> {
         name: r.get(2)?,
         description: r.get(3)?,
         created_at: r.get(4)?,
+        archived: r.get(5)?,
     })
 }
 
@@ -388,7 +389,7 @@ pub fn attachment(conn: &Connection, id: &str) -> Result<Option<Attachment>> {
         .optional()?)
 }
 
-/// Migration 0014: the rows of `requests_legacy` (question, choice, approval)
+/// Migration 0015: the rows of `requests_legacy` (question, choice, approval)
 /// become decisions in `requests`, read the way old events are.
 pub fn convert_legacy_requests(conn: &Connection) -> Result<()> {
     let rows: Vec<(i64, serde_json::Value)> = {

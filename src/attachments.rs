@@ -1,7 +1,7 @@
 //! Files that requests show: pictures and HTML demos. Each upload gets its own
 //! id, which requests name; the bytes are stored once per content, by SHA-256,
 //! under `ZIRKULAR_HOME`. Whoever can see an issue can see the attachments its
-//! requests show (law 19).
+//! requests show (law 20).
 
 use std::collections::HashMap;
 use std::io::Write;
