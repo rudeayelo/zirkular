@@ -84,6 +84,9 @@ pub fn feed(conn: &Connection, member: &str, after: i64, limit: usize) -> Result
                  -- Told to who the run mentions and who has the issue, not to everyone involved.
                  WHEN ?10 THEN EXISTS (SELECT 1 FROM json_each(e.payload, '$.mentions') j WHERE j.value = ?2)
                                OR EXISTS (SELECT 1 FROM json_each(e.payload, '$.owners') j WHERE j.value = ?2)
+                 -- An agent let into a project or taken out of it is told so.
+                 WHEN ?13 THEN json_extract(e.payload, '$.member') = ?2
+                 WHEN ?14 THEN json_extract(e.payload, '$.member') = ?2
                  ELSE {INVOLVED}
                       OR (e.kind IN (?3, ?4) AND json_extract(e.payload, '$.id') = ?2)
                END
@@ -102,7 +105,9 @@ pub fn feed(conn: &Connection, member: &str, after: i64, limit: usize) -> Result
             Kind::Human.as_str(),
             events::ISSUE_TEXT_SETTLED,
             events::REQUEST_RESOLVED,
-            events::REQUEST_REOPENED
+            events::REQUEST_REOPENED,
+            events::PROJECT_AGENT_INVITED,
+            events::PROJECT_AGENT_REMOVED
         ],
         event_from_row,
     )?;

@@ -440,6 +440,72 @@ async fn an_attachment_is_read_by_whoever_sees_an_issue_showing_it_and_hidden_fr
 }
 
 #[tokio::test]
+async fn an_agent_a_project_is_closed_to_sees_none_of_its_requests_or_attachments() {
+    let app = Client::new();
+    let ana = app.human("Ana", "ana@example.test").await;
+    let forge = app.agent("Forge");
+    let scout = app.agent("Scout");
+    let ana_id = ana.id().await;
+    let forge_id = forge.id().await;
+    let shared = forge.project("ZIR").await;
+    let key = forge.issue(&shared).await;
+    let picture = forge.upload("image/png", PNG).await;
+    let demo = forge
+        .post_json("/api/attachments", json!({"html": "<p>Layout</p>"}))
+        .await
+        .json()["attachment"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let asked = forge
+        .ask(
+            &key,
+            &ana_id,
+            json!([
+                {"type": "image", "attachment": picture},
+                {"type": "variants", "id": "v", "options": [
+                    {"label": "A", "demo": demo}, {"label": "B", "image": picture}]}
+            ]),
+        )
+        .await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.json());
+
+    let sees = |who: &Client| {
+        let who = who.clone();
+        let (picture, demo) = (picture.clone(), demo.clone());
+        async move {
+            let requests = who.get("/api/requests").await.json();
+            (
+                requests.as_array().unwrap().len(),
+                who.get(&format!("/api/attachments/{picture}")).await.status,
+                who.ticket(&demo).await.status,
+            )
+        }
+    };
+    let open = (1, StatusCode::OK, StatusCode::CREATED);
+    assert_eq!(sees(&scout).await, open);
+
+    let closed = ana
+        .send(
+            "PATCH",
+            &format!("/api/projects/{shared}"),
+            Some("application/json"),
+            json!({"agent_access": "selected", "agents": [forge_id]})
+                .to_string()
+                .into_bytes(),
+        )
+        .await;
+    assert_eq!(closed.status, StatusCode::OK, "{}", closed.json());
+
+    assert_eq!(
+        sees(&scout).await,
+        (0, StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
+    );
+    assert_eq!(sees(&forge).await, open);
+    assert_eq!(sees(&ana).await, open);
+}
+
+#[tokio::test]
 async fn a_demo_is_served_only_through_a_ticket_with_a_sandbox_and_no_network_or_cookies() {
     let app = Client::new();
     let ana = app.human("Ana", "ana@example.test").await;

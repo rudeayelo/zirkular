@@ -192,6 +192,10 @@ export function Sidebar() {
         <Icon name="user-round" />
         <span>My issues</span>
       </Link>
+      <Link className={cls(on(path.all))} to={path.all}>
+        <Icon name="kanban" />
+        <span>All projects</span>
+      </Link>
       <div className="side-sec">
         <SectionToggle id={SECTION_PROJECTS}>
           <Link className={'side-sec-link' + (on(path.projects, true) ? ' on' : '')} to={path.projects}>

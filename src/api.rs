@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::coalesce;
 use crate::error::{Error, Result};
-use crate::model::{Command, Event, IssueDraft, IssuePatch, LinkRef, Member, Status};
+use crate::model::{AgentAccess, Command, Event, IssueDraft, IssuePatch, LinkRef, Member, Status};
 use crate::relations;
 use crate::server::{blocking, json_body, AppState, Auth};
 use crate::store::{AssigneeFilter, Feed, IssueFilter, Snapshot};
@@ -158,10 +158,14 @@ async fn create_project(
 #[serde(deny_unknown_fields)]
 struct Renamed {
     name: Option<String>,
-    /// Agents to invite to a personal project (member ids). Owner only.
+    /// Which agents can use the project: `all`, or `selected` with `agents`.
+    agent_access: Option<AgentAccess>,
+    /// With `agent_access: selected`, the agents let in (member ids).
+    agents: Option<Vec<String>>,
+    /// Agents to let in (member ids).
     #[serde(default)]
     invite: Vec<String>,
-    /// Agents to remove from it.
+    /// Agents to take out.
     #[serde(default)]
     remove: Vec<String>,
 }
@@ -174,11 +178,23 @@ async fn update_project(
 ) -> Result<Json<Value>> {
     let Renamed {
         name,
+        agent_access,
+        agents,
         invite,
         remove,
     } = json_body(body)?;
+    let access = match (agent_access, agents) {
+        (Some(access), agents) => Some((access, agents.unwrap_or_default())),
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(Error::Invalid(
+                "`agents` goes with `agent_access: selected`".into(),
+            ))
+        }
+    };
     // A request that only changes agents is not a rename: it must not be refused as one.
-    let only_agents = name.is_none() && !(invite.is_empty() && remove.is_empty());
+    let only_agents =
+        name.is_none() && !(access.is_none() && invite.is_empty() && remove.is_empty());
     let mut events = if only_agents {
         Vec::new()
     } else {
@@ -192,14 +208,23 @@ async fn update_project(
             )
             .await?
     };
-    // The agents of a personal project, one command each, in this order.
+    // Who can use the project, one command each, in this order.
     let project_id = read_project(&state, &me.id, &id).await?.id;
-    let agents = invite
+    let set_access = access.map(|(access, agents)| Command::SetProjectAgentAccess {
+        project_id: project_id.clone(),
+        access,
+        agents,
+    });
+    let agents = set_access
         .into_iter()
-        .map(|member| Command::InviteProjectAgent {
-            project_id: project_id.clone(),
-            member,
-        })
+        .chain(
+            invite
+                .into_iter()
+                .map(|member| Command::InviteProjectAgent {
+                    project_id: project_id.clone(),
+                    member,
+                }),
+        )
         .chain(
             remove
                 .into_iter()
@@ -500,6 +525,8 @@ struct NewIssue {
     status: Option<Status>,
     assignee_id: Option<String>,
     epic_id: Option<String>,
+    /// `YYYY-MM-DD`.
+    due_date: Option<String>,
     #[serde(default)]
     labels: Vec<String>,
     /// The key of the parent issue, in the same project.
@@ -523,6 +550,7 @@ async fn create_issue(
         status: b.status,
         assignee_id: b.assignee_id,
         epic_id: b.epic_id,
+        due_date: b.due_date,
         labels: b.labels,
         parent: b.parent.as_deref().map(normalized_key),
     };
@@ -590,6 +618,9 @@ struct IssueChanges {
     assignee: Option<Option<String>>,
     #[serde(default, deserialize_with = "nullable")]
     epic_id: Option<Option<String>>,
+    /// `YYYY-MM-DD`; null removes it.
+    #[serde(default, deserialize_with = "nullable")]
+    due_date: Option<Option<String>>,
     labels: Option<Vec<String>>,
     pull_requests: Option<PullRequestChanges>,
     #[serde(default)]
@@ -639,6 +670,7 @@ async fn update_issue(
         status: b.status,
         assignee_id,
         epic_id: b.epic_id,
+        due_date: b.due_date,
         labels: b.labels,
         pull_requests_add: pull_requests.add,
         pull_requests_remove: pull_requests.remove,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assignablePeople, isPersonal, personalProject, projectsPersonalFirst } from './personal'
+import { isPersonal, personalProject, projectsPersonalFirst } from './personal'
 import { EMPTY_REPLICA, type Member, type Project, type Replica } from './types'
 
 const member = (id: string, kind: 'human' | 'agent', revoked = false): Member => ({
@@ -38,15 +38,6 @@ describe('personal projects', () => {
     const r = replica()
     expect(personalProject(r.projects, 'ana')?.id).toBe('mine')
     expect(personalProject(r.projects, 'forge')).toBeUndefined()
-  })
-
-  it('offers an issue of a personal project to its owner and the agents invited, and not to anyone revoked', () => {
-    const r = replica()
-    expect(assignablePeople(r, 'mine')!.map((m) => m.id)).toEqual(['ana', 'forge'])
-  })
-
-  it('offers an issue of a shared project to everyone', () => {
-    expect(assignablePeople(replica(), 'shared')).toBeNull()
   })
 
   it('lists the person\'s own project ahead of the shared ones, whenever it was made', () => {

@@ -7,10 +7,13 @@ use crate::error::{Error, Result};
 use crate::events::{
     self, Change, CommentCreated, EpicCreated, EpicDeleted, EpicUpdated, ImageChange, IssueClaimed,
     IssueCreated, IssueRanked, IssueSlice, IssueUpdated, LabelCreated, MemberJoined, MemberRevoked,
-    MemberUpdated, ProjectAgent, ProjectCreated, ProjectDeleted, ProjectRestored, ProjectUpdated,
-    RequestAnswered, RequestCreated, RequestReopened, RequestResolved, ResolveOutcome, TextSettled,
+    MemberUpdated, ProjectAgent, ProjectAgentAccess, ProjectCreated, ProjectDeleted,
+    ProjectRestored, ProjectUpdated, RequestAnswered, RequestCreated, RequestReopened,
+    RequestResolved, ResolveOutcome, TextSettled,
 };
-use crate::model::{Answer, AnswerDraft, AnswerVia, Epic, Event, RequestState, Withdrawal};
+use crate::model::{
+    AgentAccess, Answer, AnswerDraft, AnswerVia, Epic, Event, RequestState, Withdrawal,
+};
 
 /// Projection tables, children before parents, so they can be cleared in order.
 pub const PROJECTION_TABLES: &[&str] = &[
@@ -25,6 +28,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "labels",
     "epics",
     "project_agents",
+    "deleted_projects",
     "projects",
     "members",
 ];
@@ -85,10 +89,20 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
         }
         events::PROJECT_CREATED => {
             let p: ProjectCreated = serde_json::from_value(event.payload.clone())?;
+            // A personal project starts closed to agents, a shared one open to all.
             conn.execute(
-                "INSERT INTO projects (id, key, name, created_at, owner_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO projects (id, key, name, created_at, owner_id, agents_restricted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5 IS NOT NULL)",
                 params![p.id, p.key, p.name, event.at, p.owner_id],
             )?;
+        }
+        events::PROJECT_AGENT_ACCESS => {
+            let p: ProjectAgentAccess = serde_json::from_value(event.payload.clone())?;
+            conn.execute(
+                "UPDATE projects SET agents_restricted = ?1 WHERE id = ?2",
+                params![p.access == AgentAccess::Selected, p.id],
+            )?;
+            set_agents(conn, &p.id, &p.agents)?;
         }
         events::PROJECT_AGENT_INVITED => {
             let p: ProjectAgent = serde_json::from_value(event.payload.clone())?;
@@ -135,29 +149,35 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
             }
             conn.execute("DELETE FROM issues WHERE project_id = ?1", params![p.id])?;
             conn.execute("DELETE FROM epics WHERE project_id = ?1", params![p.id])?;
+            // Who could see it stays, for its events: `project_agents` keeps its rows.
+            conn.execute(
+                "INSERT OR REPLACE INTO deleted_projects (id, owner_id, agents_restricted)
+                 SELECT id, owner_id, agents_restricted FROM projects WHERE id = ?1",
+                params![p.id],
+            )?;
             conn.execute("DELETE FROM projects WHERE id = ?1", params![p.id])?;
         }
         events::PROJECT_RESTORED => {
             let p: ProjectRestored = serde_json::from_value(event.payload.clone())?;
             let project = &p.contents.project;
             conn.execute(
-                "INSERT INTO projects (id, key, name, next_number, created_at, owner_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO projects (id, key, name, next_number, created_at, owner_id, agents_restricted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     project.id,
                     project.key,
                     project.name,
                     project.next_number,
                     project.created_at,
-                    project.owner_id
+                    project.owner_id,
+                    project.agent_access == AgentAccess::Selected
                 ],
             )?;
-            for (position, agent) in project.agents.iter().enumerate() {
-                conn.execute(
-                    "INSERT INTO project_agents (project_id, member_id, position) VALUES (?1, ?2, ?3)",
-                    params![project.id, agent, i64::try_from(position).unwrap_or(i64::MAX)],
-                )?;
-            }
+            conn.execute(
+                "DELETE FROM deleted_projects WHERE id = ?1",
+                params![project.id],
+            )?;
+            set_agents(conn, &project.id, &project.agents)?;
             for epic in &p.contents.epics {
                 insert_epic(conn, epic)?;
             }
@@ -224,8 +244,8 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
             let key = issue_key(event)?;
             conn.execute(
                 "INSERT INTO issues (key, project_id, number, epic_id, title, description,
-                   status, assignee_id, rank, creator_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                   status, assignee_id, due_date, rank, creator_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                 params![
                     key,
                     p.project_id,
@@ -235,6 +255,7 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
                     p.description,
                     p.status.as_str(),
                     p.assignee_id,
+                    p.due_date,
                     p.rank,
                     event.actor,
                     event.at
@@ -488,6 +509,12 @@ fn project_issue_updated(
             params![d.to, key],
         )?;
     }
+    if let Some(d) = &p.due_date {
+        conn.execute(
+            "UPDATE issues SET due_date = ?1 WHERE key = ?2",
+            params![d.to, key],
+        )?;
+    }
     if let Some(d) = &p.labels {
         set_labels(conn, key, &d.to)?;
     }
@@ -505,6 +532,25 @@ fn project_issue_updated(
         if let Some(next) = &d.to {
             open_assignment(conn, key, next, event.seq)?;
         }
+    }
+    Ok(())
+}
+
+/// Make `agents` the project's allowed agents, in that order.
+fn set_agents(conn: &Connection, project_id: &str, agents: &[String]) -> Result<()> {
+    conn.execute(
+        "DELETE FROM project_agents WHERE project_id = ?1",
+        params![project_id],
+    )?;
+    for (position, agent) in agents.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO project_agents (project_id, member_id, position) VALUES (?1, ?2, ?3)",
+            params![
+                project_id,
+                agent,
+                i64::try_from(position).unwrap_or(i64::MAX)
+            ],
+        )?;
     }
     Ok(())
 }
@@ -531,8 +577,8 @@ fn restore_issue(conn: &Connection, slice: &IssueSlice, seq: i64) -> Result<()> 
     let i = &slice.issue;
     conn.execute(
         "INSERT INTO issues (key, project_id, number, epic_id, title, description, status,
-           assignee_id, rank, creator_id, created_at, updated_at, paused_by, paused_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+           assignee_id, due_date, rank, creator_id, created_at, updated_at, paused_by, paused_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             i.key,
             i.project_id,
@@ -542,6 +588,7 @@ fn restore_issue(conn: &Connection, slice: &IssueSlice, seq: i64) -> Result<()> 
             i.description,
             i.status.as_str(),
             i.assignee_id,
+            i.due_date,
             i.rank,
             i.creator_id,
             i.created_at,

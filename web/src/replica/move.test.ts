@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planMove } from './move'
+import { planMove, staysInProject } from './move'
 import { EMPTY_REPLICA, type Issue, type Replica } from './types'
 
 const issue = (key: string, status: Issue['status'], rank: string, extra: Partial<Issue> = {}): Issue => ({
@@ -11,6 +11,7 @@ const issue = (key: string, status: Issue['status'], rank: string, extra: Partia
   description: '',
   status,
   assignee_id: null,
+  due_date: null,
   labels: [],
   pull_requests: [],
   rank,
@@ -74,6 +75,14 @@ describe('planMove', () => {
 
   it('does not patch a lane the issue is already in', () => {
     expect(planMove(r, 'E', { status: 'backlog', lane: { epic_id: 'e1' } })).toBeNull()
+  })
+
+  it('refuses a drop on the lane of another project', () => {
+    const two = replica(issue('A', 'todo', 'D'), issue('Q', 'todo', 'M', { project_id: 'q' }))
+    expect(planMove(two, 'A', { status: 'in_progress', project: 'q' })).toBeNull()
+    expect(planMove(two, 'A', { status: 'in_progress', project: 'p' })!.move).toEqual({ status: 'in_progress' })
+    expect(staysInProject(two.issues.A!, 'q')).toBe(false)
+    expect(staysInProject(two.issues.A!, undefined)).toBe(true)
   })
 
   it('ignores a neighbor that is not in the target column', () => {

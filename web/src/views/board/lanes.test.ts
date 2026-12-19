@@ -51,6 +51,45 @@ describe('laneDefs', () => {
   })
 })
 
+describe('laneDefs by project', () => {
+  const project = (id: string, name: string, created_at: number, owner_id: string | null = null) =>
+    ({ id, name, key: id.toUpperCase(), created_at, owner_id }) as unknown as Replica['projects'][string]
+  const all: Replica = {
+    ...r,
+    projects: { p: project('p', 'Zirkular', 1), q: project('q', 'Site', 2), mine: project('mine', 'Personal', 3, 'ane'), idle: project('idle', 'Idle', 4) },
+  }
+  const across = [
+    issue('A', { project_id: 'p' }),
+    issue('B', { project_id: 'q', status: 'done' }),
+    issue('C', { project_id: 'mine' }),
+    issue('D', { project_id: 'idle', status: 'canceled' }),
+  ]
+
+  it('has a lane per project with live issues, the personal project first, then in creation order', () => {
+    const lanes = laneDefs(all, undefined, across, 'project', 'ane')
+    expect(lanes.map((l) => l.id)).toEqual(['mine', 'p', 'q'])
+    expect(lanes.map((l) => l.label)).toEqual(['Personal', 'Zirkular', 'Site'])
+  })
+
+  it('matches only the issues of its project, and a drop on it changes no field', () => {
+    const [mine, p] = laneDefs(all, undefined, across, 'project', 'ane')
+    expect(across.filter(p!.match).map((i) => i.key)).toEqual(['A'])
+    expect(p!.project).toBe('p')
+    expect(p!.set).toBeUndefined()
+    expect(mine!.project).toBe('mine')
+  })
+
+  it('drops the lane of a project the filter left empty', () => {
+    const left = across.filter((i) => i.project_id !== 'q')
+    expect(laneDefs(all, undefined, left, 'project', 'ane').map((l) => l.id)).toEqual(['mine', 'p'])
+  })
+
+  it('still splits by assignee across projects', () => {
+    const lanes = laneDefs(all, undefined, [...across, issue('E', { project_id: 'q', assignee_id: 'ag' })], 'assignee', 'ane')
+    expect(lanes.map((l) => l.id)).toEqual(['ag', NO_LANE])
+  })
+})
+
 describe('effectiveGrouping', () => {
   it('turns epic lanes off on an epic page', () => {
     expect(effectiveGrouping('epic', true)).toBe('none')

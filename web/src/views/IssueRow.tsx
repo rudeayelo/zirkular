@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent, ReactNode } from 'react'
+import { Fragment, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { useShallow } from 'zustand/react/shallow'
 import { pendingOnIssue, byRank, waitingOn, doneRecent, LIST_ORDER, STATUS_LABEL } from '../replica/select'
@@ -12,8 +12,10 @@ import { Chevron, Icon, StatusIcon } from '../ui/icons'
 import { AvById, useMember } from '../ui/people'
 import { useUi } from '../ui/state'
 import { abs, shortDate, useNow } from '../ui/time'
-import { ALL_LANE, canceledKey, doneKey } from './board/lanes'
+import { LaneHeader } from './board/LaneHeader'
+import { ALL_LANE, canceledKey, doneKey, laneKey, type Lane } from './board/lanes'
 import { ClaimDot } from './Claim'
+import { DueChip } from './DueChip'
 import { ParentCrumb, RelationMarks } from './issue/RelationMarks'
 
 /** A button that opens a property menu and swallows the click so the row does not open. */
@@ -119,6 +121,7 @@ export function IssueRow({ issue, hideEpic }: { issue: Issue; hideEpic?: boolean
             <span>{epic.name}</span>
           </MenuButton>
         )}
+        <DueChip issue={issue} />
         {issue.labels.map((l) => (
           <MenuButton key={l} kind="labels" issueKey={issue.key} className="chip" title="Labels (L)">
             <span className="dot" />
@@ -160,17 +163,57 @@ export function EmptyList() {
   )
 }
 
-/** Issues by status, like the prototype's list. Done is collapsed. */
-export function GroupedIssues({ issues, scope, hideEpic }: { issues: Issue[]; scope: string; hideEpic?: boolean }) {
+/** Issues by status, like the prototype's list. Done is collapsed. With `lanes` (the projects), each lane is a block of its own. */
+export function GroupedIssues({ issues, scope, hideEpic, lanes }: { issues: Issue[]; scope: string; hideEpic?: boolean; lanes?: Lane[] }) {
+  const canceledOpen = useUi((s) => !!s.canceledOpen[canceledKey(scope)])
+  const toggleCanceled = useUi((s) => s.toggleCanceled)
+  const closedLanes = useUi((s) => s.laneClosed)
+  const toggleLane = useUi((s) => s.toggleLane)
+  if (!issues.length) return <EmptyList />
+  const canceled = issues.filter((i) => i.status === 'canceled').length
+  // One key column for the whole list, as wide as its widest key.
+  const keyColumn = { '--keyw': `calc(${Math.max(...issues.map((i) => i.key.length))}ch + 2px)` } as CSSProperties
+  return (
+    <>
+      {lanes ? (
+        lanes.map((lane) => {
+          const mine = issues.filter(lane.match)
+          const lk = laneKey(scope, 'project', lane.id)
+          const closed = !!closedLanes[lk]
+          return (
+            <Fragment key={lane.id}>
+              <LaneHeader
+                lane={lane}
+                by="project"
+                count={mine.filter((i) => canceledOpen || i.status !== 'canceled').length}
+                closed={closed}
+                onToggle={() => toggleLane(lk)}
+                onAdd={() => requestNewIssue(undefined, lane.project)}
+              />
+              {!closed && <StatusGroups issues={mine} scope={scope} hideEpic={hideEpic} keyColumn={keyColumn} project={lane.project} />}
+            </Fragment>
+          )
+        })
+      ) : (
+        <StatusGroups issues={issues} scope={scope} hideEpic={hideEpic} keyColumn={keyColumn} />
+      )}
+      {canceled > 0 && !canceledOpen && (
+        <button className="list-foot" onClick={() => toggleCanceled(canceledKey(scope))}>
+          Show {canceled} canceled
+        </button>
+      )}
+    </>
+  )
+}
+
+type GroupsProps = { issues: Issue[]; scope: string; hideEpic?: boolean; keyColumn: CSSProperties; /** The project of a project lane: a drop here stays in it. */ project?: string }
+
+function StatusGroups({ issues, scope, hideEpic, keyColumn, project }: GroupsProps) {
   const doneOpen = useUi((s) => !!s.doneOpen[doneKey(scope)])
   const toggleDone = useUi((s) => s.toggleDone)
   const canceledOpen = useUi((s) => !!s.canceledOpen[canceledKey(scope)])
   const toggleCanceled = useUi((s) => s.toggleCanceled)
   const now = useNow()
-  if (!issues.length) return <EmptyList />
-  const canceled = issues.filter((i) => i.status === 'canceled').length
-  // One key column for the whole list, as wide as its widest key.
-  const keyColumn = { '--keyw': `calc(${Math.max(...issues.map((i) => i.key.length))}ch + 2px)` } as CSSProperties
   return (
     <>
       {LIST_ORDER.filter((s) => canceledOpen || s !== 'canceled').map((s: Status) => {
@@ -208,23 +251,18 @@ export function GroupedIssues({ issues, scope, hideEpic }: { issues: Issue[]; sc
                   data-status={s}
                   data-tip={`New issue in ${STATUS_LABEL[s]}`}
                   aria-label={`New issue in ${STATUS_LABEL[s]}`}
-                  onClick={() => requestNewIssue(s)}
+                  onClick={() => requestNewIssue(s, project)}
                 >
                   <Icon name="plus" size="sm" />
                 </button>
               )}
             </div>
-            <div className={'lrows' + (open ? '' : ' collapsed')} data-status={s} data-lane={ALL_LANE} style={keyColumn}>
+            <div className={'lrows' + (open ? '' : ' collapsed')} data-status={s} data-lane={ALL_LANE} data-project={project} style={keyColumn}>
               {open && items.map((i) => <IssueRow key={i.key} issue={i} hideEpic={hideEpic} />)}
             </div>
           </section>
         )
       })}
-      {canceled > 0 && !canceledOpen && (
-        <button className="list-foot" onClick={() => toggleCanceled(canceledKey(scope))}>
-          Show {canceled} canceled
-        </button>
-      )}
     </>
   )
 }

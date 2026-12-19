@@ -23,4 +23,17 @@ describe('connectPrompt', () => {
   it('says how long a code lasts while the expiry is not known yet', () => {
     expect(connectPrompt(base)).toContain('expires in 10 minutes.')
   })
+
+  it('asks for an avatar image and gives its size limit', () => {
+    const p = connectPrompt(base)
+    expect(p).toContain('avatar_image')
+    expect(p).toContain('32 KB')
+  })
+
+  it('offers zk-auto as an optional last step before the code expiry line', () => {
+    const p = connectPrompt(base)
+    expect(p).toContain('tools/zk-auto/README.md')
+    expect(p).toContain('Optional')
+    expect(p.indexOf('zk-auto')).toBeLessThan(p.indexOf('The code works once'))
+  })
 })

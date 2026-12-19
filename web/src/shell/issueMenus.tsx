@@ -7,7 +7,7 @@ import type { Replica } from '../replica/types'
 import { Icon, StatusIcon } from '../ui/icons'
 import { Av } from '../ui/people'
 import { openMenu, type MenuConfig, type MenuItem } from '../ui/menu'
-import { assignablePeople } from '../replica/personal'
+import { assignablePeople } from '../replica/agentAccess'
 import { parentMenuConfig } from '../views/issue/parentMenu'
 import { createEpicFor } from './epics'
 
@@ -30,7 +30,7 @@ export function issueStatusItems(r: Replica, key: string): MenuItem[] {
   )
 }
 
-/** The assignee list. In the personal project it is the owner and the invited agents only. */
+/** The assignee list: only the people who can use the project, which in an open shared one is everyone. */
 export function peopleItems(r: Replica, projectId?: string): MenuItem[] {
   const only = projectId ? assignablePeople(r, projectId) : null
   const person = (kind: 'human' | 'agent', group: string) =>

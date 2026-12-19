@@ -7,8 +7,10 @@ import { projectIssues } from './select'
 import { planMove, type Drop } from './move'
 import { KIND, type IssueSlice } from './reducer'
 import { lockOwner, mayMoveTo, ownedMessage } from './ownership'
-import type { AnswerDraft, Issue, Replica, Status } from './types'
+import type { AgentAccess, AnswerDraft, Issue, Replica, Status } from './types'
+import { agentAccess, agentPickMessage, lostWork as lostWorkOf, planAgentPick } from './agentAccess'
 import type { NewIssue } from '../api'
+import { dueLabel } from '../ui/dueDate'
 import { changePullRequests } from '../views/pullRequests/links'
 
 const me = () => useSession.getState().member!.id
@@ -22,6 +24,7 @@ function delta(issue: Issue, p: IssuePatch) {
   if (p.status !== undefined) d.status = { from: issue.status, to: p.status }
   if (p.assignee_id !== undefined) d.assignee = { from: issue.assignee_id, to: p.assignee_id }
   if (p.epic_id !== undefined) d.epic = { from: issue.epic_id, to: p.epic_id }
+  if (p.due_date !== undefined) d.due_date = { from: issue.due_date, to: p.due_date }
   if (p.labels !== undefined) d.labels = { from: issue.labels, to: p.labels }
   if (p.pull_requests) {
     const to = changePullRequests(issue.pull_requests, p.pull_requests.add ?? [], p.pull_requests.remove ?? [])
@@ -55,6 +58,15 @@ export async function updateIssue(key: string, p: IssuePatch): Promise<boolean> 
   const ok = await commit([localEvent(me(), KIND.issueUpdated, key, d)], () => api.updateIssue(key, p))
   const to = p.assignee_id && view().members[p.assignee_id]
   if (ok && to && to.kind === 'agent') showToast(`Assigned to ${to.short}. It sees it in its next feed read.`)
+  return ok
+}
+
+/** Set or clear the due date, and offer to put it back: the inverse is a real write too. */
+export async function setDueDate(key: string, to: string | null): Promise<boolean> {
+  const before = view().issues[key]?.due_date ?? null
+  if (before === to) return true
+  const ok = await updateIssue(key, { due_date: to })
+  if (ok) showToast(to ? `Due ${dueLabel(to)}` : 'Due date removed', 'calendar', () => void updateIssue(key, { due_date: before }))
   return ok
 }
 
@@ -276,19 +288,32 @@ export async function renameProject(id: string, name: string): Promise<boolean> 
   )
 }
 
-/** Let an agent into a personal project. Only its owner can; the server says so otherwise and the change is undone. */
-export const inviteAgent = (projectId: string, member: string) => changeAgent(projectId, member, true)
-
-export const removeAgent = (projectId: string, member: string) => changeAgent(projectId, member, false)
-
-async function changeAgent(projectId: string, member: string, invite: boolean): Promise<boolean> {
-  const project = view().projects[projectId]
-  if (!project) return false
-  if ((project.agents ?? []).includes(member) === invite) return true
-  const kind = invite ? KIND.projectAgentInvited : KIND.projectAgentRemoved
-  return commit([localEvent(me(), kind, null, { id: projectId, member })], () =>
-    api.updateProjectAgents(projectId, invite ? { invite: [member] } : { remove: [member] }),
-  )
+/**
+ * One pick in the Allowed agents picker goes out at once, with a toast that says what an agent taken out lost and
+ * offers Undo. Undo sends the inverse write: it lets the agent back in, and leaves unassigned what was unassigned.
+ */
+export function pickAllowedAgent(projectId: string, pick: string): Undoable | null {
+  const r = view()
+  const project = r.projects[projectId]
+  if (!project) return null
+  const plan = planAgentPick(r, project, pick)
+  const access = (agent_access: AgentAccess, agents: string[]) =>
+    localEvent(me(), KIND.projectAgentAccess, null, { id: projectId, key: project.key, access: agent_access, agents })
+  // What the server takes from an agent let out shows at once too; the log brings the rest.
+  const lostWork = plan.lost.flatMap((agent) => {
+    const work = lostWorkOf(r, projectId, agent.id)
+    return [
+      ...work.unassigned.map((key) => localEvent(me(), KIND.issueUpdated, key, { assignee: { from: agent.id, to: null } })),
+      ...[...work.unassigned, ...work.released]
+        .filter((key) => r.issues[key]?.claim?.member === agent.id)
+        .map((key) => localEvent(me(), KIND.issueReleased, key, { member: agent.id, reason: 'released' })),
+    ]
+  })
+  const sent = commit([access(plan.access, plan.agents), ...lostWork], () => api.updateProjectAgents(projectId, plan.body))
+  const before = access(agentAccess(project), project.agents ?? [])
+  const handle = undoable(sent, (sent) => commitAfter(sent, [before], () => api.updateProjectAgents(projectId, plan.undo)))
+  showToast(agentPickMessage(r, project, plan), 'plug', () => void handle.undo())
+  return handle
 }
 
 /** Make an epic. Resolves to its id once the server has made it, or `null` after a toast. */

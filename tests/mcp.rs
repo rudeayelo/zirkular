@@ -313,9 +313,9 @@ async fn a_signed_in_caller_sees_every_tool_but_connect_agent() {
         }
         assert!(instructions.contains("in_progress"));
         assert!(instructions.contains("Claim only issues assigned to you"));
-        // Personal projects, issue links and pull request links are each taught once.
+        // Agent access, issue links and pull request links are each taught once.
         for (feature, parameter) in [
-            ("personal projects", "`invite` or `remove`"),
+            ("agent access", "`invite` / `remove`"),
             ("issue links", "`add_links` and `remove_links`"),
             ("pull request links", "`pull_requests: {add: [url]}`"),
         ] {
@@ -379,7 +379,8 @@ async fn every_tool_is_annotated_described_briefly_and_strict() {
             // Single-`type` dialects (Gemini's) reject `type: [.., "null"]`.
             assert!(!property["type"].is_array(), "{name}.{field}: {property}");
             let nullable = property.to_string().contains("null");
-            let clears = name == "update_issue" && (field == "assignee_id" || field == "epic_id");
+            let clears = name == "update_issue"
+                && (field == "assignee_id" || field == "epic_id" || field == "due_date");
             assert_eq!(nullable, clears, "{name}.{field}: {property}");
             assert!(property["description"].is_string(), "{name}.{field}");
         }
@@ -1104,6 +1105,71 @@ async fn links_mentions_and_pull_requests_follow_the_personal_project_through_th
         .await;
     let read = server.ok(&forge, "get_issue", json!({"key": open})).await;
     assert_eq!(read["mentioned_in"][0]["key"], secret.as_str(), "{read}");
+}
+
+#[tokio::test]
+async fn a_human_closes_a_shared_project_to_an_agent_through_the_tools() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    let spark = server.agent("Spark");
+    let (forge_id, spark_id) = (my_id(&server, &forge).await, my_id(&server, &spark).await);
+    let project = server.project(&ana, "OPS").await;
+    let key = server
+        .ok(
+            &ana,
+            "create_issue",
+            json!({"project": "OPS", "title": "Rotate the keys", "assignee_id": spark_id}),
+        )
+        .await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    server.ok(&spark, "get_issue", json!({"key": key})).await;
+
+    let refused = server
+        .tool(
+            &forge,
+            "update_project",
+            json!({"project": "OPS", "agent_access": "selected", "agents": [forge_id]}),
+        )
+        .await;
+    assert_eq!(refused.code(), "forbidden");
+    let closed = server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": project, "agent_access": "selected", "agents": [forge_id]}),
+        )
+        .await;
+    assert_eq!(closed["project"]["agents"], json!([forge_id]));
+
+    assert_eq!(
+        server
+            .tool(&spark, "get_issue", json!({"key": key}))
+            .await
+            .code(),
+        "not_found"
+    );
+    let feed = server.ok(&spark, "get_feed", json!({})).await;
+    assert!(
+        feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "project.agent_removed" && e["payload"]["key"] == "OPS"),
+        "{feed}"
+    );
+    server.ok(&forge, "get_issue", json!({"key": key})).await;
+
+    server
+        .ok(
+            &ana,
+            "update_project",
+            json!({"project": "OPS", "agent_access": "all"}),
+        )
+        .await;
+    server.ok(&spark, "get_issue", json!({"key": key})).await;
 }
 
 #[tokio::test]
@@ -2385,4 +2451,213 @@ async fn requests_are_asked_closed_and_refused_the_same_over_mcp_and_rest() {
         "{draft}"
     );
     assert_eq!(rest.heard.len(), 7, "{:?}", rest.heard);
+}
+
+#[tokio::test]
+async fn an_issue_has_an_optional_due_date_that_every_read_and_write_answers_with() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+    server.project(&forge, "ZIR").await;
+
+    let made = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": "ZIR", "title": "Ship", "due_date": "2026-12-20"}),
+        )
+        .await;
+    assert_eq!(made["issue"]["due_date"], "2026-12-20", "{made}");
+    let plain = server
+        .ok(
+            &forge,
+            "create_issue",
+            json!({"project": "ZIR", "title": "Later"}),
+        )
+        .await;
+    assert_eq!(plain["issue"]["due_date"], Value::Null, "{plain}");
+
+    let moved = server
+        .ok(
+            &forge,
+            "update_issue",
+            json!({"key": "ZIR-1", "due_date": "2027-01-05"}),
+        )
+        .await;
+    assert_eq!(moved["issue"]["due_date"], "2027-01-05", "{moved}");
+    let listed = server.ok(&forge, "list_issues", json!({})).await;
+    let dates: Vec<&Value> = listed["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["due_date"])
+        .collect();
+    assert!(dates.contains(&&json!("2027-01-05")), "{listed}");
+    let read = server
+        .ok(&forge, "get_issue", json!({"key": "ZIR-1"}))
+        .await;
+    assert_eq!(read["issue"]["due_date"], "2027-01-05", "{read}");
+
+    let untouched = server
+        .ok(
+            &forge,
+            "update_issue",
+            json!({"key": "ZIR-1", "title": "Ship it"}),
+        )
+        .await;
+    assert_eq!(untouched["issue"]["due_date"], "2027-01-05", "{untouched}");
+    let cleared = server
+        .ok(
+            &forge,
+            "update_issue",
+            json!({"key": "ZIR-1", "due_date": null}),
+        )
+        .await;
+    assert_eq!(cleared["issue"]["due_date"], Value::Null, "{cleared}");
+
+    for bad in ["2026-02-30", "tomorrow"] {
+        let refused = server
+            .tool(
+                &forge,
+                "update_issue",
+                json!({"key": "ZIR-1", "due_date": bad}),
+            )
+            .await;
+        assert_eq!(refused.code(), "unprocessable", "{bad}: {}", refused.json);
+    }
+}
+
+const SKILL_URI: &str = "skill://zirkular/SKILL.md";
+const SKILL_FILE: &str = include_str!("../skills/zirkular/SKILL.md");
+const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
+
+/// The raw JSON-RPC answer (result or error) of one request to `/mcp`.
+async fn raw_rpc(server: &Server, who: &Credential, method: &str, params: Value) -> Value {
+    let (status, _, json) = server
+        .http(
+            "POST",
+            "/mcp",
+            who,
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    json
+}
+
+fn digest_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+#[tokio::test]
+async fn the_zirkular_skill_is_served_as_a_resource_and_through_the_skills_extension() {
+    let server = Server::new();
+    let forge = server.agent("Forge");
+
+    let init = server.rpc(&forge, "initialize", INIT_PARAMS()).await;
+    assert!(init["capabilities"]["resources"].is_object(), "{init}");
+    assert!(
+        init["capabilities"]["extensions"][SKILLS_EXTENSION].is_object(),
+        "{init}"
+    );
+    assert!(
+        init["instructions"].as_str().unwrap().contains(SKILL_URI),
+        "{init}"
+    );
+
+    // A client that does not know the extension still finds it as a resource.
+    let listed = server.rpc(&forge, "resources/list", json!({})).await;
+    let entry = listed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["uri"] == SKILL_URI)
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(entry["name"], "zirkular");
+    assert_eq!(entry["mimeType"], "text/markdown");
+    assert_eq!(entry["size"], SKILL_FILE.len());
+
+    let read = server
+        .rpc(&forge, "resources/read", json!({"uri": SKILL_URI}))
+        .await;
+    assert_eq!(read["contents"][0]["uri"], SKILL_URI);
+    assert_eq!(read["contents"][0]["mimeType"], "text/markdown");
+    assert_eq!(read["contents"][0]["text"], SKILL_FILE);
+
+    // skills/list and skills/get say the same, with a digest of those bytes.
+    let skills = server.rpc(&forge, "skills/list", json!({})).await;
+    let got = server
+        .rpc(&forge, "skills/get", json!({"uri": SKILL_URI}))
+        .await;
+    assert_eq!(skills["skills"], json!([got["skill"].clone()]));
+    let skill = &got["skill"];
+    assert_eq!(skill["uri"], SKILL_URI);
+    assert_eq!(skill["frontmatter"]["name"], "zirkular");
+    assert!(skill["frontmatter"]["description"].as_str().unwrap().len() > 20);
+    assert_eq!(
+        skill["resources"],
+        json!([{
+            "uri": SKILL_URI,
+            "digest": digest_of(SKILL_FILE.as_bytes()),
+            "size": SKILL_FILE.len(),
+        }])
+    );
+
+    // The frontmatter in the entry is the one in the file.
+    let (front, _) = SKILL_FILE
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap();
+    for field in ["name", "description"] {
+        let line = front
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{field}: ")))
+            .unwrap();
+        assert_eq!(skill["frontmatter"][field], line);
+    }
+}
+
+#[tokio::test]
+async fn a_human_reads_the_skill_too_and_an_unknown_skill_is_not_found() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let read = server
+        .rpc(&ana, "resources/read", json!({"uri": SKILL_URI}))
+        .await;
+    assert_eq!(read["contents"][0]["text"], SKILL_FILE);
+
+    for (method, uri) in [
+        ("resources/read", "skill://nope/SKILL.md"),
+        ("skills/get", "skill://nope/SKILL.md"),
+    ] {
+        let answer = raw_rpc(&server, &ana, method, json!({"uri": uri})).await;
+        assert!(answer["error"]["code"].is_i64(), "{method}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_caller_without_credentials_cannot_read_the_skill() {
+    let server = Server::new();
+    let nobody = Credential::None;
+    for (method, params) in [
+        ("resources/read", json!({"uri": SKILL_URI})),
+        ("skills/get", json!({"uri": SKILL_URI})),
+    ] {
+        let answer = raw_rpc(&server, &nobody, method, params).await;
+        assert_eq!(
+            answer["error"]["data"]["code"], "unauthenticated",
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("Working an issue"), "{answer}");
+    }
+    // The lists show them nothing.
+    let listed = server.rpc(&nobody, "resources/list", json!({})).await;
+    assert_eq!(listed["resources"], json!([]));
+    let skills = server.rpc(&nobody, "skills/list", json!({})).await;
+    assert_eq!(skills["skills"], json!([]));
 }

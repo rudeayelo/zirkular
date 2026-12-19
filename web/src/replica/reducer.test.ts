@@ -281,6 +281,17 @@ describe('applyEvent', () => {
     expect(issue(r).epic_id).toBeNull()
   })
 
+  it('sets, changes and clears the due date, and an issue created before due dates has none', () => {
+    expect(issue(withIssue()).due_date).toBeNull()
+    expect(issue(applyEvents(EMPTY_REPLICA, [issueCreated('ZIR-1', { due_date: '2026-12-20' })])).due_date).toBe('2026-12-20')
+    let r = applyEvent(withIssue(), ev('issue.updated', { due_date: { from: null, to: '2026-12-20' } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).due_date).toBe('2026-12-20')
+    r = applyEvent(r, ev('issue.updated', { due_date: { from: '2026-12-20', to: '2027-01-02' } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).due_date).toBe('2027-01-02')
+    r = applyEvent(r, ev('issue.updated', { due_date: { from: '2027-01-02', to: null } }, { issue_key: 'ZIR-1' }))
+    expect(issue(r).due_date).toBeNull()
+  })
+
   it('issue.ranked changes the rank only: not updated_at, not the history', () => {
     const base = withIssue()
     const r = applyEvent(base, ev('issue.ranked', { rank: 'a' }, { issue_key: 'ZIR-1' }))
@@ -538,5 +549,48 @@ describe('mentions', () => {
     const r = fromSnapshot(snap)
     expect(r.links).toHaveLength(1)
     expect(r.mentions).toHaveLength(1)
+  })
+})
+
+describe('agent access', () => {
+  const projects = () =>
+    applyEvents(EMPTY_REPLICA, [
+      ev('project.created', { id: 'pp', key: 'ANA', name: 'Ana', owner_id: 'u1' }),
+      ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }),
+    ])
+
+  it('opens a new shared project to every agent and a personal one to none', () => {
+    const r = projects()
+    expect(r.projects.p1).toMatchObject({ agent_access: 'all' })
+    expect(r.projects.pp).toMatchObject({ agent_access: 'selected' })
+  })
+
+  it('takes the mode and the list a project is given, and drops the list once it is open to all', () => {
+    let r = applyEvent(projects(), ev('project.agent_access', { id: 'p1', key: 'ZIR', access: 'selected', agents: ['a1', 'a2'] }))
+    expect(r.projects.p1).toMatchObject({ agent_access: 'selected', agents: ['a1', 'a2'] })
+    r = applyEvent(r, ev('project.agent_removed', { id: 'p1', key: 'ZIR', member: 'a1' }))
+    expect(r.projects.p1!.agents).toEqual(['a2'])
+    r = applyEvents(r, [
+      ev('project.agent_invited', { id: 'p1', key: 'ZIR', member: 'a1' }),
+      ev('project.agent_access', { id: 'p1', key: 'ZIR', access: 'all', agents: [] }),
+    ])
+    expect(r.projects.p1!.agent_access).toBe('all')
+    expect(r.projects.p1!.agents ?? []).toEqual([])
+  })
+
+  it('knows the kind, so a replica never skips it', () => {
+    expect(isKnownKind('project.agent_access')).toBe(true)
+  })
+
+  it('reads the mode from a snapshot', () => {
+    const r = fromSnapshot({
+      seq: 4,
+      members: [],
+      projects: [{ id: 'p1', key: 'ZIR', name: 'Zirkular', next_number: 1, created_at: 1, agent_access: 'selected', agents: ['a1'] }],
+      epics: [],
+      labels: [],
+      issues: [],
+    })
+    expect(r.projects.p1).toMatchObject({ agent_access: 'selected', agents: ['a1'] })
   })
 })

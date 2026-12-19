@@ -10,12 +10,12 @@ use crate::attachments::Attachment;
 use crate::error::Result;
 use crate::events::{IssueSlice, Kept};
 use crate::model::{
-    sorted_labels, Answer, Claim, Code, CodeKind, Comment, Epic, Issue, LaneEntry, Project,
-    Request, RequestState, Status,
+    sorted_labels, AgentAccess, Answer, Claim, Code, CodeKind, Comment, Epic, Issue, LaneEntry,
+    Project, Request, RequestState, Status,
 };
 use crate::store::{AssigneeFilter, IssueFilter, RequestFilter};
 
-const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id,
+const PROJECT_COLUMNS: &str = "id, key, name, next_number, created_at, owner_id, agents_restricted,
     (SELECT json_group_array(member_id) FROM
        (SELECT member_id FROM project_agents a WHERE a.project_id = projects.id ORDER BY position))";
 const EPIC_COLUMNS: &str = "id, project_id, name, description, created_at";
@@ -28,7 +28,12 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         next_number: r.get(3)?,
         created_at: r.get(4)?,
         owner_id: r.get(5)?,
-        agents: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+        agent_access: if r.get(6)? {
+            AgentAccess::Selected
+        } else {
+            AgentAccess::All
+        },
+        agents: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
     })
 }
 
@@ -92,7 +97,8 @@ pub fn labels(conn: &Connection) -> Result<Vec<String>> {
 const ISSUE_COLUMNS: &str = "i.key, i.project_id, i.number, i.epic_id, i.title, i.description,
     i.status, i.assignee_id, i.rank, i.creator_id, i.created_at, i.updated_at,
     i.paused_by, i.paused_at,
-    i.claim_member, i.claim_session, i.claim_label, i.claim_expires_at, i.claim_at";
+    i.claim_member, i.claim_session, i.claim_label, i.claim_expires_at, i.claim_at,
+    i.due_date";
 
 fn issue_from_row(r: &Row) -> rusqlite::Result<Issue> {
     let status: String = r.get(6)?;
@@ -105,6 +111,7 @@ fn issue_from_row(r: &Row) -> rusqlite::Result<Issue> {
         description: r.get(5)?,
         status: Status::parse(&status).unwrap_or(Status::Backlog),
         assignee_id: r.get(7)?,
+        due_date: r.get(19)?,
         labels: vec![],
         pull_requests: vec![],
         rank: r.get(8)?,
@@ -381,7 +388,7 @@ pub fn attachment(conn: &Connection, id: &str) -> Result<Option<Attachment>> {
         .optional()?)
 }
 
-/// Migration 0012: the rows of `requests_legacy` (question, choice, approval)
+/// Migration 0014: the rows of `requests_legacy` (question, choice, approval)
 /// become decisions in `requests`, read the way old events are.
 pub fn convert_legacy_requests(conn: &Connection) -> Result<()> {
     let rows: Vec<(i64, serde_json::Value)> = {

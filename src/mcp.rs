@@ -15,8 +15,10 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation,
-    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, ErrorData,
+    GetSkillRequestParams, GetSkillResult, Implementation, InitializeRequestParams,
+    InitializeResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
     ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
@@ -34,6 +36,7 @@ use crate::decision::{App, Block, BlockValue};
 mod catalog;
 mod instructions;
 mod shape;
+mod skill;
 
 use catalog::{Caller, Filter};
 
@@ -41,6 +44,8 @@ pub const MCP_PATH: &str = "/mcp";
 const UNAUTHENTICATED: &str = "unauthenticated";
 const SIGN_IN_HINT: &str = "Send `Authorization: Bearer <token>` with every MCP request. \
 You get a token by calling the `connect_agent` tool with a one-time code from a human.";
+/// The JSON-RPC code for a protocol request (not a tool call) from a caller with no credentials.
+const UNAUTHENTICATED_CODE: i32 = -32001;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// The MCP endpoint. A query string that asks for an unknown toolset is refused
@@ -154,9 +159,14 @@ struct UpdateProjectArgs {
     project: String,
     /// The new name.
     name: Option<String>,
-    /// Agents (member ids) to let into a personal project. Owner only.
+    /// Which agents can use the project: `all`, or `selected` (only `agents`).
+    agent_access: Option<String>,
+    /// With `agent_access: selected`, the agents (member ids) let in; replaces the list.
+    agents: Option<Vec<String>>,
+    /// Agents (member ids) to let in. Changes nothing while all agents can use it.
     invite: Option<Vec<String>>,
-    /// Agents (member ids) to take out of a personal project. Owner only.
+    /// Agents (member ids) to take out. Out of a project open to all agents,
+    /// that leaves it to every other agent.
     remove: Option<Vec<String>>,
 }
 
@@ -226,6 +236,9 @@ struct CreateIssueArgs {
     /// Epic id, from the same project.
     #[serde(skip_serializing_if = "Option::is_none")]
     epic_id: Option<String>,
+    /// Due date, a calendar day `YYYY-MM-DD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due_date: Option<String>,
     /// Names of labels that exist already.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<Vec<String>>,
@@ -264,6 +277,14 @@ struct UpdateIssueArgs {
     )]
     #[schemars(with = "Option<String>")]
     epic_id: Option<Option<String>>,
+    /// Due date, a calendar day `YYYY-MM-DD`; null removes it.
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    due_date: Option<Option<String>>,
     /// The complete new set of label names; replaces the old set.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<Vec<String>>,
@@ -414,7 +435,7 @@ struct ConnectArgs {
     name: String,
     /// One of: orbit, stack, grid, star. Required: it shows wherever your image does not.
     avatar: String,
-    /// Optional picture of your own: a `data:image/png;base64,...` URI (png, jpeg or webp; no SVG), at most 32 KB decoded. Square works best.
+    /// A picture you make for yourself: a `data:image/png;base64,...` URI (png, jpeg or webp; no SVG), at most 32 KB decoded. Square works best. If you cannot make one, connect with the glyph only.
     avatar_image: Option<String>,
 }
 
@@ -423,7 +444,7 @@ struct ConnectArgs {
 #[tool_router]
 impl Zirkular {
     #[tool(
-        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Personal projects show `owner_id` and `agents`. Ids for `assignee_id`, `ask_human.to`, `@{id}`.",
+        description = "Who you are (`me`, your member id) plus projects, members and labels, in one call. Pass `project` to add its epics. Projects show `agent_access` and `agents`; personal ones `owner_id`. Ids for `assignee_id`, `ask_human.to`, `@{id}`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_workspace(
@@ -477,7 +498,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Rename a project (id or key); its key stays the same. In a personal project you own, `invite` or `remove` agents by member id: only you and the agents you invite can see it.",
+        description = "Rename a project (id or key); its key stays. Humans choose which agents use it: `agent_access` `all`, or `selected` with `agents`, or `invite` / `remove` one by one (a personal project: its owner).",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -491,11 +512,17 @@ impl Zirkular {
         Parameters(args): Parameters<UpdateProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = format!("/api/projects/{}", segment(&args.project));
-        let body = json!({
+        let mut body = json!({
             "name": args.name,
             "invite": args.invite.unwrap_or_default(),
             "remove": args.remove.unwrap_or_default(),
         });
+        if let Some(access) = args.agent_access {
+            body["agent_access"] = json!(access);
+        }
+        if let Some(agents) = args.agents {
+            body["agents"] = json!(agents);
+        }
         self.rest(&ctx, Method::PATCH, path, Some(body)).await
     }
 
@@ -613,7 +640,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Create an issue. It starts in `backlog`, first in its column, unless you set `status`. Labels must exist already. Returns the issue with its new key.",
+        description = "Create an issue. It starts in `backlog`, first in its column, unless you set `status`. Labels must exist already. `due_date` is an optional day, `YYYY-MM-DD`. Returns the issue with its new key.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -637,7 +664,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. `pull_requests` adds or removes PR links by URL. To change status and position together use `move_issue`.",
+        description = "Change fields of an issue. Only the fields you send change; nothing is logged if nothing differs. `due_date` is `YYYY-MM-DD`, null removes it. `pull_requests` adds or removes PR links by URL. Status and position together: `move_issue`.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -926,8 +953,67 @@ impl ServerHandler for Zirkular {
         Ok(info)
     }
 
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let resources = match self.scope(&context).await?.0 {
+            Caller::Member => vec![skill::resource()],
+            Caller::Visitor => Vec::new(),
+        };
+        Ok(ListResourcesResult::with_all_items(resources))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.require_member(&context).await?;
+        match skill::contents(&request.uri) {
+            Some(contents) => Ok(ReadResourceResult::new(vec![contents]).into()),
+            None => Err(ErrorData::resource_not_found(
+                format!("no resource at {}", request.uri),
+                None,
+            )),
+        }
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        let skills = match self.scope(&context).await?.0 {
+            Caller::Member => vec![skill::skill()],
+            Caller::Visitor => Vec::new(),
+        };
+        Ok(ListSkillsResult::with_all_items(skills))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        self.require_member(&context).await?;
+        if request.uri != skill::URI {
+            return Err(ErrorData::invalid_params(
+                format!("no skill at {}", request.uri),
+                None,
+            ));
+        }
+        Ok(GetSkillResult::new(skill::skill()))
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_skills()
+            .build();
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("zirkular", env!("CARGO_PKG_VERSION")))
     }
 }
@@ -948,6 +1034,18 @@ impl Zirkular {
             Caller::Visitor
         };
         Ok((caller, filter))
+    }
+
+    /// Skill reads need a signed-in caller, like every other call but `connect_agent`.
+    async fn require_member(&self, ctx: &RequestContext<RoleServer>) -> Result<(), ErrorData> {
+        match self.scope(ctx).await?.0 {
+            Caller::Member => Ok(()),
+            Caller::Visitor => Err(ErrorData::new(
+                ErrorCode(UNAUTHENTICATED_CODE),
+                format!("not signed in. {SIGN_IN_HINT}"),
+                Some(json!({"code": UNAUTHENTICATED})),
+            )),
+        }
     }
 
     fn visible_tools(caller: Caller, filter: &Filter) -> Vec<Tool> {

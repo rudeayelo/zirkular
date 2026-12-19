@@ -1,7 +1,7 @@
 //! Before decisions (ZIR-34) a request was a question, a choice or an
 //! approval, and its answer a kind with an index or a text. The log keeps
 //! those events as written; these functions read them in today's shape, so old
-//! requests replay, migrate and render like new ones. Migration 0012 converts
+//! requests replay, migrate and render like new ones. Migration 0014 converts
 //! the stored rows with the same mapping, so replay and the rows agree.
 
 use serde_json::{Map, Value};

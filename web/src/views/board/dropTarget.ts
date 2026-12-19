@@ -22,12 +22,13 @@ export function neighborsAt(keys: string[], index: number, eligible: (key: strin
 export const CELL_ATTR = { status: 'status', field: 'setField', value: 'setValue' } as const
 export const LANE_FIELDS = ['epic_id', 'assignee_id'] as const
 
-type CellData = { status?: string; setField?: string; setValue?: string }
+type CellData = { status?: string; setField?: string; setValue?: string; project?: string }
 
 /** The drop a cell stands for, from its data attributes (`dataset`). */
 export function dropOnto(cell: CellData, at: Placement): Drop {
   const drop: Drop = { status: cell.status as Status, ...at }
   const field = LANE_FIELDS.find((f) => f === cell.setField)
   if (field) drop.lane = { [field]: cell.setValue || null }
+  if (cell.project) drop.project = cell.project
   return drop
 }

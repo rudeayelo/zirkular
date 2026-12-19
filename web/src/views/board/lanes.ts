@@ -1,12 +1,18 @@
 import type { Drop } from '../../replica/move'
+import { projectsPersonalFirst } from '../../replica/personal'
 import { projectEpics } from '../../replica/select'
 import type { Issue, Replica, Status } from '../../replica/types'
 
 export const BOARD_COLUMNS: Status[] = ['backlog', 'todo', 'in_progress', 'in_review', 'done']
 
 export const GROUPINGS = ['none', 'epic', 'assignee'] as const
-export type Grouping = (typeof GROUPINGS)[number]
-export const GROUPING_LABEL: Record<Grouping, string> = { none: 'None', epic: 'Epic', assignee: 'Assignee' }
+/** The rows of the all-projects page: a project's own page has no use for `project`, and that page no use for `epic`. */
+export const ALL_GROUPINGS = ['project', 'none', 'assignee'] as const
+export type Grouping = (typeof GROUPINGS)[number] | (typeof ALL_GROUPINGS)[number]
+export const GROUPING_LABEL: Record<Grouping, string> = { none: 'None', epic: 'Epic', assignee: 'Assignee', project: 'Project' }
+
+/** The scope of the all-projects page: its filters, and the Done and lane state of its board and list. */
+export const ALL_SCOPE = 'all'
 
 /** The lane of every issue when the board is not split. */
 export const ALL_LANE = '_all'
@@ -18,6 +24,8 @@ export type Lane = {
   label: string
   /** The member a lane stands for, to draw their avatar. `undefined` for epic lanes. */
   assignee?: string | null
+  /** The project a project lane stands for; a drop on it stays in that project. */
+  project?: string
   set: Drop['lane']
   match: (i: Issue) => boolean
 }
@@ -25,12 +33,21 @@ export type Lane = {
 /** On an epic page every issue has the same epic, so splitting by epic means nothing. */
 export const effectiveGrouping = (g: Grouping, onEpic: boolean): Grouping => (g === 'epic' && onEpic ? 'none' : g)
 
-export function laneDefs(r: Replica, projectId: string, issues: Issue[], by: Grouping): Lane[] {
+/** The lanes of a board: of one project, or with no `projectId` of every project `me` sees. */
+export function laneDefs(r: Replica, projectId: string | undefined, issues: Issue[], by: Grouping, me = ''): Lane[] {
   if (by === 'none') return [{ id: ALL_LANE, label: '', set: undefined, match: () => true }]
   let lanes: Lane[]
-  if (by === 'epic') {
+  if (by === 'project') {
+    lanes = projectsPersonalFirst(r, me).map((p) => ({
+      id: p.id,
+      label: p.name,
+      project: p.id,
+      set: undefined,
+      match: (i: Issue) => i.project_id === p.id,
+    }))
+  } else if (by === 'epic') {
     lanes = [
-      ...projectEpics(r, projectId).map((e) => ({
+      ...(projectId ? projectEpics(r, projectId) : []).map((e) => ({
         id: e.id,
         label: e.name,
         set: { epic_id: e.id },

@@ -19,6 +19,15 @@ describe('latestActivity', () => {
     expect(latestActivity(history, 'r1')).toEqual({ actor: 'tenex', at: 1000, what: 'commented' })
   })
 
+  it('names a due date change', () => {
+    const set = [ev(1, KIND.issueUpdated, { due_date: { from: null, to: '2026-12-24' } }, 'unai')]
+    const moved = [ev(1, KIND.issueUpdated, { due_date: { from: '2026-12-24', to: '2026-12-31' } }, 'unai')]
+    const removed = [ev(1, KIND.issueUpdated, { due_date: { from: '2026-12-24', to: null } }, 'unai')]
+    expect(latestActivity(set, 'r1')?.what).toBe('set the due date')
+    expect(latestActivity(moved, 'r1')?.what).toBe('changed the due date')
+    expect(latestActivity(removed, 'r1')?.what).toBe('removed the due date')
+  })
+
   it('is empty for an issue whose history has not loaded', () => {
     expect(latestActivity([], 'r1')).toBeNull()
   })

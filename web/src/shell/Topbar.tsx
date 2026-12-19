@@ -41,7 +41,7 @@ export function NewIssueButton({ iconOnly = false }: { /** On a phone, a bar tha
   )
 }
 
-/** Open the new-issue dialog, with a status when a board column asked for it. */
-export function requestNewIssue(status?: Status) {
-  useUi.getState().openNewIssue(status)
+/** Open the new-issue dialog, with a status when a board column asked for it and a project when a project lane did. */
+export function requestNewIssue(status?: Status, project?: string) {
+  useUi.getState().openNewIssue(status, project)
 }

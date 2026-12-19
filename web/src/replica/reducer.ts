@@ -1,6 +1,7 @@
 import { issueKeys } from './mentions'
 import {
   EMPTY_REPLICA,
+  type AgentAccess,
   type AgentRequest,
   type Answer,
   type AnswerDraft,
@@ -27,6 +28,7 @@ export const KIND = {
   projectRestored: 'project.restored',
   projectAgentInvited: 'project.agent_invited',
   projectAgentRemoved: 'project.agent_removed',
+  projectAgentAccess: 'project.agent_access',
   epicCreated: 'epic.created',
   epicUpdated: 'epic.updated',
   epicDeleted: 'epic.deleted',
@@ -110,7 +112,15 @@ function reduce(s: Replica, e: LogEvent): Replica {
         ...s,
         projects: {
           ...s.projects,
-          [p.id]: { id: p.id, key: p.key, name: p.name, next_number: 1, created_at: e.at, ...(p.owner_id ? { owner_id: p.owner_id } : {}) },
+          [p.id]: {
+            id: p.id,
+            key: p.key,
+            name: p.name,
+            next_number: 1,
+            created_at: e.at,
+            agent_access: p.owner_id ? 'selected' : 'all',
+            ...(p.owner_id ? { owner_id: p.owner_id } : {}),
+          },
         },
       }
     case KIND.projectUpdated: {
@@ -137,6 +147,14 @@ function reduce(s: Replica, e: LogEvent): Replica {
           ? had.includes(p.member) ? had : [...had, p.member]
           : had.filter((id) => id !== p.member)
       return { ...s, projects: { ...s.projects, [pr.id]: { ...pr, agents } } }
+    }
+    case KIND.projectAgentAccess: {
+      const pr = s.projects[p.id]
+      if (!pr) return s
+      const { agents: _list, ...rest } = pr
+      const access: AgentAccess = p.access
+      const next: Project = access === 'all' ? { ...rest, agent_access: access } : { ...rest, agent_access: access, agents: p.agents ?? [] }
+      return { ...s, projects: { ...s.projects, [pr.id]: next } }
     }
     case KIND.epicCreated:
       return { ...s, epics: { ...s.epics, [p.id]: { id: p.id, project_id: p.project_id, name: p.name, description: p.description ?? '', created_at: e.at } } }
@@ -198,6 +216,7 @@ function issueCreated(s: Replica, e: LogEvent): Replica {
     description: p.description ?? '',
     status: p.status,
     assignee_id: p.assignee_id ?? null,
+    due_date: p.due_date ?? null,
     labels: p.labels ?? [],
     pull_requests: [],
     rank: p.rank,
@@ -340,6 +359,7 @@ function onIssue(s: Replica, e: LogEvent): Replica {
       if (p.status && CLOSED.includes(p.status.to)) next.claim = null
       if (p.assignee) next.assignee_id = p.assignee.to
       if (p.epic) next.epic_id = p.epic.to
+      if (p.due_date) next.due_date = p.due_date.to
       if (p.labels) next.labels = p.labels.to
       if (p.pull_requests) next.pull_requests = p.pull_requests.to
       break

@@ -4,7 +4,7 @@ import { projectEpics, projectIssues } from '../replica/select'
 import { useReplica } from '../replica/store'
 import { NewIssueButton, Sep, Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
-import { PersonalHeaderPeople } from '../shell/personalProject'
+import { AllowedAgentsHeader } from '../shell/allowedAgents'
 import { ProjectIcon } from '../ui/ProjectIcon'
 import { Icon } from '../ui/icons'
 import { useUi } from '../ui/state'
@@ -46,7 +46,7 @@ export function Project() {
         <ProjectIcon id={project.id} size="sm" />
         {project.name}
       </Link>
-      <PersonalHeaderPeople project={project} />
+      <AllowedAgentsHeader project={project} />
       <Sep />
       <b>{epic.name}</b>
       {menuButton('Epic menu', (a) => openEpicMenu(epic.id, a, 'page'))}
@@ -57,7 +57,7 @@ export function Project() {
         <ProjectIcon id={project.id} size="sm" />
         <b>{project.name}</b>
       </span>
-      <PersonalHeaderPeople project={project} />
+      <AllowedAgentsHeader project={project} />
       {menuButton('Project menu', (a) => openProjectMenu(project.id, a))}
     </>
   )
@@ -85,11 +85,11 @@ export function Project() {
         </div>
         <div className="view-ctl">
           {epic && <EpicProgress issues={everyIssue} className="desktop-only" />}
-          <FilterButton projectId={project.id} onEpic={!!epic} />
+          <FilterButton scope={project.id} noEpics={!!epic} />
           <DisplayButton scope={scope} onEpic={!!epic} />
         </div>
       </div>
-      <FilterChips projectId={project.id} onEpic={!!epic} />
+      <FilterChips scope={project.id} noEpics={!!epic} />
     </>
   )
   const right = <NewIssueButton iconOnly />

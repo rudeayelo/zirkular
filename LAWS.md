@@ -65,10 +65,10 @@ Rules that no change may break. Each law has a property test in
     issue's history. A mention counts when the run's last text has it and the
     text before the run did not. Giving the command again writes nothing.
 15. **Personal projects.** Every member has exactly one personal project, which
-    is never deleted. Only its owner and the agents the owner invited see it or
-    anything in it: its events and everything built on them (stream, feed,
-    snapshot, inbox, search, mentions) never reach anyone else, and neither
-    assignees nor requests point at a stranger.
+    is never deleted. Its owner is the only human who sees it or anything in
+    it: its events and everything built on them (stream, feed, snapshot,
+    inbox, search, mentions) never reach another human, and neither assignees
+    nor requests point at one. Which agents see it is law 18.
 16. **Pull requests.** An issue lists each pull request link once, in its
     canonical spelling (`pull_request::normalize`), at most ten, in the order
     they were linked. Linking what is linked, or unlinking what is not, writes
@@ -86,7 +86,14 @@ Rules that no change may break. Each law has a property test in
     Restoring an issue is open to agents (law 7). Outside the window, for
     something that is not deleted, or when its project is gone, the restore
     is refused and writes nothing.
-18. **Decisions.** Every request is one decision: blocks to read, then one to
+18. **Agent access.** Every project is open to all agents or only to the
+    agents it lists; a shared project starts open, a personal one listing
+    none. Nothing of a project reaches an agent it is closed to, what it read
+    before included, except the `project.agent_removed` that took it out:
+    not in the stream, the feed or the snapshot, deleted projects too. No
+    active agent it is closed to is assigned, asked or holds a claim in it.
+    Humans see every shared project whatever its agents.
+19. **Decisions.** Every request is one decision: blocks to read, then one to
     four blocks to answer, an approval or a draft alone. Own words are always
     accepted instead of the controls; on an approval or a draft they travel
     as the note of an approve or a reject, and words alone are refused. A
@@ -94,10 +101,10 @@ Rules that no change may break. Each law has a property test in
     A request shows only attachments its asker uploaded, each as what it is
     (an image as an image, an HTML demo as a demo), and an attachment is
     visible to its uploader and to whoever may see an issue whose request
-    shows it (law 15), to nobody else. An HTML demo opens only through a
-    ticket given to someone who may see it, served from `/demo/` with a
-    sandbox CSP (scripts in an opaque origin, no network) and no cookie read
-    or set; on the app's origin HTML is only ever a download.
+    shows it (laws 15 and 18), to nobody else. An HTML demo opens only
+    through a ticket given to someone who may see it, served from `/demo/`
+    with a sandbox CSP (scripts in an opaque origin, no network) and no
+    cookie read or set; on the app's origin HTML is only ever a download.
 
 ## Reads that fold the log
 

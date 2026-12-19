@@ -1,6 +1,8 @@
 import { useRef } from 'react'
 import { isPersonal } from '../replica/personal'
 import { openPersonalMenu } from './personalProject'
+import { ALLOWED_AGENTS, choosesAgents, openAgentsMenu } from './allowedAgents'
+import { useSession } from '../session'
 import { Icon } from '../ui/icons'
 import { useReplica } from '../replica/store'
 import { openMenu } from '../ui/menu'
@@ -8,22 +10,24 @@ import { useUi } from '../ui/state'
 
 const RENAME = 'rename'
 const DELETE = 'delete'
+const AGENTS = 'agents'
 const FALLBACK_TITLE = 'Project'
 export const LONG_PRESS_MS = 500
 /** A finger that moves this far is scrolling, not pressing. */
 const PRESS_SLOP_PX = 8
 
-/** The menu of one project row: Rename and Delete project…, anchored at `anchor`. */
+/** The menu of one project row: Rename, Allowed agents for a human, and Delete project…, anchored at `anchor`. */
 export function openProjectMenu(id: string, anchor: Element) {
-  const personal = useReplica.getState().view.projects[id]
-  if (isPersonal(personal)) return openPersonalMenu(personal, anchor)
+  const project = useReplica.getState().view.projects[id]
+  if (isPersonal(project)) return openPersonalMenu(project, anchor)
   openMenu(anchor, {
     sig: 'project-' + id,
     kind: 'pick',
-    title: useReplica.getState().view.projects[id]?.name ?? FALLBACK_TITLE,
+    title: project?.name ?? FALLBACK_TITLE,
     search: false,
     items: [
       { id: RENAME, label: 'Rename', lead: <Icon name="pencil" size="sm" /> },
+      ...(project && choosesAgents(project, useSession.getState().member) ? [{ id: AGENTS, label: ALLOWED_AGENTS, lead: <Icon name="plug" size="sm" /> }] : []),
       {
         id: DELETE,
         label: 'Delete project…',
@@ -34,6 +38,8 @@ export function openProjectMenu(id: string, anchor: Element) {
     onPick: (item) => {
       const ui = useUi.getState()
       if (item === RENAME) ui.setRenaming(id)
+      // The menu closes right after this runs, and would close the picker with it.
+      else if (item === AGENTS) setTimeout(() => openAgentsMenu(id, anchor))
       else ui.setConfirmDelete(id)
     },
   })
