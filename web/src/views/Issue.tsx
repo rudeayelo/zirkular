@@ -9,6 +9,7 @@ import { Sep, Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
 import { copyText } from '../ui/clipboard'
 import { Icon, StatusIcon } from '../ui/icons'
+import { ProjectIcon } from '../ui/ProjectIcon'
 import { openMenu } from '../ui/menu'
 import { Av, AvLink, Mention, NameLink, useMember } from '../ui/people'
 import { plainText } from '../ui/plainText'
@@ -35,7 +36,6 @@ import { LabelChips, Rail } from './issue/Rail'
 import { DescriptionEdit, TitleEdit } from './IssueEdit'
 import { stopEditing } from '../editor/editing'
 import { useSession } from '../session'
-import { isPersonal } from '../replica/personal'
 import { openPasteRow, PullRequestsRail } from './pullRequests/PullRequests'
 import { describePullRequest } from './pullRequests/links'
 import { mentionsOf } from '../replica/relations'
@@ -425,7 +425,7 @@ export function Issue() {
   const paused = !!issue.paused_by
   const pause = () => void togglePause(issue.key)
   const remove = () => removeIssue(issue.key, navigate)
-  const projectIcon = <Icon name={isPersonal(project) ? 'lock' : 'box'} size="sm" />
+  const projectIcon = <ProjectIcon id={project.id} size="sm" />
   // `[project icon] Project › Epic › ZIR-26 Title ⋯`. A phone has no room for the epic and the title.
   const crumbs = (
     <>

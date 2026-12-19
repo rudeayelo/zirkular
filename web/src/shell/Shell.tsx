@@ -10,6 +10,7 @@ import { useUi } from '../ui/state'
 import { DeleteEpicHost, NewEpicHost } from './EpicUi'
 import { ConnectSheet } from './ConnectSheet'
 import { InviteDialog } from './InviteDialog'
+import { IconPickerHost } from './IconPicker'
 import { useDragAndDrop } from '../views/board/drag'
 import { useGlobalKeys } from './keys'
 import { NewIssue } from './NewIssue'
@@ -62,6 +63,7 @@ export function Shell() {
       {palette && <Palette />}
       {connect && <ConnectSheet />}
       <InviteDialog />
+      <IconPickerHost />
       <NewIssue />
       <NewProjectDialog />
       <DeleteProjectDialog />

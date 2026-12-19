@@ -5,6 +5,7 @@ import { useReplica } from '../replica/store'
 import { EMPTY_REPLICA, type LogEvent, type Member } from '../replica/types'
 import { useSession } from '../session'
 import { closeMenu, useMenu } from '../ui/menu'
+import { openIconPicker, useIconPicker } from './IconPicker'
 import { openPersonalMenu } from './personalProject'
 
 const anchor = {
@@ -59,6 +60,14 @@ describe('the menu of a personal project', () => {
     expect(useMenu.getState().menu!.selected()).toEqual([])
     pickRow('a1')
     expect(send).toHaveBeenCalledWith('pp', { invite: ['a1'] })
+  })
+
+  it('keeps its lock: no icon to change, and the icon picker does not open on it', () => {
+    openPersonalMenu(useReplica.getState().view.projects.pp!, anchor)
+    expect(useMenu.getState().menu!.items.map((i) => i.label)).not.toContain('Change icon…')
+    useMenu.setState({ menu: null, lastClosed: null })
+    openIconPicker('pp', anchor)
+    expect(useIconPicker.getState().open).toBeNull()
   })
 
   it('offers renaming only, to someone who is not the owner', () => {

@@ -6,6 +6,7 @@ import { NewIssueButton, Sep, Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
 import { AllowedAgentsHeader } from '../shell/allowedAgents'
 import { ProjectIcon } from '../ui/ProjectIcon'
+import { ProjectIconButton } from '../shell/IconPicker'
 import { Icon } from '../ui/icons'
 import { useUi } from '../ui/state'
 import { openNewEpic } from '../shell/epics'
@@ -54,7 +55,9 @@ export function Project() {
   ) : (
     <>
       <span className="crumb-proj">
-        <ProjectIcon id={project.id} size="sm" />
+        <ProjectIconButton id={project.id} className="crumb-ico">
+          <ProjectIcon id={project.id} size="sm" />
+        </ProjectIconButton>
         <b>{project.name}</b>
       </span>
       <AllowedAgentsHeader project={project} />

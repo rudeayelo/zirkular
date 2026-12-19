@@ -1126,3 +1126,28 @@ body.side-resizing,body.side-resizing *{cursor:col-resize!important;user-select:
 @media (max-width:760px){
   .side-handle,.side-drag-tip,.rail-expand{display:none!important}
 }
+
+/* Project icons: the button over a sidebar row's icon, the header's, and the picker */
+.row-ico{position:absolute;left:4px;top:0;bottom:0;margin:auto 0;width:28px;height:24px;border:0;border-radius:5px;background:none;padding:0;cursor:pointer;color:inherit}
+.row-ico:hover,.row-ico:focus-visible{background:var(--sel)}
+.nav-row:has(.row-ico:hover) .nav-item{background:var(--hover);color:var(--t1)}
+.app.rail .row-ico,.nav-row span.row-ico{display:none}
+@media (hover:none) and (pointer:coarse){.row-ico{display:none}}
+.crumb-ico{display:inline-grid;place-items:center;position:relative;z-index:1;width:24px;height:24px;margin:0 -3px 0 -5px;border:0;border-radius:5px;background:none;padding:0;color:inherit;cursor:pointer}
+button.crumb-ico:hover,button.crumb-ico:focus-visible{background:var(--hover)}
+span.crumb-ico{width:auto;height:auto;margin:0}
+.icon-pop{width:300px}
+.icon-search{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border:1px solid var(--line2);border-radius:8px;margin-bottom:8px;color:var(--t3)}
+.icon-search:focus-within{border-color:var(--t3)}
+.icon-search input{border:0;outline:0;flex:1;min-width:0;background:none;color:var(--t1);font:inherit}
+.icon-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:2px;max-height:196px;overflow:auto}
+.icon-cell{aspect-ratio:1;border:0;border-radius:7px;background:none;display:grid;place-items:center;cursor:pointer;color:var(--t2);padding:0}
+.icon-cell:hover,.icon-cell:focus-visible{background:var(--hover);color:var(--t1)}
+.icon-cell.sel{background:var(--ink);color:#fff}
+.icon-empty{grid-column:1/-1;text-align:center;color:var(--t3);padding:18px 0;font-size:var(--fs-sm)}
+.icon-foot{display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding:6px 4px 0;border-top:1px solid var(--line);font-size:var(--fs-xs);color:var(--t3)}
+.icon-foot button{border:0;background:none;cursor:pointer;color:var(--t2);display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 6px;border-radius:6px;font:inherit}
+.icon-foot button:hover{background:var(--hover);color:var(--t1)}
+.pop-sheet.icon-pop .icon-grid{grid-template-columns:repeat(6,1fr);max-height:300px;gap:4px}
+.pop-sheet.icon-pop .icon-search{height:40px}
+.pop-sheet.icon-pop .icon-foot button{height:40px;padding:0 12px}

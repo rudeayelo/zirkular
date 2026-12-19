@@ -51,7 +51,8 @@ export function PopoverButton({ icon, label, badge, title, children }: Props) {
   )
 }
 
-function Panel({ anchor, title, onClose, children }: { anchor: React.RefObject<HTMLButtonElement | null>; title: string; onClose: () => void; children: ReactNode }) {
+/** The panel of a popover: under `anchor`, or a bottom sheet on a phone. */
+export function Panel({ anchor, title, onClose, className, children }: { anchor: { current: Element | null }; className?: string; title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const sheet = isMobile()
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
@@ -91,7 +92,7 @@ function Panel({ anchor, title, onClose, children }: { anchor: React.RefObject<H
       {sheet && <div className="menu-scrim" />}
       <div
         ref={ref}
-        className={'pop' + (sheet ? ' pop-sheet' : '')}
+        className={'pop' + (className ? ' ' + className : '') + (sheet ? ' pop-sheet' : '')}
         role="dialog"
         aria-label={title}
         style={sheet ? undefined : { left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
