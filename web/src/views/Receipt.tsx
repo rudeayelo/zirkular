@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../ui/icons'
 import { reducedMotion } from '../ui/state'
 import { useAgentNames } from './inboxGroup/shared'
@@ -18,6 +18,12 @@ type ReceiptProps = {
   /** The receipt sits above a bundle, whose column is a little narrower. */
   grp?: boolean
   onUndo: () => void
+  /**
+   * The last instant at which Undo takes the answer back with nothing written. Past it the receipt
+   * says what went out but stops offering Undo: a click there could only reopen the request, which
+   * its asker reads as an answer and then as its Undo.
+   */
+  undoUntil: number
   /** The receipt folded away by itself. */
   onGone: () => void
 }
@@ -26,7 +32,7 @@ type ReceiptProps = {
  * One line above the request that came next: what you sent, who reads it, and Undo. It folds away
  * by itself after a few seconds; hovering it holds it.
  */
-export function Receipt({ summary, title, askers, many, grp, onUndo, onGone }: ReceiptProps) {
+export function Receipt({ summary, title, askers, many, grp, undoUntil, onUndo, onGone }: ReceiptProps) {
   const names = useAgentNames(askers)
   const root = useRef<HTMLDivElement>(null)
   const left = useRef(RECEIPT_MS)
@@ -35,6 +41,15 @@ export function Receipt({ summary, title, askers, many, grp, onUndo, onGone }: R
   const folding = useRef(false)
   const gone = useRef(onGone)
   gone.current = onGone
+  // Undo goes away when the window closes, even if a hover or a focus is holding the receipt up.
+  const [undoable, setUndoable] = useState(() => Date.now() < undoUntil)
+  useEffect(() => {
+    const left = undoUntil - Date.now()
+    setUndoable(left > 0)
+    if (left <= 0) return
+    const t = setTimeout(() => setUndoable(false), left)
+    return () => clearTimeout(t)
+  }, [undoUntil])
 
   const fold = () => {
     folding.current = true
@@ -76,7 +91,9 @@ export function Receipt({ summary, title, askers, many, grp, onUndo, onGone }: R
         <span className="rq-receipt-q">
           {title} · {names} reads {many ? 'them' : 'it'} on its next sync
         </span>
-        <button className="rq-receipt-undo" onClick={onUndo}>
+        {/* Past the window the receipt keeps its room so the row does not jump under the cursor that
+            was aiming at Undo: the space stays, the offer goes. */}
+        <button className="rq-receipt-undo" onClick={onUndo} style={undoable ? undefined : { visibility: 'hidden' }}>
           Undo
         </button>
       </div>
