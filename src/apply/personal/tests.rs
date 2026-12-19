@@ -112,6 +112,7 @@ fn a_personal_project_is_renamed_by_its_owner_and_never_deleted() {
         Command::UpdateProject {
             id: ana.id.clone(),
             name: Some("Notes".into()),
+            icon: None,
         },
         T0,
     )
@@ -161,6 +162,7 @@ fn someone_outside_gets_not_found_for_everything_in_a_personal_project() {
         Command::UpdateProject {
             id: project.id.clone(),
             name: Some("mine".into()),
+            icon: None,
         },
     ];
     for command in hidden {
@@ -216,7 +218,8 @@ fn only_the_owner_invites_and_only_agents() {
             &team.agent(),
             Command::UpdateProject {
                 id: project.id.clone(),
-                name: Some("Mine".into())
+                name: Some("Mine".into()),
+                icon: None
             },
             T0
         ),

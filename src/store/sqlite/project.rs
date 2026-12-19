@@ -130,6 +130,12 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
                     params![to, p.id],
                 )?;
             }
+            if let Some(Change { to, .. }) = p.icon {
+                conn.execute(
+                    "UPDATE projects SET icon = ?1 WHERE id = ?2",
+                    params![Some(to).filter(|icon| !icon.is_empty()), p.id],
+                )?;
+            }
         }
         // Like `issue.deleted`, for everything under the project. `involvement`
         // stays, for the same reason.
@@ -165,8 +171,8 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
             let p: ProjectRestored = serde_json::from_value(event.payload.clone())?;
             let project = &p.contents.project;
             conn.execute(
-                "INSERT INTO projects (id, key, name, next_number, created_at, owner_id, agents_restricted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO projects (id, key, name, next_number, created_at, owner_id, agents_restricted, icon)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     project.id,
                     project.key,
@@ -174,7 +180,8 @@ pub fn project(conn: &Connection, event: &Event) -> Result<()> {
                     project.next_number,
                     project.created_at,
                     project.owner_id,
-                    project.agent_access == AgentAccess::Selected
+                    project.agent_access == AgentAccess::Selected,
+                    project.icon
                 ],
             )?;
             conn.execute(

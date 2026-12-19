@@ -861,3 +861,43 @@ async fn taking_one_agent_out_of_an_open_project_leaves_it_to_all_the_others_at_
     let (status, body) = s.ana.patch(&issue, json!({"assignee_id": s.bo.id})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn a_shared_project_icon_is_set_over_rest_listed_and_survives_a_delete_and_restore() {
+    let s = shared().await;
+    let (status, body) = s.ana.patch(&s.path, json!({"icon": "house"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"]["icon"], "house");
+    // Everyone sees it, an agent too.
+    assert_eq!(listed(&s.bo, &s.path).await.unwrap()["icon"], "house");
+    assert_eq!(listed(&s.cy, &s.path).await.unwrap()["icon"], "house");
+
+    let (status, body) = s.ana.patch(&s.path, json!({"icon": "unicorn"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(error_code(&body), "invalid");
+    assert!(body["error"]["message"].as_str().unwrap().contains("house"));
+    assert_eq!(listed(&s.ana, &s.path).await.unwrap()["icon"], "house");
+
+    let (status, _) = s.ana.call("DELETE", &s.path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = s
+        .ana
+        .call("POST", &format!("{}/restore", s.path), None)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(listed(&s.ana, &s.path).await.unwrap()["icon"], "house");
+
+    let (status, body) = s.ana.patch(&s.path, json!({"icon": ""})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(listed(&s.ana, &s.path).await.unwrap().get("icon").is_none());
+}
+
+#[tokio::test]
+async fn a_personal_project_icon_is_refused_over_rest_and_the_lock_stays() {
+    let w = world().await;
+    let path = format!("/api/projects/{}", w.project);
+    let (status, body) = w.ana.patch(&path, json!({"icon": "rocket"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(error_code(&body), "unprocessable");
+    assert!(personal(&w.ana).await.get("icon").is_none());
+}

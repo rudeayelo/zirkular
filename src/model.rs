@@ -17,6 +17,68 @@ pub const SYSTEM_ACTOR: &str = "system";
 /// The avatar glyphs an agent can pick: the keys of the prototype's `GLYPHS`.
 pub const GLYPHS: [&str; 4] = ["orbit", "stack", "grid", "star"];
 
+/// The icons a shared project can wear, Lucide names. Mirrored in
+/// `web/src/ui/projectIcons.ts`; a web test fails when the two differ.
+/// A project with none shows the box, which is also the first of them.
+pub const PROJECT_ICONS: [&str; 56] = [
+    "box",
+    "rocket",
+    "house",
+    "wrench",
+    "sparkles",
+    "flask-conical",
+    "book-open",
+    "briefcase",
+    "building-2",
+    "calendar",
+    "camera",
+    "car",
+    "cloud",
+    "code",
+    "cpu",
+    "database",
+    "dumbbell",
+    "flag",
+    "folder",
+    "gamepad-2",
+    "globe",
+    "graduation-cap",
+    "heart",
+    "image",
+    "key",
+    "lamp",
+    "landmark",
+    "leaf",
+    "lightbulb",
+    "map",
+    "megaphone",
+    "music",
+    "package",
+    "palette",
+    "pen-tool",
+    "plane",
+    "puzzle",
+    "shield",
+    "shopping-cart",
+    "smartphone",
+    "star",
+    "sun",
+    "target",
+    "terminal",
+    "trophy",
+    "truck",
+    "utensils",
+    "wallet",
+    "zap",
+    "bike",
+    "coffee",
+    "paw-print",
+    "shirt",
+    "sofa",
+    "tree-pine",
+    "wifi",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -80,6 +142,10 @@ pub struct Project {
     /// they came. Empty when it is `all`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<MemberId>,
+    /// One of `PROJECT_ICONS`. Absent: the box. A personal project has none,
+    /// it always shows the lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Which agents can use a project. A shared project starts open to all of
@@ -924,6 +990,8 @@ pub enum Command {
     UpdateProject {
         id: ProjectId,
         name: Option<String>,
+        /// One of `PROJECT_ICONS`; empty puts the default back.
+        icon: Option<String>,
     },
     /// Let an agent into a project only selected agents can use: it sees the
     /// project and can be assigned its issues. In a project open to all

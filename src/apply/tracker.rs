@@ -11,7 +11,7 @@ use crate::events::{
 };
 use crate::model::{
     sorted_labels, Complexity, Epic, EpicId, Issue, IssueDraft, IssuePatch, Kind, LaneEntry,
-    MemberId, NewEvent, Project, Status,
+    MemberId, NewEvent, Project, Status, PROJECT_ICONS,
 };
 use crate::store::{IssueFilter, Tx};
 use crate::{pull_request, rank};
@@ -40,6 +40,27 @@ fn name_field(value: &str, field: &str) -> Result<String> {
         )));
     }
     Ok(value)
+}
+
+/// A project's icon: a name from `PROJECT_ICONS`, or empty for the default.
+/// A personal project always shows its lock, so it takes none, not even "empty".
+fn icon_field(project: &Project, value: &str) -> Result<String> {
+    if project.owner_id.is_some() {
+        return Err(Error::Unprocessable(
+            "A personal project keeps its lock: its icon cannot be changed. \
+Set the icon of a shared project instead."
+                .into(),
+        ));
+    }
+    let value = value.trim();
+    if !value.is_empty() && !PROJECT_ICONS.contains(&value) {
+        return Err(Error::Invalid(format!(
+            "icon `{value}` is not one of the project icons. Use one of: {}. \
+An empty icon puts the default box back.",
+            PROJECT_ICONS.join(", ")
+        )));
+    }
+    Ok(value.to_string())
 }
 
 /// An epic's description: trimmed, may be empty.
@@ -151,18 +172,27 @@ pub(super) fn update_project(
     now: i64,
     id: &str,
     name: Option<&str>,
+    icon: Option<&str>,
 ) -> Result<Decision> {
     let project = find_project(tx, id)?;
     let name = match name {
         Some(name) => changed(&project.name, name_field(name, "name")?),
         None => None,
     };
-    if name.is_none() {
+    let icon = match icon {
+        Some(icon) => changed(
+            project.icon.as_deref().unwrap_or_default(),
+            icon_field(&project, icon)?,
+        ),
+        None => None,
+    };
+    if name.is_none() && icon.is_none() {
         return Ok(Decision::default());
     }
     let payload = ProjectUpdated {
         id: project.id,
         name,
+        icon,
     };
     Ok(Decision {
         events: vec![who.event(now, events::PROJECT_UPDATED, &payload)?],
@@ -930,6 +960,7 @@ mod tests {
             Command::UpdateProject {
                 id: id.clone(),
                 name: Some("Zirkular v2".into()),
+                icon: None,
             },
         )
         .unwrap();
@@ -947,6 +978,7 @@ mod tests {
             Command::UpdateProject {
                 id,
                 name: Some("Zirkular v2".into()),
+                icon: None,
             },
         )
         .unwrap();
@@ -963,6 +995,7 @@ mod tests {
             Command::UpdateProject {
                 id: "nope".into(),
                 name: Some("X".into()),
+                icon: None,
             },
         );
         assert_eq!(result.unwrap_err(), "not_found");

@@ -29,7 +29,7 @@ use zirkular::model::{
     Actor, AgentAccess, AnswerDraft, Block, BlockValue, Code, CodeKind, Command, Event, InboxMark,
     InboxRow, Issue, IssueDraft, IssuePatch, Kind, LinkKind, LinkRef, Member, PendingFile,
     Platform, Project, Relation, Request, RequestState, Resolution, Status, DEFAULT_CLAIM_TTL_SECS,
-    GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS,
+    GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS, PROJECT_ICONS,
 };
 use zirkular::store::{Snapshot, SqliteStore, Store};
 use zirkular::Error;
@@ -123,6 +123,7 @@ enum CommandSpec {
     UpdateProject {
         project: usize,
         name: Option<String>,
+        icon: Option<String>,
     },
     DeleteProject {
         project: usize,
@@ -500,6 +501,15 @@ fn project_key() -> impl Strategy<Value = String> {
     ]
 }
 
+/// A project icon: a real one, empty (the default), or one that does not exist.
+fn project_icon() -> impl Strategy<Value = String> {
+    prop_oneof![
+        6 => prop::sample::select(PROJECT_ICONS.to_vec()).prop_map(String::from),
+        1 => Just(String::new()),
+        1 => Just("unicorn".to_string()),
+    ]
+}
+
 fn label_name() -> impl Strategy<Value = String> {
     prop::sample::select(vec!["bug", "Bug", "feature", "docs", "Docs", "ux", "  "])
         .prop_map(String::from)
@@ -593,8 +603,8 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
                 image
             }),
         3 => (project_key(), title()).prop_map(|(key, name)| CommandSpec::CreateProject { key, name }),
-        1 => (index(), prop::option::of(text()))
-            .prop_map(|(project, name)| CommandSpec::UpdateProject { project, name }),
+        1 => (index(), prop::option::of(text()), prop::option::of(project_icon()))
+            .prop_map(|(project, name, icon)| CommandSpec::UpdateProject { project, name, icon }),
         1 => index().prop_map(|project| CommandSpec::DeleteProject { project }),
         3 => (index(), index()).prop_map(|(project, member)| CommandSpec::InviteAgent { project, member }),
         1 => (index(), index()).prop_map(|(project, member)| CommandSpec::RemoveAgent { project, member }),
@@ -1044,9 +1054,14 @@ impl CommandSpec {
                 key: key.clone(),
                 name: name.clone(),
             },
-            CommandSpec::UpdateProject { project: p, name } => Command::UpdateProject {
+            CommandSpec::UpdateProject {
+                project: p,
+                name,
+                icon,
+            } => Command::UpdateProject {
                 id: project(*p),
                 name: name.clone(),
+                icon: icon.clone(),
             },
             CommandSpec::DeleteProject { project: p } => Command::DeleteProject { id: project(*p) },
             CommandSpec::InviteAgent {
@@ -3198,6 +3213,7 @@ proptest! {
             prop_assert_eq!(owned, 1, "{} has {} personal projects", member.name, owned);
         }
         for project in world.projects.iter().filter(|p| p.owner_id.is_some()) {
+            prop_assert!(project.icon.is_none(), "personal project {} has an icon", project.key);
             prop_assert!(
                 !events.iter().any(|e| e.kind == events::PROJECT_DELETED && e.payload["id"] == project.id.as_str()),
                 "personal project {} was deleted", project.key

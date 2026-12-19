@@ -171,6 +171,8 @@ async fn create_project(
 #[serde(deny_unknown_fields)]
 struct Renamed {
     name: Option<String>,
+    /// A shared project's icon, one of the project icons; empty puts the default back.
+    icon: Option<String>,
     /// Which agents can use the project: `all`, or `selected` with `agents`.
     agent_access: Option<AgentAccess>,
     /// With `agent_access: selected`, the agents let in (member ids).
@@ -191,6 +193,7 @@ async fn update_project(
 ) -> Result<Json<Value>> {
     let Renamed {
         name,
+        icon,
         agent_access,
         agents,
         invite,
@@ -206,8 +209,9 @@ async fn update_project(
         }
     };
     // A request that only changes agents is not a rename: it must not be refused as one.
-    let only_agents =
-        name.is_none() && !(access.is_none() && invite.is_empty() && remove.is_empty());
+    let only_agents = name.is_none()
+        && icon.is_none()
+        && !(access.is_none() && invite.is_empty() && remove.is_empty());
     let mut events = if only_agents {
         Vec::new()
     } else {
@@ -217,6 +221,7 @@ async fn update_project(
                 Command::UpdateProject {
                     id: id.clone(),
                     name,
+                    icon,
                 },
             )
             .await?
