@@ -28,7 +28,7 @@ export function ChoiceCtl({ b, flow, keys = true }: { b: B<'choice'>; flow: Flow
   return (
     <div className="rq-opts" role="radiogroup" aria-label={b.label ?? flow.r.title}>
       {ordered(b.options).map((o, i) => (
-        <button key={o.id} role="radio" aria-checked={sel === o.id} className={'rq-opt' + (sel === o.id ? ' on' : '') + (flow.sent && sel === o.id ? ' sent' : '')} onClick={() => flow.pick(i)}>
+        <button key={o.id} role="radio" aria-checked={sel === o.id} className={'rq-opt' + (sel === o.id ? ' on' : '') + (flow.sent && sel === o.id ? ' sent' : '')} onClick={() => flow.pickIn(b, i)}>
           {flow.sent && sel === o.id ? <Icon name="check" size="sm" className="rq-sent-ck" /> : keys ? <Key n={i} /> : <span className="rq-radio" />}
           <span className="rq-opt-body">
             <span className="rq-opt-label">
@@ -54,7 +54,7 @@ export function MultiCtl({ b, flow, keys = true }: { b: B<'multi'>; flow: Flow; 
       {ordered(b.options).map((o, i) => {
         const on = ids.includes(o.id)
         return (
-          <button key={o.id} role="checkbox" aria-checked={on} disabled={!on && full} className={'rq-opt multi' + (on ? ' on' : '')} onClick={() => flow.pick(i)}>
+          <button key={o.id} role="checkbox" aria-checked={on} disabled={!on && full} className={'rq-opt multi' + (on ? ' on' : '')} onClick={() => flow.pickIn(b, i)}>
             <span className="rq-check">{on && <Icon name="check" size="sm" />}</span>
             <span className="rq-opt-body">
               <span className="rq-opt-label">
@@ -201,7 +201,7 @@ export function VariantsCtl({ b, flow, onOpen, layout = 'grid', keys = true }: {
     <div className={'rq-variants ' + layout} role="radiogroup" aria-label={b.label ?? flow.r.title}>
       {ordered(b.options).map((o, i) => (
         <div key={o.id} className={'rq-variant' + (sel === o.id ? ' on' : '')}>
-          <button className="rq-variant-pick" role="radio" aria-checked={sel === o.id} onClick={() => flow.pick(i)}>
+          <button className="rq-variant-pick" role="radio" aria-checked={sel === o.id} onClick={() => flow.pickIn(b, i)}>
             {(o.image || o.demo) && (
               <span className={'rq-variant-media' + (o.demo && !o.image ? ' demo ' + (o.frame ?? 'desktop') : '')}>
                 {o.image ? <Img attachment={o.image} alt={o.label} /> : <DemoFrame attachment={o.demo!} title={o.label} frame={o.frame ?? 'desktop'} live={false} />}
@@ -407,24 +407,29 @@ export function Primary({ flow, compact }: { flow: Flow; compact?: boolean }) {
   return <SendButton flow={flow} />
 }
 
-/** Every answer block in order, with its label. A plain approval has no control: its buttons are the answer. */
+/**
+ * Every answer block in order, with its label. A plain approval has no control: its buttons are the answer.
+ * Only the block the keys write into paints its 1–9; the others are a plain list, and touching one moves them.
+ */
 export function Controls({ flow, onOpenOption, variantLayout, keys = true }: { flow: Flow; onOpenOption?: (id: string) => void; variantLayout?: VariantLayout; keys?: boolean }) {
   const words = !!flow.draft.words.trim()
   return (
     <div className={'rq-controls' + (words && !approvalOf(flow.r) ? ' dim' : '')}>
       {answerBlocks(flow.r).map((b) => {
         if (b.type === 'approval') return null
+        const on = b.id === flow.keyed?.id
+        const k = keys && on
         const body =
           b.type === 'choice' ? (
-            <ChoiceCtl b={b} flow={flow} keys={keys} />
+            <ChoiceCtl b={b} flow={flow} keys={k} />
           ) : b.type === 'multi' ? (
-            <MultiCtl b={b} flow={flow} keys={keys} />
+            <MultiCtl b={b} flow={flow} keys={k} />
           ) : b.type === 'number' ? (
             <NumberCtl b={b} flow={flow} />
           ) : b.type === 'range' ? (
             <RangeCtl b={b} flow={flow} />
           ) : b.type === 'variants' ? (
-            <VariantsCtl b={b} flow={flow} onOpen={onOpenOption} layout={variantLayout} keys={keys} />
+            <VariantsCtl b={b} flow={flow} onOpen={onOpenOption} layout={variantLayout} keys={k} />
           ) : b.type === 'free_text' ? (
             <TextCtl b={b} flow={flow} />
           ) : (
@@ -432,7 +437,7 @@ export function Controls({ flow, onOpenOption, variantLayout, keys = true }: { f
           )
         const label = b.type !== 'draft' ? b.label : undefined
         return (
-          <section key={b.id} className={'rq-block ' + b.type}>
+          <section key={b.id} className={'rq-block ' + b.type} onPointerEnter={() => flow.touch(b.id)} onFocus={() => flow.touch(b.id)}>
             {label && <h3 className="rq-block-label">{label}</h3>}
             {body}
           </section>

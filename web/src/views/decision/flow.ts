@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentRequest, AnswerDraft, BlockValue } from '../../replica/types'
 import { keyGuard } from '../keyGuard'
-import { answerBlocks, approvalOf, keyedBlock, ordered, sendsOnPick } from './blocks'
+import { answerBlocks, approvalOf, keyTarget, ordered, sendsOnPick, type Keyed } from './blocks'
 import { blockers, forgetDraft, initialDraft, payloadOf, recalledDraft, rememberDraft, type Draft } from './draft'
 
 export type Flow = {
@@ -14,8 +14,14 @@ export type Flow = {
   send: (override?: Record<string, BlockValue>) => void
   /** Approve or reject the approval or draft, with the own words as its note. */
   decide: (approved: boolean) => void
-  /** Picks option n (0-based, recommended first) of the keyed block: toggles a multi, sends a lone choice. */
+  /** The block the keys 1–9 write into right now: the one in front of you. */
+  keyed: Keyed | undefined
+  /** The human is on this block: the focus, the mouse over it, a click inside it. The keys follow it. */
+  touch: (id: string) => void
+  /** Picks option n (0-based, recommended first) of the block the keys write into: toggles a multi, sends a lone choice. */
   pick: (n: number) => void
+  /** Picks option n of this block, which then is the block the keys write into: what a click inside a control does. */
+  pickIn: (b: Keyed, n: number) => void
   wordsRef: React.RefObject<HTMLTextAreaElement | null>
   openWords: () => void
   wordsOpen: boolean
@@ -44,6 +50,10 @@ export function useFlow(r: AgentRequest, sendTo: (r: AgentRequest, body: AnswerD
   const set = useCallback((id: string, v: BlockValue | undefined) => setDraft((d) => ({ ...d, values: { ...d.values, [id]: v } })), [])
   const setWords = useCallback((words: string) => setDraft((d) => ({ ...d, words })), [])
   const missing = blockers(r, draft)
+  // Which block the keys write into: the one touched last, else the first still unanswered. See keyTarget.
+  const [active, setActive] = useState<string | null>(null)
+  const touch = useCallback((id: string) => setActive((cur) => (cur === id ? cur : id)), [])
+  const keyed = keyTarget(r, active, missing)
 
   const send = (override?: Record<string, BlockValue>) => {
     const d = override ? { ...draft, values: { ...draft.values, ...override } } : draft
@@ -56,10 +66,15 @@ export function useFlow(r: AgentRequest, sendTo: (r: AgentRequest, body: AnswerD
     deliver(r, payloadOf(r, draft, approved), approved)
   }
 
-  const pick = (n: number) => {
-    const b = keyedBlock(r)
-    const o = b && ordered(b.options)[n]
-    if (!b || !o) return
+  const pickIn = (b: Keyed, n: number) => {
+    // A pick inside a control is being on its block: the keys come with the click.
+    setActive(b.id)
+    setPick(b, n)
+  }
+
+  const setPick = (b: Keyed, n: number) => {
+    const o = ordered(b.options)[n]
+    if (!o) return
     if (b.type === 'multi') {
       const cur = draft.values[b.id]
       const ids = cur?.type === 'multi' ? cur.options : []
@@ -72,12 +87,20 @@ export function useFlow(r: AgentRequest, sendTo: (r: AgentRequest, body: AnswerD
     }
   }
 
+  const pick = (n: number) => {
+    if (!keyed) return
+    // Answering with a key is not being on the block: a lone answer lets the keys move on to the
+    // question still missing one, the one in front of you next. A multi takes several picks.
+    if (keyed.type === 'multi') setActive(keyed.id)
+    setPick(keyed, n)
+  }
+
   const openWords = () => {
     setWordsOpen(true)
     requestAnimationFrame(() => wordsRef.current?.focus())
   }
 
-  return { r, draft, set, setWords, missing, send, decide, pick, wordsRef, openWords, wordsOpen: wordsOpen || !!draft.words, sent }
+  return { r, draft, set, setWords, missing, send, decide, keyed, touch, pick, pickIn, wordsRef, openWords, wordsOpen: wordsOpen || !!draft.words, sent }
 }
 
 export const typing = (t: EventTarget | null) => {
@@ -92,8 +115,9 @@ export const FLOW_KEY = { words: 'w', view: 'f', approve: 'a', reject: 'x' } as 
 export const takesApproveKeys = (r: AgentRequest) => answerBlocks(r)[0]?.type === 'approval'
 
 /**
- * 1–9 pick, ⌘↵ sends (or approves, with the own words as the note), W opens own words,
- * F opens the viewer, A approves and X rejects a plain approval. Inside a field only ⌘↵ and Esc count.
+ * 1–9 pick in the block in front of you, ⌘↵ sends (or approves, with the own words as the note),
+ * W opens own words, F opens the viewer, A approves and X rejects a plain approval.
+ * Inside a field only ⌘↵ and Esc count.
  */
 export function useFlowKeys(flow: Flow, opts: { enabled?: boolean; onView?: () => void }) {
   const ref = useRef({ flow, opts })
@@ -117,7 +141,7 @@ export function useFlowKeys(flow: Flow, opts: { enabled?: boolean; onView?: () =
       // A held key, or a second press right after focus moved on its own, must not answer the next question.
       if (keyGuard.blocked(Date.now(), e.repeat)) return
       const k = e.key.toLowerCase()
-      if (/^[1-9]$/.test(k) && keyedBlock(f.r)) {
+      if (/^[1-9]$/.test(k) && f.keyed) {
         e.preventDefault()
         f.pick(Number(k) - 1)
       } else if (k === FLOW_KEY.words) {
