@@ -371,20 +371,40 @@ class ZkWaitTests(unittest.TestCase):
                         [expected, "next: act, then run zk-wait again"],
                     )
 
+    def test_answers_read_as_what_the_person_typed(self):
+        cases = [
+            ({"values": {"b": {"type": "multi", "options": ["1", "2"], "labels": ["A", "B"]}}}, "picked A, B"),
+            ({"values": {"b": {"type": "range", "min": 10, "max": 30}}}, "10–30"),
+            ({"values": {"b": {"type": "number", "value": 45}}}, "45"),
+            ({"values": {"b": {"type": "approval", "approved": False, "note": "too risky"}}}, "rejected — too risky"),
+            ({"values": {"b": {"type": "draft", "approved": True, "changed": True}}}, "approved with edits"),
+            ({"values": {"b": {"type": "free_text", "text": "Use the second"}}}, '"Use the second"'),
+            ({"words": "Neither, ship Friday"}, '"Neither, ship Friday"'),
+        ]
+        for i, (payload, said) in enumerate(cases):
+            with self.subTest(said), FakeZirkular() as server:
+                cursor = self.cursor_path("typed%d" % i)
+                proc = self.spawn(server, session="typed%d" % i, cursor=cursor, timeout=3)
+                self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
+                server.answer_request("ZIR-4", "u_unai", "r_1", payload)
+                code, out, err = self.finish(proc)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out.splitlines()[0], "ZIR-4 · request r_1 answered: " + said)
+
     def test_request_answer_mention_and_assignment_digests(self):
         with FakeZirkular() as server:
             cursor = self.cursor_path("req")
             proc = self.spawn(server, session="req", cursor=cursor, timeout=3)
             self.assertTrue(wait_until(lambda: os.path.exists(cursor)))
             server.answer_request(
-                "ZIR-4", "u_unai", "r_12", {"kind": "choose", "label": "Waiting"}
+                "ZIR-4", "u_unai", "r_12", {"values": {"s": {"type": "choice", "option": "1", "label": "Waiting"}}}
             )
             code, out, err = self.finish(proc)
             self.assertEqual(code, 0, err)
             self.assertEqual(
                 out.strip().splitlines(),
                 [
-                    'ZIR-4 · request r_12 answered: "Waiting"',
+                    'ZIR-4 · request r_12 answered: picked Waiting',
                     "next: act, then run zk-wait again",
                 ],
             )

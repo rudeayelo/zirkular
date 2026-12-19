@@ -1,8 +1,16 @@
-import type { AgentRequest, AnswerDraft } from '../../replica/types'
+import type { AgentRequest, AnswerDraft, App } from '../../replica/types'
 import { answerBlocks, sendsOnPick } from '../decision/blocks'
 
 export const isOpen = (r: AgentRequest) => r.state === 'pending'
 export const openOf = (rs: AgentRequest[]) => rs.filter(isOpen)
+
+/** The app every open request is about, when they all name the same one. */
+export function sharedApp(rs: AgentRequest[]): App | null {
+  const open = openOf(rs)
+  const first = open[0]?.app
+  if (!first || !open.every((r) => r.app?.domain === first.domain)) return null
+  return first
+}
 
 /** What the pips line says: how many are still open. */
 export const openLabel = (rs: AgentRequest[]) => {

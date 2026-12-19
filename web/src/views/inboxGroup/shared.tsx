@@ -11,7 +11,9 @@ import { showToast } from '../../ui/toast'
 import { keyGuard } from '../keyGuard'
 import { answeredCount, askers, type InboxEntry } from '../requestGroups'
 import { sendAnswer } from '../decision/send'
-import { acceptLabel, openLabel, openOf, pickAnswer, recommendedPicks } from './groupModel'
+import { appName } from '../decision/kind'
+import { AppLogo } from '../decision/parts'
+import { acceptLabel, openLabel, openOf, pickAnswer, recommendedPicks, sharedApp } from './groupModel'
 
 export type Group = Extract<InboxEntry, { kind: 'group' }>
 
@@ -43,6 +45,7 @@ export function GroupRow({ g, on, done, leaving }: { g: Group; on: boolean; done
   const first = useMember(from[0])
   const second = useMember(from[1])
   const names = useAgentNames(from)
+  const app = sharedApp(g.requests)
   const newest = Math.max(...g.requests.map((r) => (done ? (r.answer?.at ?? r.created_at) : r.created_at)))
   return (
     <div className="ib-group" data-item={g.id} aria-hidden={leaving || undefined}>
@@ -58,6 +61,7 @@ export function GroupRow({ g, on, done, leaving }: { g: Group; on: boolean; done
         <div style={{ minWidth: 0 }}>
           <div className="ib-l1">
             <b>{names}</b>
+            {app && <AppLogo app={app} size={16} />}
             <span>{requestsLabel(g.requests.length)}</span>
             <span className="time" data-tip={abs(newest)}>
               {rel(newest)}
@@ -81,6 +85,7 @@ export function GroupHead({ g }: { g: Group }) {
   const epic = useReplica((s) => (issue?.epic_id ? s.view.epics[issue.epic_id] : undefined))
   const rs = g.requests
   const ids = askers(rs)
+  const app = sharedApp(rs)
   const newest = Math.max(...rs.map((r) => r.created_at))
   return (
     <>
@@ -95,6 +100,12 @@ export function GroupHead({ g }: { g: Group }) {
           ))}{' '}
           {ids.length > 1 ? 'have' : 'has'} {requestsLabel(rs.length)}
         </span>
+        {app && (
+          <span className="rq-app" title={app.domain}>
+            <AppLogo app={app} size={18} />
+            <span>{appName(app)}</span>
+          </span>
+        )}
         <span className="time" data-tip={abs(newest)}>
           {relLong(newest)}
         </span>

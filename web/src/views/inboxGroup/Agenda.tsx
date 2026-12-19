@@ -5,6 +5,7 @@ import { usePhone } from '../../ui/state'
 import { keyedBlock } from '../decision/blocks'
 import { DecisionBody } from '../decision/Detail'
 import { kindOf } from '../decision/kind'
+import { AppLogo } from '../decision/parts'
 import { keyGuard } from '../keyGuard'
 import { answerNote, answerSummary, askers } from '../requestGroups'
 import { AnswerText } from '../requests'
@@ -140,7 +141,10 @@ function Line({
         <Pips rs={[r]} />
         <Icon name={kindOf(r).icon} size="sm" className="ag-type" />
         <span className="ag-main">
-          <span className="ag-q">{r.title}</span>
+          <span className="ag-title">
+            <span className="ag-q">{r.title}</span>
+            {r.app && <AppLogo app={r.app} size={16} />}
+          </span>
           {!on && (done ? <Answer r={r} undoable={undoable} onUndo={onUndo} /> : rec && <Recommended label={rec} />)}
         </span>
       </button>

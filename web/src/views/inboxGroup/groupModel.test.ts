@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRequest, Block } from '../../replica/types'
-import { acceptLabel, neighbour, nextOpenId, openLabel, pickAnswer, recommendedPicks } from './groupModel'
+import { acceptLabel, neighbour, nextOpenId, openLabel, pickAnswer, recommendedPicks, sharedApp } from './groupModel'
 
 const question: Block[] = [{ type: 'free_text', id: 'free_text' }]
 const req = (id: string, over: Partial<AgentRequest> = {}): AgentRequest => ({
@@ -69,5 +69,18 @@ describe('neighbour', () => {
   it('starts at the nearest end when nothing is active', () => {
     expect(neighbour(ids, null, 1)).toBe('a')
     expect(neighbour(ids, null, -1)).toBe('c')
+  })
+})
+
+describe('sharedApp', () => {
+  const gh = { domain: 'github.com', name: 'GitHub' }
+  it('is the app every open request names, and nothing when they differ or one has none', () => {
+    expect(sharedApp([req('a', { app: gh }), req('b', { app: { ...gh } })])).toEqual(gh)
+    expect(sharedApp([req('a', { app: gh }), req('b', { app: { domain: 'mail.google.com' } })])).toBeNull()
+    expect(sharedApp([req('a', { app: gh }), req('b')])).toBeNull()
+  })
+  it('looks at the open requests only', () => {
+    expect(sharedApp([req('a', { app: gh }), done(req('b', { app: { domain: 'mail.google.com' } }))])).toEqual(gh)
+    expect(sharedApp([done(req('a', { app: gh }))])).toBeNull()
   })
 })
