@@ -15,7 +15,7 @@ import { Detail, Row } from './decision/Detail'
 import { sendAnswer } from './decision/send'
 import { AgendaDetail } from './inboxGroup/Agenda'
 import { GroupRow } from './inboxGroup/shared'
-import { answerLine, nextEntryId, takeBack, type SentAnswer } from './inboxReceipt'
+import { answerLine, nextEntryId, takeBack, undoableUntil, type SentAnswer } from './inboxReceipt'
 import { keyGuard } from './keyGuard'
 import { Receipt } from './Receipt'
 import { answeredCount, askers, entryFor, groupInbox, splitAnswered, type InboxEntry } from './requestGroups'
@@ -236,6 +236,7 @@ export function Decisions() {
         askers={closed.askers}
         many={closed.many}
         grp={view?.kind === 'group'}
+        undoUntil={undoableUntil(closed.answers)}
         onUndo={undo}
         onGone={() => setClosed(null)}
       />
