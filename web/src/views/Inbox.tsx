@@ -12,9 +12,10 @@ import { useNow } from '../ui/time'
 import { Detail, Row } from './decision/Detail'
 import { AgendaDetail } from './inboxGroup/Agenda'
 import { GroupRow } from './inboxGroup/shared'
-import { answeredCount, entryFor, groupInbox, type InboxEntry } from './requestGroups'
+import { answeredCount, entryFor, groupInbox, splitAnswered, type InboxEntry } from './requestGroups'
 
 const LEAVE_MS = 240
+const PAGE_SIZE = 25
 
 /** The request an entry opens on: itself, or the first of a group still waiting. */
 const firstOf = (e: InboxEntry): AgentRequest => (e.kind === 'one' ? e.request : (e.requests.find((r) => r.state === 'pending') ?? e.requests[0]!))
@@ -32,9 +33,13 @@ export function Inbox() {
   const [leaving, setLeaving] = useState<string | null>(null)
   // The request just answered stays on screen; Next (J) goes on to the one that followed it.
   const [justSent, setJustSent] = useState<{ id: string; at: number } | null>(null)
+  const [pages, setPages] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const phone = usePhone()
-  useNow()
+  const now = useNow()
+  const { recent, older } = useMemo(() => splitAnswered(answered, now), [answered, now])
+  const visibleAnswered = useMemo(() => [...recent, ...older.slice(0, PAGE_SIZE * pages)], [recent, older, pages])
+  const moreAnswered = older.length > PAGE_SIZE * pages
 
   // An answer leaves the list with a short collapse; until then it stays where it was.
   const gone = leaving && !pending.some((e) => e.id === leaving) ? answered.find((e) => e.id === leaving) : undefined
@@ -78,7 +83,7 @@ export function Inbox() {
     collapse(groupId, () => {})
   }
 
-  const all = [...pending, ...(open ? answered : [])]
+  const all = [...pending, ...(open ? visibleAnswered : [])]
   const step = useCallback(
     (dir: 1 | -1) => {
       if (dir === 1 && after) return void navigate(to(after.id))
@@ -88,7 +93,7 @@ export function Inbox() {
       if (next && next.id !== selId) void navigate(to(entryTarget(next)))
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pending, answered, open, selId, after, navigate],
+    [pending, visibleAnswered, open, selId, after, navigate],
   )
 
   useEffect(() => {
@@ -160,7 +165,12 @@ export function Inbox() {
                   <Chevron open={open} small />
                   Answered <span className="num" style={{ fontWeight: 400 }}>{answered.length}</span>
                 </button>
-                {open && answered.map((e) => row(e, true))}
+                {open && visibleAnswered.map((e) => row(e, true))}
+                {open && moreAnswered && (
+                  <button className="ib-more" onClick={() => setPages((p) => p + 1)}>
+                    Load more
+                  </button>
+                )}
               </>
             )}
           </div>
