@@ -4,7 +4,7 @@ import type { AgentRequest, AnswerDraft } from '../../replica/types'
 import { Icon } from '../../ui/icons'
 import { useMember } from '../../ui/people'
 import { AnsweredView } from './answered'
-import { approvalOf, keyedBlock, sendsOnPick, viewBlocks } from './blocks'
+import { approvalOf, keyedBlock, sendsOnPick, viewBlocks, type Keyed } from './blocks'
 import { Controls, liveSummary, OwnWords, Primary } from './controls'
 import { summarize } from './draft'
 import { takesApproveKeys, useFlow, useFlowKeys, type Flow } from './flow'
@@ -114,10 +114,10 @@ export function ViewFlow({ r, onOpen }: { r: AgentRequest; onOpen: (key: string)
   )
 }
 
-/** Keys that apply to this request, for the hint line. */
-export function keyHints(r: AgentRequest, hasMedia: boolean): ReactNode[] {
+/** Keys that apply to this request, for the hint line. `current` is the block the keys write into. */
+export function keyHints(r: AgentRequest, hasMedia: boolean, current?: Keyed): ReactNode[] {
   const out: ReactNode[] = []
-  const kb = keyedBlock(r)
+  const kb = current ?? keyedBlock(r)
   if (kb)
     out.push(
       <span key="n">
@@ -223,7 +223,7 @@ export function DecisionBody({ r, deliver, onSent, phone, keys = true, done, rea
   // A one-tap choice is its own action: the options send, so there is no button row to show.
   const actions = !sendsOnPick(r) || words
   const showKeys = keys && !phone
-  const hints = showKeys && <div className="rq-hints rq-d-hints">{keyHints(r, media.length > 0)}</div>
+  const hints = showKeys && <div className="rq-hints rq-d-hints">{keyHints(r, media.length > 0, flow.keyed)}</div>
   return (
     <>
       {viewBlocks(r).length > 0 && (
