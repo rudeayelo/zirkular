@@ -16,3 +16,6 @@ node_modules/
 /docs/design/
 /docs/plan/*
 !/docs/plan/v1.md
+
+__pycache__/
+*.pyc
