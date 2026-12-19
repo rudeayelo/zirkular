@@ -5,13 +5,14 @@ import { pauseOffered } from '../replica/select'
 import { useReplica } from '../replica/store'
 import { startEditing } from '../editor/editing'
 import { useMenu } from '../ui/menu'
-import { useUi } from '../ui/state'
+import { isMobile, useUi } from '../ui/state'
 import { removeIssue } from '../views/removeIssue'
 import { openIssueMenu, type IssueMenuKind } from './issueMenus'
 import { path } from './routes'
 import { requestNewIssue } from './Topbar'
 
 const GO_WINDOW_MS = 900
+const TOGGLE_SIDEBAR_KEY = '['
 const PROPERTY_KEYS: Record<string, IssueMenuKind> = { s: 'status', a: 'assignee', l: 'labels', e: 'epic' }
 const TYPING = /^(input|textarea|select)$/i
 const SELECTED = 'sel'
@@ -83,6 +84,11 @@ export function useGlobalKeys() {
       if (e.key === 'c') {
         e.preventDefault()
         requestNewIssue()
+        return
+      }
+      if (e.key === TOGGLE_SIDEBAR_KEY && !isMobile()) {
+        e.preventDefault()
+        ui.toggleSideRail()
         return
       }
       if (e.key === 'Escape') {

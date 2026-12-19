@@ -1,8 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { Link, matchPath, useLocation } from 'react-router'
 import { renameProject } from '../replica/actions'
-import { everyEpic } from '../replica/select'
-import { useReplica } from '../replica/store'
 import type { Project } from '../replica/types'
 import { useSession } from '../session'
 import { Icon } from '../ui/icons'
@@ -11,8 +9,8 @@ import { openMenu } from '../ui/menu'
 import { ARCHIVED_EPICS, archivedEpicsItem, openArchivedEpics } from './archivedEpicsItem'
 import { useUi } from '../ui/state'
 import '../styles/personal.css'
-import { NavCaret } from './NavCaret'
 import { path } from './routes'
+import { railTip } from './railTip'
 import { ALLOWED_AGENTS, choosesAgents, openAgentsMenu } from './allowedAgents'
 
 const TOOLTIP = 'Only you can see this'
@@ -20,18 +18,21 @@ const MENU_RENAME = 'rename'
 const MENU_INVITE = 'invite'
 
 /** The row above the shared projects: the lock says who can see it, the menu renames it and invites agents. */
-export function PersonalProjectRow({ project, open, onToggle }: { project: Project; open: boolean; onToggle: () => void }) {
+export function PersonalProjectRow({ project }: { project: Project }) {
   const renaming = useUi((s) => s.renaming === project.id)
-  const hasEpics = useReplica((s) => everyEpic(s.view, project.id).length > 0)
+  const rail = useUi((s) => s.sideRail)
   const { pathname } = useLocation()
   if (renaming) return <PersonalRename project={project} />
   const active = !!matchPath({ path: path.project(project.id), end: true }, pathname)
   return (
     <div className="nav-row personal-row">
-      <Link className={`nav-item${active ? ' on' : ''}`} to={path.project(project.id)} data-tip={TOOLTIP}>
+      <Link
+        className={`nav-item${active ? ' on' : ''}`}
+        to={path.project(project.id)}
+        {...(rail ? railTip(rail, `${project.name} · ${TOOLTIP}`) : { 'data-tip': TOOLTIP })}
+      >
         <IconMore name="lock" />
-        <span className="nav-name">{project.name}</span>
-        {hasEpics && <NavCaret open={open} onToggle={onToggle} />}
+        <span className="nav-label nav-name">{project.name}</span>
       </Link>
       <button
         className="row-more"

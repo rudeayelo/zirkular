@@ -52,7 +52,7 @@ export function openProjectMenu(id: string, anchor: Element) {
  * Handlers that open a row's menu by right-click or by a long press on touch.
  * The press that opened it must not also follow the row's link.
  */
-export function useRowMenu(id: string, open: (id: string, anchor: Element) => void = openProjectMenu) {
+export function useRowMenu(id: string) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const origin = useRef<{ x: number; y: number } | null>(null)
   const opened = useRef(false)
@@ -63,7 +63,7 @@ export function useRowMenu(id: string, open: (id: string, anchor: Element) => vo
   return {
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault()
-      open(id, e.currentTarget)
+      openProjectMenu(id, e.currentTarget)
     },
     onPointerDown: (e: React.PointerEvent) => {
       if (e.pointerType !== 'touch') return
@@ -72,7 +72,7 @@ export function useRowMenu(id: string, open: (id: string, anchor: Element) => vo
       origin.current = { x: e.clientX, y: e.clientY }
       timer.current = setTimeout(() => {
         opened.current = true
-        open(id, row)
+        openProjectMenu(id, row)
       }, LONG_PRESS_MS)
     },
     onPointerMove: (e: React.PointerEvent) => {

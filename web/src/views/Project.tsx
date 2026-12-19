@@ -49,7 +49,7 @@ export function Project() {
       <AllowedAgentsHeader project={project} />
       <Sep />
       <b>{epic.name}</b>
-      {menuButton('Epic menu', (a) => openEpicMenu(epic.id, a, 'page'))}
+      {menuButton('Epic menu', (a) => openEpicMenu(epic.id, a))}
     </>
   ) : (
     <>

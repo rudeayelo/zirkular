@@ -19,7 +19,6 @@ import {
   createEpicFor,
   editEpicField,
   epicIssueCount,
-  renameEpicRow,
   stopEditingEpic,
   useEpicUi,
 } from './epics'
@@ -39,18 +38,18 @@ function onEscape(close: () => void) {
   }
 }
 
-/** The `…` menu of an epic: on its page in the top bar, in the sidebar on a row. */
-export function openEpicMenu(id: string, anchor: Element, where: 'page' | 'row') {
+/** The `…` menu of an epic, on its page in the top bar. */
+export function openEpicMenu(id: string, anchor: Element) {
   const epic = useReplica.getState().view.epics[id]
   if (!epic) return
   openMenu(anchor, {
-    sig: `epic-${where}-${id}`,
+    sig: `epic-${id}`,
     kind: 'pick',
     title: epic.name,
     search: false,
     items: [
       { id: RENAME, label: 'Rename', lead: <Icon name="pencil" size="sm" /> },
-      ...(where === 'page' ? [{ id: EDIT_DESCRIPTION, label: 'Edit description', lead: <Icon name="align-left" size="sm" /> }] : []),
+      { id: EDIT_DESCRIPTION, label: 'Edit description', lead: <Icon name="align-left" size="sm" /> },
       epic.archived
         ? { id: ARCHIVE, label: 'Unarchive epic', lead: <Icon name="archive-restore" size="sm" /> }
         : { id: ARCHIVE, label: 'Archive epic', lead: <Icon name="archive" size="sm" /> },
@@ -58,10 +57,8 @@ export function openEpicMenu(id: string, anchor: Element, where: 'page' | 'row')
     ],
     selected: () => [],
     onPick: (item) => {
-      if (item === RENAME) {
-        if (where === 'row') renameEpicRow(id)
-        else editEpicField(id, 'name')
-      } else if (item === EDIT_DESCRIPTION) editEpicField(id, 'description')
+      if (item === RENAME) editEpicField(id, 'name')
+      else if (item === EDIT_DESCRIPTION) editEpicField(id, 'description')
       else if (item === ARCHIVE) toggleEpicArchived(id)
       else askDeleteEpic(id)
     },
@@ -312,40 +309,6 @@ export function EpicHeader({ epic, issues }: { epic: Epic; issues: Issue[] }) {
       )}
       <InlineText className="epic-desc" value={epic.description} placeholder="Add a description…" label="Description" editing={editing} onEdit={() => editEpicField(epic.id, 'description')} onSave={(to) => void describeEpic(epic.id, to)} />
       <EpicProgress issues={issues} className="phone-only" />
-    </div>
-  )
-}
-
-/** The name of a sidebar epic row becomes an input. */
-export function EpicRenameRow({ epic }: { epic: Epic }) {
-  const input = useRef<HTMLInputElement>(null)
-  const done = useRef(false)
-  useEffect(() => {
-    input.current?.focus()
-    input.current?.select()
-  }, [])
-  const finish = (save: boolean) => {
-    if (done.current) return
-    done.current = true
-    renameEpicRow(null)
-    const to = input.current?.value.trim() ?? ''
-    if (save && to && to !== epic.name) void renameEpic(epic.id, to)
-  }
-  return (
-    <div className="nav-item sub renaming">
-      <Icon name="layers" size="sm" />
-      <input
-        ref={input}
-        className="rename-in"
-        defaultValue={epic.name}
-        aria-label="Epic name"
-        autoComplete="off"
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') finish(true)
-          else if (e.key === 'Escape') finish(false)
-        }}
-        onBlur={() => finish(false)}
-      />
     </div>
   )
 }
