@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { UNDO_WINDOW_MS } from '../replica/actions'
-import { nextEntryId, takeBack } from './inboxReceipt'
+import { nextEntryId, RECEIPT_MS, takeBack, undoableUntil } from './inboxReceipt'
 import type { InboxEntry } from './requestGroups'
 
 const entry = (id: string): InboxEntry => ({ kind: 'one', id, request: { id } as never })
@@ -51,5 +51,22 @@ describe('takeBack', () => {
     await takeBack([a, b], 2000, reopen)
     expect(a.handle.undo).toHaveBeenCalledOnce()
     expect(b.handle.undo).toHaveBeenCalledOnce()
+  })
+})
+
+describe('undoableUntil', () => {
+  const answer = (id: string, at: number) => ({ id, at, handle: { undo: vi.fn().mockResolvedValue(true) } })
+
+  it('is the last instant the answer can be taken back with nothing written', () => {
+    expect(undoableUntil([answer('r1', 1000)])).toBe(1000 + UNDO_WINDOW_MS)
+  })
+
+  it('stops at the oldest answer of a bundle, which goes away with the rest', () => {
+    expect(undoableUntil([answer('r1', 1000), answer('r2', 1200)])).toBe(1000 + UNDO_WINDOW_MS)
+  })
+
+  it('is the instant the receipt goes: an Undo on screen is always the cheap one', () => {
+    expect(RECEIPT_MS).toBe(UNDO_WINDOW_MS)
+    expect(1000 + RECEIPT_MS).toBe(undoableUntil([answer('r1', 1000)]))
   })
 })
