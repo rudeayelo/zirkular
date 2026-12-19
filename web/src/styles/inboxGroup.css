@@ -51,7 +51,7 @@
 .ag-row.on .ag-head .ag-type{margin-top:2px}
 .ag-row.on .ag-q{white-space:normal;font-weight:600;font-size:var(--fs-lg);line-height:1.4;letter-spacing:-.005em}
 .ag-row.on .pip:not(.on){border-color:var(--ink)}
-.ag-reveal{--ag-reveal:.15s;display:grid;grid-template-rows:1fr;animation:ag-open var(--ag-reveal) var(--ease)}
+.ag-reveal{--ag-reveal:.15s;display:grid;grid-template-rows:1fr;grid-template-columns:minmax(0,1fr);animation:ag-open var(--ag-reveal) var(--ease)}
 .ag-reveal.out{grid-template-rows:0fr;opacity:0;animation:ag-fold var(--ag-reveal) var(--ease)}
 /* clip, not hidden: hidden would make this the scroller and keep the answer row below from sticking */
 .ag-reveal-in{min-height:0;overflow:clip}
