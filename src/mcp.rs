@@ -35,6 +35,7 @@ use tower::ServiceExt;
 
 use crate::decision::{App, Block, BlockValue};
 use crate::issue_files;
+use crate::model::PROJECT_ICONS;
 
 mod catalog;
 mod instructions;
@@ -158,6 +159,18 @@ struct CreateProjectArgs {
     key: String,
 }
 
+/// The `icon` field of `update_project`: a string whose description lists the allowed names.
+fn project_icon_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["string", "null"],
+        "description": format!(
+            "The project's icon, for everyone: one of {}. Empty clears it (the default box); \
+    not for a personal project.",
+            PROJECT_ICONS.join(", ")
+        ),
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateProjectArgs {
@@ -165,6 +178,9 @@ struct UpdateProjectArgs {
     project: String,
     /// The new name.
     name: Option<String>,
+    /// The project's icon, for everyone. Empty clears it; not for a personal project.
+    #[schemars(schema_with = "project_icon_schema")]
+    icon: Option<String>,
     /// Which agents can use the project: `all`, or `selected` (only `agents`).
     agent_access: Option<String>,
     /// With `agent_access: selected`, the agents (member ids) let in; replaces the list.
@@ -563,7 +579,7 @@ impl Zirkular {
     }
 
     #[tool(
-        description = "Rename a project (id or key); its key stays. Humans choose which agents use it: `agent_access` `all`, or `selected` with `agents`, or `invite` / `remove` one by one (a personal project: its owner).",
+        description = "Rename a project (id or key) or change its `icon`; its key stays. Humans choose which agents use it: `agent_access` `all`, or `selected` with `agents`, or `invite` / `remove` one by one (a personal project: its owner).",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -582,6 +598,9 @@ impl Zirkular {
             "invite": args.invite.unwrap_or_default(),
             "remove": args.remove.unwrap_or_default(),
         });
+        if let Some(icon) = args.icon {
+            body["icon"] = json!(icon);
+        }
         if let Some(access) = args.agent_access {
             body["agent_access"] = json!(access);
         }

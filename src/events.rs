@@ -125,6 +125,9 @@ pub struct ProjectUpdated {
     pub id: ProjectId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Change>,
+    /// Empty strings stand for "none": the default box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Change>,
 }
 
 /// What was deleted, so the event reads without the project, which is gone.

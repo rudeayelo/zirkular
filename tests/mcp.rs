@@ -3206,3 +3206,92 @@ async fn upload_file_without_a_key_teaches_what_it_is_for_and_a_bad_files_id_ref
         "{listed}"
     );
 }
+
+#[tokio::test]
+async fn an_agent_sets_and_clears_a_project_icon_and_a_wrong_one_teaches_the_names() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let forge = server.agent("Forge");
+    server.project(&ana, "OPS").await;
+
+    let set = server
+        .ok(
+            &forge,
+            "update_project",
+            json!({"project": "OPS", "icon": "rocket"}),
+        )
+        .await;
+    assert_eq!(set["project"]["icon"], "rocket", "{set}");
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let ops = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["key"] == "OPS")
+        .unwrap()
+        .clone();
+    assert_eq!(ops["icon"], "rocket", "{workspace}");
+
+    // Renaming alone leaves the icon alone.
+    let renamed = server
+        .ok(
+            &forge,
+            "update_project",
+            json!({"project": "OPS", "name": "Operations"}),
+        )
+        .await;
+    assert_eq!(renamed["project"]["icon"], "rocket", "{renamed}");
+
+    let wrong = server
+        .tool(
+            &forge,
+            "update_project",
+            json!({"project": "OPS", "icon": "unicorn"}),
+        )
+        .await;
+    assert_eq!(wrong.code(), "invalid");
+    let message = wrong.json["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("unicorn") && message.contains("rocket"),
+        "{message}"
+    );
+
+    let cleared = server
+        .ok(
+            &forge,
+            "update_project",
+            json!({"project": "OPS", "icon": ""}),
+        )
+        .await;
+    assert!(cleared["project"].get("icon").is_none(), "{cleared}");
+}
+
+#[tokio::test]
+async fn a_personal_project_refuses_an_icon_over_mcp_with_a_reason() {
+    let server = Server::new();
+    let ana = server.human("Ana", "ana@example.test").await;
+    let workspace = server.ok(&ana, "get_workspace", json!({})).await;
+    let mine = workspace["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner_id"] == workspace["me"])
+        .unwrap()
+        .clone();
+    let refused = server
+        .tool(
+            &ana,
+            "update_project",
+            json!({"project": mine["key"], "icon": "rocket"}),
+        )
+        .await;
+    assert_eq!(refused.code(), "unprocessable");
+    assert!(
+        refused.json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("lock"),
+        "{}",
+        refused.json
+    );
+}

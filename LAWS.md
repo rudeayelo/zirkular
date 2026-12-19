@@ -69,7 +69,8 @@ Rules that no change may break. Each law has a property test in
     is never deleted. Its owner is the only human who sees it or anything in
     it: its events and everything built on them (stream, feed, snapshot,
     inbox, search, mentions) never reach another human, and neither assignees
-    nor requests point at one. Which agents see it is law 18.
+    nor requests point at one. It keeps its lock: it never has an icon, and
+    asking for one is refused. Which agents see it is law 18.
 16. **Pull requests.** An issue lists each pull request link once, in its
     canonical spelling (`pull_request::normalize`), at most ten, in the order
     they were linked. Linking what is linked, or unlinking what is not, writes

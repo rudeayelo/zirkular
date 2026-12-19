@@ -454,6 +454,7 @@ mod tests {
                    WHERE scope IS NOT NULL
                      AND scope NOT IN (SELECT id FROM projects WHERE owner_id IS NOT NULL);
                  {no_update};
+                 ALTER TABLE projects DROP COLUMN icon;
                  ALTER TABLE projects DROP COLUMN agents_restricted;
                  ALTER TABLE epics DROP COLUMN archived;
                  ALTER TABLE comments DROP COLUMN reply_to;

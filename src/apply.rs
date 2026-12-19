@@ -15,6 +15,8 @@ mod issue_files;
 pub(crate) use issue_files::file_name;
 mod links;
 mod personal;
+#[cfg(test)]
+mod project_icon_tests;
 mod requests;
 pub mod restore;
 mod settle;
@@ -215,8 +217,8 @@ fn decide_command(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Re
         Command::PauseIssue { key } => requests::set_paused(tx, who, now, key, true),
         Command::ResumeIssue { key } => requests::set_paused(tx, who, now, key, false),
         Command::CreateProject { key, name } => tracker::create_project(tx, who, now, key, name),
-        Command::UpdateProject { id, name } => {
-            tracker::update_project(tx, who, now, id, name.as_deref())
+        Command::UpdateProject { id, name, icon } => {
+            tracker::update_project(tx, who, now, id, name.as_deref(), icon.as_deref())
         }
         Command::DeleteProject { id } => tracker::delete_project(tx, who, now, id),
         Command::RestoreProject { id } => restore::restore_project(tx, who, now, id),
