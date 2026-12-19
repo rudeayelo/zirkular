@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type Member } from '../api'
 import { useSession } from '../session'
-import { addComment, removePicture, setPicture, answerRequest, createEpic, reopenRequest, setEpicArchived, deleteEpic, deleteIssue, deleteProject, describeEpic, moveIssue, pickAllowedAgent, renameEpic, renameProject, setComplexity, setDueDate, updateIssue } from './actions'
+import { addComment, removePicture, setPicture, answerRequest, createEpic, reopenRequest, setEpicArchived, deleteEpic, deleteIssue, deleteProject, describeEpic, moveIssue, pickAllowedAgent, renameEpic, renameProject, setComplexity, setProjectIcon, setDueDate, updateIssue } from './actions'
 import { applyEvents } from './reducer'
 import { receiveEvents, settledRequest, useReplica } from './store'
 import { EMPTY_REPLICA, type LogEvent } from './types'
@@ -173,6 +173,46 @@ describe('projects', () => {
     expect(useReplica.getState().view.projects['p1']!.name).toBe('Board')
     await done
     expect(send).toHaveBeenCalledWith('p1', 'Board')
+  })
+})
+
+describe('setProjectIcon', () => {
+  const icon = () => useReplica.getState().view.projects['p1']!.icon
+  const confirmed = (seq: number, from: string, to: string): LogEvent => ({ seq, at: seq * 1_000, actor: 'u1', kind: 'project.updated', issue_key: null, payload: { id: 'p1', icon: { from, to } } })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    const base = applyEvents(EMPTY_REPLICA, [{ seq: 1, at: 1_000, actor: 'u1', kind: 'project.created', issue_key: null, payload: { id: 'p1', key: 'OPS', name: 'Ops' } }])
+    useReplica.setState({ base, view: base, overlays: [], phase: 'ready' })
+    useSession.setState({ member: { id: 'u1' } as Member })
+    useToast.setState({ toast: null })
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('shows the icon at once, sends it, and sends nothing for what is already set', async () => {
+    const send = vi.spyOn(api, 'setProjectIcon').mockResolvedValue({ events: [confirmed(2, '', 'rocket')] })
+    const done = setProjectIcon('p1', 'rocket')
+    expect(icon()).toBe('rocket')
+    expect(await done).toBe(true)
+    expect(send).toHaveBeenCalledWith('p1', 'rocket')
+    send.mockClear()
+    await setProjectIcon('p1', 'rocket')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('puts the default back with an empty name', async () => {
+    const send = vi.spyOn(api, 'setProjectIcon').mockResolvedValueOnce({ events: [confirmed(2, '', 'rocket')] }).mockResolvedValueOnce({ events: [confirmed(3, 'rocket', '')] })
+    await setProjectIcon('p1', 'rocket')
+    const done = setProjectIcon('p1', '')
+    expect(icon()).toBeUndefined()
+    await done
+    expect(send).toHaveBeenLastCalledWith('p1', '')
+  })
+
+  it('goes back to the old icon when the server refuses', async () => {
+    vi.spyOn(api, 'setProjectIcon').mockRejectedValue(new ApiError(422, 'unprocessable', 'A personal project keeps its lock'))
+    expect(await setProjectIcon('p1', 'rocket')).toBe(false)
+    expect(icon()).toBeUndefined()
   })
 })
 

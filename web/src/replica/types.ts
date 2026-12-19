@@ -35,6 +35,8 @@ export type Project = {
   agent_access?: AgentAccess
   /** With `selected`: the agents let in, in the order they came. Absent when there are none. */
   agents?: string[]
+  /** A shared project's icon, a name of `PROJECT_ICONS`. Absent: the box. A personal project shows its lock. */
+  icon?: string
 }
 
 export type Epic = {

@@ -273,6 +273,18 @@ describe('applyEvent', () => {
     expect(r.labels).toEqual(['bug'])
   })
 
+  it('sets, changes and clears a project icon without touching its name', () => {
+    let r = applyEvent(EMPTY_REPLICA, ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }))
+    r = applyEvent(r, ev('project.updated', { id: 'p1', icon: { from: '', to: 'rocket' } }))
+    expect(r.projects.p1).toMatchObject({ name: 'Zirkular', icon: 'rocket' })
+    r = applyEvent(r, ev('project.updated', { id: 'p1', icon: { from: 'rocket', to: 'house' } }))
+    expect(r.projects.p1!.icon).toBe('house')
+    r = applyEvent(r, ev('project.updated', { id: 'p1', name: { from: 'Zirkular', to: 'Z' } }))
+    expect(r.projects.p1).toMatchObject({ name: 'Z', icon: 'house' })
+    r = applyEvent(r, ev('project.updated', { id: 'p1', icon: { from: 'house', to: '' } }))
+    expect(r.projects.p1!.icon).toBeUndefined()
+  })
+
   it('creates an issue with the actor as creator and bumps the project counter', () => {
     let r = applyEvent(EMPTY_REPLICA, ev('project.created', { id: 'p1', key: 'ZIR', name: 'Zirkular' }))
     const e = issueCreated('ZIR-1', { number: 1 })

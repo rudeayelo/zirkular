@@ -163,6 +163,8 @@ export const api = {
 
   createProject: (body: { name: string; key: string }) => post<Written & { project: Project }>('/api/projects', body),
   renameProject: (id: string, name: string) => patch<Written>(`/api/projects/${encodeURIComponent(id)}`, { name }),
+  /** One of the project icons; empty puts the default back. A personal project refuses it. */
+  setProjectIcon: (id: string, icon: string) => patch<Written>(`/api/projects/${encodeURIComponent(id)}`, { icon }),
   /** Humans choose the agents of a shared project; only its owner those of a personal one. */
   updateProjectAgents: (id: string, body: AgentsBody) =>
     patch<Written>(`/api/projects/${encodeURIComponent(id)}`, body),
