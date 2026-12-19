@@ -462,7 +462,8 @@ class StartTests(ZkAutoCase):
         self.add_project("zirkular", "Zirkular", [self.folder])
         self.board.add_issue("ZIR-1")
         self.once(env={"FAKE_HERMES_CHAT_EXIT": "3"})
-        self.assertTrue(wait_for(lambda: self.board.calls("DELETE", "/claim")))
+        self.assertTrue(wait_for(lambda: self.board.calls("DELETE", "/claim")
+                                  and self.board.calls("POST", "/comments")))
         self.assertIsNone(self.board.issues["ZIR-1"]["claim"])
         comment = self.board.calls("POST", "/comments")[0]
         self.assertEqual(comment["path"], "/api/issues/ZIR-1/comments")
