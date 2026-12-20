@@ -354,6 +354,20 @@ struct Answering {
     words: Option<String>,
 }
 
+/// An answer, and whether the server should hold it for a moment first.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerBody {
+    #[serde(default)]
+    values: BTreeMap<String, BlockValue>,
+    words: Option<String>,
+    /// Hold the answer in the queue for a few seconds before writing it, so a
+    /// reopen in that time leaves no trace (`apply::queue`). The app sends it;
+    /// agents never need it.
+    #[serde(default)]
+    hold: bool,
+}
+
 impl From<Answering> for AnswerDraft {
     fn from(a: Answering) -> AnswerDraft {
         AnswerDraft {
@@ -367,23 +381,40 @@ async fn answer_request(
     Auth(me): Auth,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Body<Answering>,
+    body: Body<AnswerBody>,
 ) -> Result<Json<Value>> {
-    let answer = json_body(body)?.into();
-    let events = state
-        .apply(
-            &me,
-            Command::AnswerRequest {
-                id: id.clone(),
-                answer,
-            },
-        )
-        .await?;
-    Ok(changed(
-        "request",
-        read_request(&state, &id).await?,
-        &events,
-    ))
+    let AnswerBody {
+        values,
+        words,
+        hold,
+    } = json_body(body)?;
+    let answer = AnswerDraft { values, words };
+    let command = if hold {
+        Command::HoldAnswer {
+            id: id.clone(),
+            answer,
+        }
+    } else {
+        Command::AnswerRequest {
+            id: id.clone(),
+            answer,
+        }
+    };
+    let events = state.apply(&me, command).await?;
+    let mut written = changed("request", read_request(&state, &id).await?, &events);
+    if hold {
+        // Nothing is written yet: the answer goes into the log at `due_at`,
+        // unless the request is reopened first.
+        let store = state.store.clone();
+        let held = blocking(move || store.queued_actions())
+            .await?
+            .into_iter()
+            .find(|a| a.kind == crate::apply::queue::ANSWERED && a.target == id);
+        if let (Some(fields), Some(held)) = (written.0.as_object_mut(), held) {
+            fields.insert("held_until".into(), json!(held.due_at));
+        }
+    }
+    Ok(written)
 }
 
 /// The human who answered takes the answer back, within ten minutes: the

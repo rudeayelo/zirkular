@@ -654,6 +654,34 @@ pub enum Effect {
     LinkPendingFile {
         id: String,
     },
+    /// An undoable action waits in the queue for its moment.
+    HoldAction {
+        action: PendingAction,
+    },
+    /// A held action leaves the queue: applied, or taken back.
+    DropAction {
+        id: String,
+    },
+}
+
+/// An action the server holds for a moment before applying it: a queue, not a
+/// log. It sits beside the log, the applier writes its event when `due_at`
+/// comes, and the row goes whether it was applied or taken back. A queued row
+/// that is taken back leaves no trace in the log at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAction {
+    pub id: String,
+    /// What to do: `request.answered` today.
+    pub kind: String,
+    /// The member whose action it is: the actor of the event it writes.
+    pub actor: MemberId,
+    /// What it acts on: a request id today.
+    pub target: String,
+    /// What the applier of `kind` needs, as JSON.
+    pub action: Value,
+    pub queued_at: i64,
+    /// When it applies, by the server clock.
+    pub due_at: i64,
 }
 
 /// One issue in a status column, in rank order.
@@ -952,8 +980,19 @@ pub enum Command {
         id: String,
         answer: AnswerDraft,
     },
+    /// The same answer, held in the queue for `apply::queue::HOLD_MS` before
+    /// it is written, so a take-back (`ReopenRequest`) in that time leaves no
+    /// trace in the log.
+    HoldAnswer {
+        id: String,
+        answer: AnswerDraft,
+    },
+    /// Write the held actions whose time has come (`apply::queue`). Only the
+    /// system gives it, at start and on a timer; giving it again writes nothing.
+    ApplyDueActions,
     /// The human who answered takes the answer back, within the restore
-    /// window: the request is pending again.
+    /// window: the request is pending again. An answer still held is only
+    /// dropped from the queue.
     ReopenRequest {
         id: String,
     },

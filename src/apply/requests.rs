@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::events::{
     self, IssuePaused, RequestAnswered, RequestCreated, RequestResolved, ResolveOutcome,
 };
-use crate::model::{App, Block, Kind, MemberId, Request, RequestState, Resolution};
+use crate::model::{App, Block, Kind, MemberId, NewEvent, Request, RequestState, Resolution};
 use crate::store::Tx;
 
 /// The human a request is addressed to.
@@ -97,6 +97,22 @@ pub(super) fn answer_request(
     id: &str,
     answer: &decision::AnswerDraft,
 ) -> Result<Decision> {
+    let (request, payload) = checked_answer(tx, who, id, answer)?;
+    super::queue::ensure_not_held(tx, &request.id)?;
+    Ok(Decision {
+        events: vec![answered_event(who, now, &request, &payload)?],
+        ..Decision::default()
+    })
+}
+
+/// The checks every answer passes, now or held: a human, the one the request
+/// is addressed to, a pending request, an answer that fits it.
+pub(super) fn checked_answer(
+    tx: &mut dyn Tx,
+    who: &Who,
+    id: &str,
+    answer: &decision::AnswerDraft,
+) -> Result<(Request, RequestAnswered)> {
     who.require_human()?;
     let request = find_request(tx, id)?;
     if request.to != who.id {
@@ -107,17 +123,24 @@ pub(super) fn answer_request(
     ensure_pending(&request)?;
     let payload = RequestAnswered {
         answer: decision::fitted_answer(&request.blocks, answer)?,
-        id: request.id,
+        id: request.id.clone(),
     };
-    Ok(Decision {
-        events: vec![who.event_on(
-            now,
-            events::REQUEST_ANSWERED,
-            Some(&request.issue_key),
-            &payload,
-        )?],
-        ..Decision::default()
-    })
+    Ok((request, payload))
+}
+
+/// The `request.answered` event of a checked answer.
+pub(super) fn answered_event(
+    who: &Who,
+    now: i64,
+    request: &Request,
+    payload: &RequestAnswered,
+) -> Result<NewEvent> {
+    who.event_on(
+        now,
+        events::REQUEST_ANSWERED,
+        Some(&request.issue_key),
+        payload,
+    )
 }
 
 /// The asker closes a pending request: the human answered elsewhere, or the

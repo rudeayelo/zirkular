@@ -464,6 +464,7 @@ mod tests {
                  DROP TABLE pending_files;
                  DROP TABLE inbox_marks;
                  DROP TABLE devices;
+                 DROP TABLE pending_actions;
                  DROP INDEX events_kind;
                  DELETE FROM schema_migrations WHERE version > 12;",
                 no_update = super::NO_UPDATE
