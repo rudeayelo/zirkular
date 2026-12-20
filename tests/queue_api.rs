@@ -323,6 +323,7 @@ async fn an_empty_hold_is_refused_not_written_at_once() {
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{flag}");
         let message = json_of(res).await["error"]["message"].to_string();
         assert!(message.contains("`hold` is `1`"), "{flag}: {message}");
+        assert!(message.contains("not an empty value"), "{flag}: {message}");
         assert_eq!(app.request_log(), ["request.created"], "{flag}");
         assert!(app.store.queued_actions().unwrap().is_empty(), "{flag}");
     }

@@ -375,10 +375,17 @@ fn hold_value(value: Option<&str>) -> Result<bool> {
     match value {
         None | Some("0" | "false") => Ok(false),
         Some("1" | "true") => Ok(true),
-        Some(other) => Err(Error::Invalid(format!(
-            "`{HOLD_PARAM}` is `1` to hold the answer for a moment before it is written, \
-             or `0`; not `{other}`"
-        ))),
+        Some(other) => {
+            let given = if other.is_empty() {
+                "an empty value".to_string()
+            } else {
+                format!("`{other}`")
+            };
+            Err(Error::Invalid(format!(
+                "`{HOLD_PARAM}` is `1` to hold the answer for a moment before it is written, \
+                 or `0`; not {given}"
+            )))
+        }
     }
 }
 
