@@ -202,8 +202,15 @@ export function useAnswers(rs: AgentRequest[]) {
     const s = sent.current.get(r.id)
     return r.state === 'answered' && !!s && Date.now() - s.at < UNDO_WINDOW_MS
   }
-  /** The answers just sent for these requests, as the receipt of a closed group takes them back. */
-  const sentOf = (ids: string[]): SentAnswer[] => ids.flatMap((id) => (sent.current.has(id) ? [{ id, ...sent.current.get(id)! }] : []))
+  /**
+   * What the receipt of the closed group takes back: every answer sent during this visit that still
+   * stands, by hand or by "accept all", not only the last one. Its Undo ends with the window of the
+   * oldest (`undoableUntil`). The Android app covers the same answers.
+   */
+  const sentInVisit = (): SentAnswer[] =>
+    [...sent.current]
+      .filter(([id]) => useReplica.getState().view.requests[id]?.state === 'answered')
+      .map(([id, s]) => ({ id, ...s }))
   /** Sends every recommended pick; `after` says whether that closed the group, which then shows a receipt instead of the toast. */
   const accept = (after?: (picked: AgentRequest[]) => boolean) => {
     const picks = recommendedPicks(rsRef.current)
@@ -217,7 +224,7 @@ export function useAnswers(rs: AgentRequest[]) {
       for (const d of done) undo(d.r)
     })
   }
-  return { send, undo, undoable, accept, sentOf }
+  return { send, undo, undoable, accept, sentInVisit }
 }
 
 const TYPING = /^(input|textarea|select)$/i
