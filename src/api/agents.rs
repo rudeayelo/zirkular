@@ -368,11 +368,12 @@ struct AnswerQuery {
     hold: Option<String>,
 }
 
-/// Whether `?hold=` asks to hold: `1` or `true` holds, `0`, `false` or nothing
-/// writes at once.
+/// Whether `?hold=` asks to hold: `1` or `true` holds; `0`, `false` or no
+/// `hold` at all writes at once. An empty `?hold` is refused like any other
+/// value, so a caller who meant to hold is not written at once.
 fn hold_value(value: Option<&str>) -> Result<bool> {
     match value {
-        None | Some("0" | "false" | "") => Ok(false),
+        None | Some("0" | "false") => Ok(false),
         Some("1" | "true") => Ok(true),
         Some(other) => Err(Error::Invalid(format!(
             "`{HOLD_PARAM}` is `1` to hold the answer for a moment before it is written, \

@@ -309,6 +309,24 @@ async fn hold_is_a_query_flag_of_the_answer_route_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn an_empty_hold_is_refused_not_written_at_once() {
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    let path = format!("/api/requests/{}/answer", app.request);
+    let answer = json!({"values": {"free_text": {"type": "free_text", "text": "Postgres"}}});
+    for flag in ["?hold", "?hold="] {
+        let res = app
+            .post(&format!("{path}{flag}"), Some(&cookie), answer.clone())
+            .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{flag}");
+        let message = json_of(res).await["error"]["message"].to_string();
+        assert!(message.contains("`hold` is `1`"), "{flag}: {message}");
+        assert_eq!(app.request_log(), ["request.created"], "{flag}");
+        assert!(app.store.queued_actions().unwrap().is_empty(), "{flag}");
+    }
+}
+
+#[tokio::test]
 async fn reopening_a_held_answer_drops_it_and_leaves_no_trace() {
     let app = App::new(SqliteStore::open_in_memory().unwrap());
     let cookie = app.cookie().await;
