@@ -119,8 +119,18 @@ class ZirkularApi(
 
     // ---- Requests ----
 
-    suspend fun answerRequest(credentials: Credentials, id: String, body: AnswerDraft): ChangedRequest =
-        postSignedIn(credentials, "/api/requests/${pathPart(id)}/answer", body, AnswerDraft.serializer(), ChangedRequest.serializer())
+    /**
+     * [hold] sends `?hold=1`: the server keeps the answer out of the log for a few seconds, so a reopen in that
+     * time leaves no trace. The body is the same as a direct answer's.
+     */
+    suspend fun answerRequest(credentials: Credentials, id: String, body: AnswerDraft, hold: Boolean = false): ChangedRequest =
+        postSignedIn(
+            credentials,
+            "/api/requests/${pathPart(id)}/answer" + if (hold) "?hold=1" else "",
+            body,
+            AnswerDraft.serializer(),
+            ChangedRequest.serializer(),
+        )
 
     suspend fun reopenRequest(credentials: Credentials, id: String): ChangedRequest =
         postEmptySignedIn(credentials, "/api/requests/${pathPart(id)}/reopen", ChangedRequest.serializer())

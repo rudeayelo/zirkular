@@ -59,7 +59,12 @@ data class PendingFileInfo(
 }
 
 @Serializable
-data class ChangedRequest(val request: AgentRequest, val events: List<LogEvent> = emptyList())
+data class ChangedRequest(
+    val request: AgentRequest,
+    val events: List<LogEvent> = emptyList(),
+    /** For an answer sent with `?hold=1`: when the server writes it, by the server's clock. */
+    @SerialName("held_until") val heldUntil: Long? = null,
+)
 
 @Serializable
 data class ChangedMember(val member: Member, val events: List<LogEvent> = emptyList())

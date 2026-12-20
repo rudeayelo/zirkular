@@ -178,6 +178,8 @@ class ReplicaStore(
     private val saveDebounceMs: Long = DEFAULT_SAVE_DEBOUNCE_MS,
     private val bgCatchUpIdleMs: Long = DEFAULT_BG_CATCHUP_IDLE_MS,
     private val confirmTimeoutMs: Long = CONFIRM_TIMEOUT_MS,
+    /** How long the local copy of a held write waits for the log; null waits as long as it takes (tests). */
+    private val heldSettleMs: Long? = HELD_SETTLE_MS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onLog: (String) -> Unit = {},
 ) {
@@ -362,9 +364,14 @@ class ReplicaStore(
      * Optimistic write: refuses at once when offline, otherwise stages [local] on top of [ReplicaState.base],
      * executes [send], and holds the overlay until the log reaches `confirmedSeq` (or [confirmTimeoutMs]).
      * On any failure, drops the overlay (rollback) and returns the server's error message.
+     *
+     * [settle], when given, is for a write the server accepts without writing yet (a held answer): the
+     * overlay then stays until [settle] returns (the log has it, or it was taken back), or for
+     * [heldSettleMs], while the write itself returns as soon as the server accepted it.
      */
     suspend fun <T> commit(
         local: List<LogEvent>,
+        settle: (suspend () -> Unit)? = null,
         send: suspend (Credentials) -> WrittenOutcome<T>,
     ): WriteResult<T> {
         val refusal = _state.value.writeRefusedReason
@@ -385,7 +392,15 @@ class ReplicaStore(
         return try {
             val outcome = send(creds)
             val confirmedSeq = outcome.events.maxOfOrNull { it.seq } ?: 0L
-            if (staged.events.isEmpty() || confirmedSeq == 0L || confirmedSeq <= _state.value.base.seq) {
+            if (settle != null && staged.events.isNotEmpty()) {
+                scope.launch {
+                    try {
+                        if (heldSettleMs == null) settle() else withTimeoutOrNull(heldSettleMs) { settle() }
+                    } finally {
+                        dropOverlay()
+                    }
+                }
+            } else if (staged.events.isEmpty() || confirmedSeq == 0L || confirmedSeq <= _state.value.base.seq) {
                 dropOverlay()
             } else {
                 updateOverlays { list ->
@@ -866,6 +881,9 @@ class ReplicaStore(
         const val DEFAULT_BG_CATCHUP_IDLE_MS = 500L
         const val DEFAULT_CATCHUP_TIMEOUT_MS = 10_000L
         const val CONFIRM_TIMEOUT_MS = 8_000L
+
+        /** How long a held answer may take to reach the log: the server writes it a few seconds after it is sent. */
+        const val HELD_SETTLE_MS = 15_000L
         const val SIMULATED_OFFLINE_ERROR = "Offline (simulated)"
 
         internal fun settle(base: Replica, overlays: List<Overlay>): List<Overlay> =

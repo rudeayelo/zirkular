@@ -33,12 +33,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -287,9 +289,21 @@ fun InboxReceiptHost(
     }
 }
 
+/** Whether a receipt still offers Undo at [now]: always, unless its window ([InboxReceiptData.undoUntil]) closed. */
+internal fun offersUndo(data: InboxReceiptData, now: Long): Boolean =
+    data.onUndo != null && (data.undoUntil == null || now < data.undoUntil)
+
 @Composable
 private fun ReceiptCard(data: InboxReceiptData, onUndo: () -> Unit) {
     val c = Zk.colors
+    // Undo goes away when its window closes, even while the receipt is still up.
+    var undoable by remember(data.id) { mutableStateOf(offersUndo(data, System.currentTimeMillis())) }
+    LaunchedEffect(data.id) {
+        val until = data.undoUntil ?: return@LaunchedEffect
+        val left = until - System.currentTimeMillis()
+        if (left > 0) delay(left)
+        undoable = false
+    }
     val shape = RoundedCornerShape(22.dp)
     Row(
         Modifier
@@ -325,12 +339,16 @@ private fun ReceiptCard(data: InboxReceiptData, onUndo: () -> Unit) {
             }
         }
         if (data.onUndo != null) {
+            // Past the window the button keeps its room, so the row does not jump under a thumb that was
+            // aiming at Undo: the space stays, the offer goes.
             Box(
                 Modifier
                     .height(40.dp)
+                    .alpha(if (undoable) 1f else 0f)
+                    .then(if (undoable) Modifier else Modifier.clearAndSetSemantics {})
                     .clip(CircleShape)
                     .background(c.hover)
-                    .clickable(role = Role.Button, onClick = onUndo)
+                    .clickable(enabled = undoable, role = Role.Button, onClick = onUndo)
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {

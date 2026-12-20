@@ -15,17 +15,40 @@ import com.uesteibar.zirkular.api.ResolveRequestBody
 import com.uesteibar.zirkular.api.ZirkularApi
 import com.uesteibar.zirkular.api.toIssuePatch
 import com.uesteibar.zirkular.model.IssueStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * How long Undo is offered after an answer, counted from the tap: the same as the web (`UNDO_WINDOW_MS`).
+ * The server holds a held answer a second longer (`HOLD_MS` in `src/apply/queue.rs`), so an Undo sent at the
+ * last instant still finds it held. `tests/queue_api.rs` checks the three agree.
+ */
+const val UNDO_WINDOW_MS = 5_000L
+
+/** How long an Undo waits for the local copy of a held answer to go. */
+private const val HELD_RELEASE_MS = 1_000L
+
+private fun LogEvent.answers(id: String): Boolean =
+    kind == Kind.REQUEST_ANSWERED && fields["id"]?.jsonPrimitive?.contentOrNull == id
 
 /**
  * Optimistic write facade over [ReplicaStore] and [ZirkularApi].
@@ -218,7 +241,13 @@ class ReplicaWrites(
         WrittenOutcome(restored.issue, restored.events)
     }
 
-    suspend fun answerRequest(id: String, draft: AnswerDraft): WriteResult<AgentRequest> {
+    /**
+     * Answers a request. With [hold] the answer goes out with `?hold=1`: the server accepts it at once and
+     * writes it a few seconds later, so an Undo ([reopenRequest]) inside [UNDO_WINDOW_MS] drops it and leaves
+     * nothing in the log. The request shows as answered here until the log has the answer, or until Undo took it
+     * back.
+     */
+    suspend fun answerRequest(id: String, draft: AnswerDraft, hold: Boolean = false): WriteResult<AgentRequest> {
         val request = view().requests[id]
         val local = if (request != null) {
             val payload = buildJsonObject {
@@ -230,11 +259,30 @@ class ReplicaWrites(
         } else {
             emptyList()
         }
-        return store.commit(local) { creds ->
-            val changed = api.answerRequest(creds, id, draft)
+        if (!hold) {
+            return store.commit(local) { creds ->
+                val changed = api.answerRequest(creds, id, draft)
+                WrittenOutcome(changed.request, changed.events)
+            }
+        }
+        val takenBack = CompletableDeferred<Unit>()
+        heldAnswers[id] = takenBack
+        val settled: suspend () -> Unit = {
+            merge(
+                store.state.filter { it.base.requests[id]?.state != AgentRequest.PENDING }.map { },
+                flow { takenBack.await(); emit(Unit) },
+            ).first()
+        }
+        val res = store.commit(local, settle = settled) { creds ->
+            val changed = api.answerRequest(creds, id, draft, hold = true)
             WrittenOutcome(changed.request, changed.events)
         }
+        if (res is WriteResult.Refused) heldAnswers.remove(id, takenBack)
+        return res
     }
+
+    /** Answers sent held whose overlay waits for the log, by request id: Undo releases it. */
+    private val heldAnswers = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     suspend fun reopenRequest(id: String): WriteResult<AgentRequest> {
         val request = view().requests[id]
@@ -245,6 +293,14 @@ class ReplicaWrites(
         }
         return store.commit(local) { creds ->
             val changed = api.reopenRequest(creds, id)
+            // A held answer was dropped on the server: its local answer goes too, before this write's own
+            // overlay does, so the request never flashes answered on its way back to pending.
+            heldAnswers.remove(id)?.let { held ->
+                held.complete(Unit)
+                withTimeoutOrNull(HELD_RELEASE_MS) {
+                    store.state.first { s -> s.overlays.none { o -> o.events.any { it.answers(id) } } }
+                }
+            }
             WrittenOutcome(changed.request, changed.events)
         }
     }
