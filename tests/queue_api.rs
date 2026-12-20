@@ -1,0 +1,296 @@
+//! The pending-actions queue through the API: an answer sent with `hold`
+//! waits beside the log, a reopen in that time leaves no trace, and what came
+//! due while the server was down is written once when it starts again.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use zirkular::apply::apply;
+use zirkular::auth;
+use zirkular::issue_files::IssueFiles;
+use zirkular::model::{Actor, Block, Command, Event, IssueDraft};
+use zirkular::server::router;
+use zirkular::store::{SqliteStore, Store};
+
+const EMAIL: &str = "ane@example.com";
+const PASSWORD: &str = "correct horse";
+
+/// A human, an agent and one request from the agent to the human.
+struct App {
+    store: Arc<SqliteStore>,
+    request: String,
+}
+
+fn id_of(event: &Event) -> String {
+    event.payload["id"].as_str().unwrap().to_string()
+}
+
+impl App {
+    fn new(store: SqliteStore) -> App {
+        let store = Arc::new(store);
+        let ane = id_of(
+            &apply(
+                &*store,
+                &Actor::System,
+                Command::JoinHuman {
+                    name: "Ane Goñi".into(),
+                    email: EMAIL.into(),
+                    role: None,
+                    password_hash: auth::hash_password(PASSWORD).unwrap(),
+                },
+            )
+            .unwrap()[0],
+        );
+        let human = Actor::Member(ane.clone());
+        let forge = id_of(
+            &apply(
+                &*store,
+                &human,
+                Command::JoinAgent {
+                    name: "Forge".into(),
+                    avatar: "orbit".into(),
+                    avatar_image: None,
+                },
+            )
+            .unwrap()[0],
+        );
+        let project = id_of(
+            &apply(
+                &*store,
+                &human,
+                Command::CreateProject {
+                    key: "TST".into(),
+                    name: "Test".into(),
+                },
+            )
+            .unwrap()[0],
+        );
+        let issue = apply(
+            &*store,
+            &human,
+            Command::CreateIssue(IssueDraft {
+                project_id: project,
+                title: "Pick a database".into(),
+                description: None,
+                status: None,
+                assignee_id: None,
+                epic_id: None,
+                due_date: None,
+                complexity: None,
+                labels: vec![],
+                parent: None,
+                files: vec![],
+            }),
+        )
+        .unwrap()[0]
+            .issue_key
+            .clone()
+            .unwrap();
+        let request = id_of(
+            &apply(
+                &*store,
+                &Actor::Member(forge),
+                Command::CreateRequest {
+                    issue_key: issue,
+                    to: ane,
+                    title: "Which one?".into(),
+                    app: None,
+                    blocks: vec![Block::FreeText {
+                        id: String::new(),
+                        label: None,
+                        placeholder: None,
+                        optional: false,
+                    }],
+                },
+            )
+            .unwrap()[0],
+        );
+        App { store, request }
+    }
+
+    async fn send(&self, req: Request<Body>) -> Response {
+        router(self.store.clone()).oneshot(req).await.unwrap()
+    }
+
+    async fn cookie(&self) -> String {
+        let res = self
+            .post(
+                "/api/login",
+                None,
+                json!({"email": EMAIL, "password": PASSWORD}),
+            )
+            .await;
+        let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap();
+        cookie.split(';').next().unwrap().to_string()
+    }
+
+    async fn post(&self, path: &str, cookie: Option<&str>, body: Value) -> Response {
+        let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+        if let Some(cookie) = cookie {
+            req = req.header(header::COOKIE, cookie);
+        }
+        self.send(req.body(Body::from(body.to_string())).unwrap())
+            .await
+    }
+
+    async fn answer(&self, cookie: &str, text: &str, hold: Option<bool>) -> Response {
+        let mut body = json!({"values": {"free_text": {"type": "free_text", "text": text}}});
+        if let Some(hold) = hold {
+            body["hold"] = json!(hold);
+        }
+        let path = format!("/api/requests/{}/answer", self.request);
+        self.post(&path, Some(cookie), body).await
+    }
+
+    async fn reopen(&self, cookie: &str) -> Response {
+        let path = format!("/api/requests/{}/reopen", self.request);
+        self.post(&path, Some(cookie), json!({})).await
+    }
+
+    /// The request events in the log, by kind.
+    fn request_log(&self) -> Vec<String> {
+        request_log(&*self.store)
+    }
+}
+
+fn request_log(store: &dyn Store) -> Vec<String> {
+    store
+        .events_after(0, 1000)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .filter(|k| k.starts_with("request."))
+        .collect()
+}
+
+async fn json_of(res: Response) -> Value {
+    serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn without_the_flag_an_answer_is_written_at_once_as_before() {
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    let res = app.answer(&cookie, "Postgres", None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_of(res).await;
+    assert_eq!(body["request"]["state"], "answered");
+    assert_eq!(body["events"][0]["kind"], "request.answered");
+    assert!(body.get("held_until").is_none());
+    assert_eq!(app.request_log(), ["request.created", "request.answered"]);
+    assert!(app.store.queued_actions().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_held_answer_answers_at_once_and_writes_nothing_yet() {
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    let res = app.answer(&cookie, "Postgres", Some(true)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_of(res).await;
+    assert_eq!(body["request"]["state"], "pending");
+    assert_eq!(body["events"], json!([]));
+    let queued = app.store.queued_actions().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(body["held_until"], json!(queued[0].due_at));
+    assert_eq!(app.request_log(), ["request.created"]);
+
+    // A second tab of the same human is refused while the first is on its way.
+    let res = app.answer(&cookie, "SQLite", Some(true)).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let res = app.answer(&cookie, "SQLite", None).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_held_answer_is_refused_like_any_other() {
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    let path = format!("/api/requests/{}/answer", app.request);
+    // An answer that does not fit the request: the same refusal, held or not.
+    let held = app
+        .post(&path, Some(&cookie), json!({"values": {}, "hold": true}))
+        .await;
+    let now = app.post(&path, Some(&cookie), json!({"values": {}})).await;
+    assert!(held.status().is_client_error());
+    assert_eq!(held.status(), now.status());
+    assert_eq!(json_of(held).await, json_of(now).await);
+    let res = app
+        .post(&path, Some(&cookie), json!({"values": {}, "hold": "yes"}))
+        .await;
+    assert!(res.status().is_client_error());
+    assert!(app.store.queued_actions().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reopening_a_held_answer_drops_it_and_leaves_no_trace() {
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    app.answer(&cookie, "Postgres", Some(true)).await;
+
+    let res = app.reopen(&cookie).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_of(res).await;
+    assert_eq!(body["request"]["state"], "pending");
+    assert_eq!(body["events"], json!([]));
+    assert!(app.store.queued_actions().unwrap().is_empty());
+    assert_eq!(app.request_log(), ["request.created"]);
+
+    // Nothing is left to apply later, and the request can be answered again.
+    apply(&*app.store, &Actor::System, Command::ApplyDueActions).unwrap();
+    assert_eq!(app.request_log(), ["request.created"]);
+    let res = app.answer(&cookie, "SQLite", None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(app.request_log(), ["request.created", "request.answered"]);
+}
+
+/// Start the real server on `home`, give it a moment, then stop it.
+async fn serve_briefly(home: &Path) {
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&home.join("zirkular.db")).unwrap());
+    let files = Arc::new(IssueFiles::open(home, 1 << 20).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(zirkular::server::serve(store, files, listener));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn an_answer_that_came_due_while_the_server_was_down_is_written_once_on_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("zirkular.db");
+    let request = {
+        let app = App::new(SqliteStore::open(&db).unwrap());
+        let cookie = app.cookie().await;
+        app.answer(&cookie, "Postgres", Some(true)).await;
+        assert_eq!(app.request_log(), ["request.created"]);
+        app.request.clone()
+    };
+    // The tab closed and the server went down before it was due; it is
+    // overdue by the time the server is back.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE pending_actions SET due_at = due_at - 60000", [])
+        .unwrap();
+
+    serve_briefly(dir.path()).await;
+    let store = SqliteStore::open(&db).unwrap();
+    assert_eq!(request_log(&store), ["request.created", "request.answered"]);
+    assert!(store.queued_actions().unwrap().is_empty());
+    let answered = store.request(&request).unwrap().unwrap();
+    let draft = serde_json::to_value(answered.answer.unwrap().draft).unwrap();
+    assert_eq!(draft["values"]["free_text"]["text"], "Postgres");
+    drop(store);
+
+    // Starting again writes nothing more.
+    serve_briefly(dir.path()).await;
+    let store = SqliteStore::open(&db).unwrap();
+    assert_eq!(request_log(&store), ["request.created", "request.answered"]);
+}

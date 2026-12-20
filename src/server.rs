@@ -110,6 +110,19 @@ impl AppState {
         Ok(())
     }
 
+    /// Write the held actions whose time has come (`apply::queue`).
+    pub(crate) async fn apply_due_actions(&self) -> Result<()> {
+        let store = self.store.clone();
+        let events = blocking(move || {
+            crate::apply::apply(&*store, &Actor::System, Command::ApplyDueActions)
+        })
+        .await?;
+        if !events.is_empty() {
+            self.hub.wrote();
+        }
+        Ok(())
+    }
+
     /// Run a command as `actor` off the async threads, then wake the streams.
     pub(crate) async fn apply(&self, actor: &Member, command: Command) -> Result<Vec<Event>> {
         let store = self.store.clone();
@@ -172,6 +185,11 @@ pub async fn serve(
             tracing::warn!("clearing temp uploads failed: {e}");
         }
     }
+    // What came due while the server was down applies before anyone can ask.
+    if let Err(e) = state.apply_due_actions().await {
+        tracing::warn!("applying held actions failed: {e}");
+    }
+    tokio::spawn(apply_due_actions_forever(state.clone()));
     tokio::spawn(settle_text_forever(state.clone()));
     tokio::spawn(sweep_attachments_forever(state.clone()));
     axum::serve(listener, router_with(state))
@@ -196,6 +214,20 @@ async fn sweep_attachments_forever(state: AppState) {
             Ok(0) => {}
             Ok(n) => tracing::info!("swept {n} unused attachment files"),
             Err(e) => tracing::warn!("sweeping attachments failed: {e}"),
+        }
+    }
+}
+
+/// How often the queue of held actions is looked at. A held action is written
+/// at most this much after its `due_at`.
+const QUEUE_TICK: std::time::Duration = std::time::Duration::from_millis(500);
+
+async fn apply_due_actions_forever(state: AppState) {
+    let mut tick = tokio::time::interval(QUEUE_TICK);
+    loop {
+        tick.tick().await;
+        if let Err(e) = state.apply_due_actions().await {
+            tracing::warn!("applying held actions failed: {e}");
         }
     }
 }

@@ -17,6 +17,7 @@ mod links;
 mod personal;
 #[cfg(test)]
 mod project_icon_tests;
+pub mod queue;
 mod requests;
 pub mod restore;
 mod settle;
@@ -210,6 +211,8 @@ fn decide_command(tx: &mut dyn Tx, who: &Who, command: &Command, now: i64) -> Re
             blocks,
         } => requests::create_request(tx, who, now, issue_key, to, title, app.as_ref(), blocks),
         Command::AnswerRequest { id, answer } => requests::answer_request(tx, who, now, id, answer),
+        Command::HoldAnswer { id, answer } => queue::hold_answer(tx, who, now, id, answer),
+        Command::ApplyDueActions => queue::apply_due(tx, who, now),
         Command::ReopenRequest { id } => restore::reopen_request(tx, who, now, id),
         Command::ResolveRequest { id, resolution } => {
             requests::resolve_request(tx, who, now, id, resolution)
