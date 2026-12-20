@@ -24,8 +24,8 @@ use crate::events::{
 };
 use crate::model::{
     AgentAccess, Code, CodeKind, Command, Comment, Effect, Epic, Event, Issue, IssueFile,
-    IssueLink, Kind, LaneEntry, Member, MemberId, NewEvent, PendingFile, Project, ReleaseReason,
-    Request, Status, SYSTEM_ACTOR,
+    IssueLink, Kind, LaneEntry, Member, MemberId, NewEvent, PendingAction, PendingFile, Project,
+    ReleaseReason, Request, Status, SYSTEM_ACTOR,
 };
 use crate::store::{Hidden, IssueFilter, Tx};
 
@@ -565,5 +565,11 @@ impl Tx for Masked<'_> {
     }
     fn effect(&mut self, effect: &Effect) -> Result<()> {
         self.tx.effect(effect)
+    }
+    fn queued_action(&mut self, kind: &str, target: &str) -> Result<Option<PendingAction>> {
+        self.tx.queued_action(kind, target)
+    }
+    fn due_actions(&mut self, now: i64) -> Result<Vec<PendingAction>> {
+        self.tx.due_actions(now)
     }
 }

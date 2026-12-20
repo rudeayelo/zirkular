@@ -2,6 +2,7 @@ mod feed;
 mod inbox;
 mod links;
 mod project;
+mod queue;
 mod read;
 mod scope;
 
@@ -18,7 +19,8 @@ use crate::error::Result;
 use crate::events::{self, IssueSlice};
 use crate::model::{
     Code, CodeKind, Comment, Device, Effect, Epic, Event, InboxRow, Issue, IssueFile, IssueLink,
-    Kind, LaneEntry, Member, Mention, NewEvent, PendingFile, Platform, Project, Request, Status,
+    Kind, LaneEntry, Member, Mention, NewEvent, PendingAction, PendingFile, Platform, Project,
+    Request, Status,
 };
 
 /// The migration after which every member has a personal project.
@@ -50,6 +52,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (22, include_str!("migrations/0022_inbox.sql")),
     (23, include_str!("migrations/0023_devices.sql")),
     (24, include_str!("migrations/0024_project_icon.sql")),
+    (25, include_str!("migrations/0025_pending_actions.sql")),
 ];
 
 /// The migration that gave every project an agent access mode: from it on,
@@ -431,8 +434,18 @@ impl Tx for SqliteTx<'_> {
                 conn.execute("DELETE FROM tokens WHERE member_id = ?1", [member_id])?;
                 conn.execute("DELETE FROM devices WHERE member_id = ?1", [member_id])?;
             }
+            Effect::HoldAction { action } => queue::insert(conn, action)?,
+            Effect::DropAction { id } => queue::delete(conn, id)?,
         }
         Ok(())
+    }
+
+    fn queued_action(&mut self, kind: &str, target: &str) -> Result<Option<PendingAction>> {
+        queue::find(&self.0, kind, target)
+    }
+
+    fn due_actions(&mut self, now: i64) -> Result<Vec<PendingAction>> {
+        queue::due(&self.0, now)
     }
 }
 
@@ -769,6 +782,10 @@ impl Store for SqliteStore {
             events: count("events")?,
             members: count("members")?,
         })
+    }
+
+    fn queued_actions(&self) -> Result<Vec<PendingAction>> {
+        queue::all(&self.conn())
     }
 
     fn add_attachment(&self, a: &Attachment) -> Result<()> {

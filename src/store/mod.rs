@@ -9,8 +9,8 @@ use crate::error::Result;
 use crate::events::IssueSlice;
 use crate::model::{
     Code, CodeKind, Comment, Device, Effect, Epic, Event, InboxRow, Issue, IssueFile, IssueLink,
-    LaneEntry, Member, MemberId, Mention, NewEvent, PendingFile, Project, ProjectId, Request,
-    RequestState, Status,
+    LaneEntry, Member, MemberId, Mention, NewEvent, PendingAction, PendingFile, Project, ProjectId,
+    Request, RequestState, Status,
 };
 
 pub use sqlite::SqliteStore;
@@ -67,6 +67,11 @@ pub trait Tx {
     /// Write something that lives next to the log: credentials, tokens, codes.
     /// None of it is derived from events, so none of it appears in them.
     fn effect(&mut self, effect: &Effect) -> Result<()>;
+    /// The held action of this kind still waiting on this target, if any.
+    /// Held actions are queued and dropped by `effect`.
+    fn queued_action(&mut self, kind: &str, target: &str) -> Result<Option<PendingAction>>;
+    /// The held actions due at `now`, oldest due first.
+    fn due_actions(&mut self, now: i64) -> Result<Vec<PendingAction>>;
 }
 
 pub trait Store: Send + Sync + 'static {
@@ -174,6 +179,9 @@ pub trait Store: Send + Sync + 'static {
 
     /// Schema version, integrity check result and counts, for `doctor`.
     fn health(&self) -> Result<Health>;
+
+    /// The actions the server is still holding, in the order they will apply.
+    fn queued_actions(&self) -> Result<Vec<PendingAction>>;
 
     /// Attachments are kept beside the log, never in it: requests name them.
     fn add_attachment(&self, attachment: &Attachment) -> Result<()>;

@@ -213,6 +213,10 @@ fn present(tx: &mut dyn Tx, coming: &BTreeSet<String>, key: &str) -> Result<bool
 /// request is pending again. An answer given elsewhere (`via`) stays.
 pub(super) fn reopen_request(tx: &mut dyn Tx, who: &Who, now: i64, id: &str) -> Result<Decision> {
     who.require_human()?;
+    // Still held: it never reached the log, so taking it back writes nothing.
+    if let Some(decision) = super::queue::take_back(tx, who, id)? {
+        return Ok(decision);
+    }
     let request = tx
         .request(id)?
         .ok_or_else(|| Error::NotFound(format!("request {id} not found")))?;
