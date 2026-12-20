@@ -267,22 +267,35 @@ class ReplicaWrites(
         }
         val takenBack = CompletableDeferred<Unit>()
         heldAnswers[id] = takenBack
+        // However the wait ends (the log has it, Undo, the timeout, cancellation), the entry goes with it.
+        // Only this answer's own entry: a newer answer to the same request keeps its own.
+        val forget = { heldAnswers.remove(id, takenBack) }
         val settled: suspend () -> Unit = {
-            merge(
-                store.state.filter { it.base.requests[id]?.state != AgentRequest.PENDING }.map { },
-                flow { takenBack.await(); emit(Unit) },
-            ).first()
+            try {
+                merge(
+                    store.state.filter { it.base.requests[id]?.state != AgentRequest.PENDING }.map { },
+                    flow { takenBack.await(); emit(Unit) },
+                ).first()
+            } finally {
+                forget()
+            }
         }
-        val res = store.commit(local, settle = settled) { creds ->
-            val changed = api.answerRequest(creds, id, draft, hold = true)
-            WrittenOutcome(changed.request, changed.events)
+        val res = try {
+            store.commit(local, settle = settled) { creds ->
+                val changed = api.answerRequest(creds, id, draft, hold = true)
+                WrittenOutcome(changed.request, changed.events)
+            }
+        } catch (e: Throwable) {
+            forget()
+            throw e
         }
-        if (res is WriteResult.Refused) heldAnswers.remove(id, takenBack)
+        // Refused, or accepted with no local copy to wait with: nothing will settle it.
+        if (res is WriteResult.Refused || local.isEmpty()) forget()
         return res
     }
 
     /** Answers sent held whose overlay waits for the log, by request id: Undo releases it. */
-    private val heldAnswers = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    internal val heldAnswers = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     suspend fun reopenRequest(id: String): WriteResult<AgentRequest> {
         val request = view().requests[id]

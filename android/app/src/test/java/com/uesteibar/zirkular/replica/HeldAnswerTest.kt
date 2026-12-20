@@ -13,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -65,13 +66,13 @@ class HeldAnswerTest {
     private fun reply(body: String) =
         server.enqueue(MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(body).build())
 
-    private fun makeStore(scope: CoroutineScope): ReplicaStore {
+    private fun makeStore(scope: CoroutineScope, heldSettleMs: Long? = null): ReplicaStore {
         val initial = Replica(
             seq = 10,
             members = mapOf(ada.id to ada, bot.id to bot),
             projects = mapOf(project.id to project),
             issues = mapOf(issue.key to issue),
-            requests = mapOf(asked.id to asked),
+            requests = listOf("r_1", "r_2", "r_3").associateWith { asked.copy(id = it) },
         )
         val backend = object : ReplicaBackend {
             override suspend fun snapshot(credentials: Credentials) = Snapshot(seq = initial.seq)
@@ -89,8 +90,9 @@ class HeldAnswerTest {
             override suspend fun save(server: String, memberId: String, replica: Replica) = Unit
             override suspend fun clear() = Unit
         }
-        // The local copy of a held answer waits for the log however long the test's virtual clock runs.
-        return ReplicaStore(backend, stream, cache, scope, heldSettleMs = null)
+        // Unless a test says otherwise, the local copy of a held answer waits for the log however long the
+        // test's virtual clock runs.
+        return ReplicaStore(backend, stream, cache, scope, heldSettleMs = heldSettleMs)
     }
 
     @Test
@@ -156,6 +158,46 @@ class HeldAnswerTest {
         assertEquals(AgentRequest.ANSWERED, store.state.value.base.requests["r_1"]?.state)
         assertTrue(store.state.value.overlays.isEmpty())
     }
+
+    @Test
+    fun aHeldAnswerIsForgottenOnceItSettlesHoweverItEnds() = runTest {
+        val store = makeStore(backgroundScope, heldSettleMs = 15_000)
+        store.start(session)
+        runCurrent()
+        val writes = ReplicaWrites(store, api)
+
+        // The log brings it.
+        reply("$pendingJson,\"held_until\":16000}")
+        assertTrue(writes.answerRequest("r_1", draft, hold = true) is WriteResult.Ok)
+        assertTrue(writes.heldAnswers.containsKey("r_1"))
+        events.send(StreamItem.Events(listOf(answeredInLog())))
+        runCurrent()
+        assertTrue(store.state.value.overlays.isEmpty())
+        assertTrue(writes.heldAnswers.isEmpty())
+
+        // The log never brings it, and the local copy stops waiting.
+        reply(pendingJson.replace("r_1", "r_2") + ",\"held_until\":16000}")
+        assertTrue(writes.answerRequest("r_2", draft, hold = true) is WriteResult.Ok)
+        assertTrue(writes.heldAnswers.containsKey("r_2"))
+        advanceTimeBy(15_001)
+        runCurrent()
+        assertTrue(store.state.value.overlays.isEmpty())
+        assertTrue(writes.heldAnswers.isEmpty())
+
+        // A request this replica does not hold yet has no local copy to wait with.
+        reply(pendingJson.replace("r_1", "r_9") + ",\"held_until\":16000}")
+        assertTrue(writes.answerRequest("r_9", draft, hold = true) is WriteResult.Ok)
+        runCurrent()
+        assertTrue(writes.heldAnswers.isEmpty())
+    }
+
+    private fun answeredInLog() = LogEvent(
+        seq = 11, at = 16000, actor = ada.id, kind = Kind.REQUEST_ANSWERED, issueKey = issue.key,
+        payload = buildJsonObject {
+            put("id", "r_1")
+            put("values", buildJsonObject { put("b1", "yes") })
+        },
+    )
 
     @Test
     fun theReceiptOffersUndoOnlyInsideItsWindow() {
