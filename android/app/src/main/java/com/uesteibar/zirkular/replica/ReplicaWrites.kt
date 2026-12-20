@@ -19,11 +19,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -315,6 +317,26 @@ class ReplicaWrites(
                 }
             }
             WrittenOutcome(changed.request, changed.events)
+        }
+    }
+
+    /**
+     * The Undo of a bundle's receipt: takes back every answer in [sent] at once, each reopen going as
+     * soon as its own answer is in. One after another, the last reopen of a long bundle could reach the
+     * server after it wrote that answer, and the asker would read the answer and its reopening.
+     * [onRefused] hears of a reopen the server refused.
+     */
+    suspend fun takeBackAnswers(
+        sent: Map<String, Deferred<WriteResult<AgentRequest>>>,
+        onRefused: (String) -> Unit,
+    ) = coroutineScope {
+        for ((id, answer) in sent) {
+            launch {
+                if (answer.await() is WriteResult.Ok) {
+                    val res = reopenRequest(id)
+                    if (res is WriteResult.Refused) onRefused(res.message)
+                }
+            }
         }
     }
 

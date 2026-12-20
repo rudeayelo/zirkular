@@ -584,15 +584,7 @@ private fun BundleRequestPage(
             subtitle = "$askerLabel reads them on its next sync · ${issue?.title ?: group.issueKey}",
             undoUntil = (oldestSent ?: System.currentTimeMillis()) + UNDO_WINDOW_MS,
             onUndo = {
-                writeScope.launch {
-                    for ((reqId, deferred) in sentSnapshot) {
-                        val prior = deferred.await()
-                        if (prior is WriteResult.Ok) {
-                            val res = writes.reopenRequest(reqId)
-                            if (res is WriteResult.Refused) onToast(res.message)
-                        }
-                    }
-                }
+                writeScope.launch { writes.takeBackAnswers(sentSnapshot, onToast) }
             },
         )
         onBack()
