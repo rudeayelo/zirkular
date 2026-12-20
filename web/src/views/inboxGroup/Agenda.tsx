@@ -33,7 +33,7 @@ export function AgendaDetail({
   closing,
 }: {
   g: Group
-  /** The last open line was answered, by hand or by "accept all": the answers that closed the group. */
+  /** The last open line was answered, by hand or by "accept all": every answer the visit sent that still stands. */
   onAllSent: (closing: SentAnswer[]) => void
   onEdge: (dir: 1 | -1) => void
   /** The receipt of the answer that opened this group, above it. */
@@ -43,7 +43,7 @@ export function AgendaDetail({
 }) {
   const rs = g.requests
   const ids = rs.map((r) => r.id)
-  const { send, undo, undoable, accept, sentOf } = useAnswers(rs)
+  const { send, undo, undoable, accept, sentInVisit } = useAnswers(rs)
   const [active, setActive] = useState<string | null>(openOf(rs)[0]?.id ?? null)
   const list = useRef<HTMLDivElement>(null)
   const names = useAgentNames(askers(rs))
@@ -71,7 +71,7 @@ export function AgendaDetail({
       return false
     }
     setActive(null)
-    onAllSent(sentOf(done))
+    onAllSent(sentInVisit())
     return true
   }
 
