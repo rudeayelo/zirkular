@@ -179,6 +179,13 @@ export function undoable(sent: Promise<boolean>, inverse: (sent: Promise<boolean
 const HELD_ANSWER_SETTLE_MS = 15_000
 
 /**
+ * An answer on its way, by request: whether the server took the hold, how to let its local copy go,
+ * and when that copy has gone. Both the receipt's Undo and the ordinary Reopen take it back through it.
+ */
+type HeldAnswer = { accepted: Promise<boolean>; release: () => void; settled: Promise<boolean> }
+const heldAnswers = new Map<string, HeldAnswer>()
+
+/**
  * The request leaves the pending list and the answer goes out at once, held: the server
  * writes it to the log a few seconds later. Undo before that drops it on the server and
  * nothing reaches the log; after that it is the usual reopen. The local copy stays until
@@ -189,9 +196,9 @@ export function answerRequest(id: string, body: AnswerDraft): Undoable | null {
   if (!r) return null
   let accepted: (ok: boolean) => void = () => {}
   const held = new Promise<boolean>((resolve) => (accepted = resolve))
-  let takenBack = () => {}
-  const undone = new Promise<void>((resolve) => (takenBack = resolve))
-  void commit([localEvent(me(), KIND.requestAnswered, r.issue_key, { id, ...body })], async () => {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  const settled = commit([localEvent(me(), KIND.requestAnswered, r.issue_key, { id, ...body })], async () => {
     try {
       await api.answer(id, body, { hold: true })
     } catch (e) {
@@ -199,22 +206,37 @@ export function answerRequest(id: string, body: AnswerDraft): Undoable | null {
       throw e
     }
     accepted(true)
-    await Promise.race([untilGone((s) => s.requests[id]?.state === 'pending', HELD_ANSWER_SETTLE_MS), undone])
+    await Promise.race([untilGone((s) => s.requests[id]?.state === 'pending', HELD_ANSWER_SETTLE_MS), released])
     return { events: [] }
   })
-  return undoable(held, (held) =>
-    commitAfter(held, [localEvent(me(), KIND.requestReopened, r.issue_key, { id })], async () => {
-      const written = await api.reopenRequest(id)
-      takenBack()
-      return written
-    }),
-  )
+  const answer: HeldAnswer = { accepted: held, release, settled }
+  heldAnswers.set(id, answer)
+  void settled.then(() => heldAnswers.get(id) === answer && heldAnswers.delete(id))
+  return undoable(held, () => takeBack(id, r.issue_key, answer))
 }
 
-/** Takes an answer back after its Undo has gone: the request is pending again. The server allows it for a while. */
+/**
+ * Takes a held answer back once the server has it. When the reopen is in, the answer's local copy goes
+ * first and the reopen's after it, so the request never shows answered again on its way to pending.
+ */
+function takeBack(id: string, issueKey: string, answer: HeldAnswer): Promise<boolean> {
+  return commitAfter(answer.accepted, [localEvent(me(), KIND.requestReopened, issueKey, { id })], async () => {
+    const written = await api.reopenRequest(id)
+    answer.release()
+    await answer.settled
+    return written
+  })
+}
+
+/**
+ * Takes an answer back: the request is pending again. One still on its way goes like its Undo; one
+ * already in the log is reopened, which the server allows for a while.
+ */
 export function reopenRequest(id: string): Promise<boolean> {
   const r = view().requests[id]
   if (!r) return Promise.resolve(false)
+  const held = heldAnswers.get(id)
+  if (held) return takeBack(id, r.issue_key, held)
   return commit([localEvent(me(), KIND.requestReopened, r.issue_key, { id })], () => api.reopenRequest(id))
 }
 

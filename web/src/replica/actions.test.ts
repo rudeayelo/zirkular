@@ -152,6 +152,21 @@ describe('answers', () => {
     await vi.waitFor(() => expect(received('r1')?.answer?.values?.free_text).toEqual({ type: 'free_text', text: 'Because', changed: true }))
   })
 
+  it('the ordinary Reopen while the answer is held takes it back like Undo: pending, with nothing left over, the moment the server answers', async () => {
+    vi.spyOn(api, 'answer').mockResolvedValue({ events: [], held_until: 8_000 })
+    const reopen = vi.spyOn(api, 'reopenRequest').mockResolvedValue({ events: [] } as never)
+    answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
+    await Promise.resolve()
+    expect(state()).toBe('answered')
+    const done = reopenRequest('r1')
+    expect(state()).toBe('pending')
+    expect(await done).toBe(true)
+    expect(reopen).toHaveBeenCalledWith('r1')
+    expect(state()).toBe('pending')
+    expect(overlays()).toHaveLength(0)
+    expect(useReplica.getState().base.seq).toBe(2)
+  })
+
   it('a refused reopen leaves the answer standing', async () => {
     receiveEvents([answered])
     vi.spyOn(api, 'reopenRequest').mockRejectedValue(new Error('an answer can be taken back for ten minutes'))
