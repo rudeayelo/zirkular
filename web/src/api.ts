@@ -211,7 +211,9 @@ export const api = {
 
   /** A short-lived URL that shows one HTML demo in a sandboxed frame. */
   demoTicket: (attachment: string) => post<{ url: string; expires_at: number }>(`/api/attachments/${encodeURIComponent(attachment)}/ticket`),
-  answer: (id: string, body: AnswerDraft) => post<Written>(`/api/requests/${encodeURIComponent(id)}/answer`, body),
+  /** `hold`: the server keeps the answer out of the log for a few seconds, so a reopen in that time leaves no trace. */
+  answer: (id: string, body: AnswerDraft, opts?: { hold?: boolean }) =>
+    post<Written & { held_until?: number }>(`/api/requests/${encodeURIComponent(id)}/answer`, opts?.hold ? { ...body, hold: true } : body),
   /** The human who answered takes it back, within ten minutes. */
   reopenRequest: (id: string) => post<Written>(`/api/requests/${encodeURIComponent(id)}/reopen`),
 
