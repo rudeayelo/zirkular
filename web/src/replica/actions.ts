@@ -160,7 +160,11 @@ export async function releaseClaim(key: string) {
   if (ok) showToast(`${key} released`)
 }
 
-/** How long the Undo of a delete or an answer is offered. The server keeps it undoable for longer. */
+/**
+ * How long the Undo of a delete or an answer is offered. The server holds an answer a second longer
+ * (`HOLD_MS` in `src/apply/queue.rs`), so an Undo sent at the last instant still finds it held; the
+ * Android app offers the same window. `tests/queue_api.rs` checks the three agree.
+ */
 export const UNDO_WINDOW_MS = 5000
 
 /** A write that went out at once, and its Undo: the inverse write, sent once the first is in. */
