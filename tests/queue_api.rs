@@ -11,6 +11,8 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tower::ServiceExt;
 use zirkular::apply::apply;
 use zirkular::auth;
@@ -445,13 +447,32 @@ async fn reopening_a_held_answer_whose_issue_was_deleted_meanwhile_is_not_found_
     assert_eq!(app.store.queued_actions().unwrap(), held);
 }
 
-/// Start the real server on `home`, give it a moment, then stop it.
+/// Start the real server on `home`, wait until it answers `/api/health`, then
+/// stop it. It applies what came due before it serves, so once it answers,
+/// that is done.
 async fn serve_briefly(home: &Path) {
     let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&home.join("zirkular.db")).unwrap());
     let files = Arc::new(IssueFiles::open(home, 1 << 20).unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(zirkular::server::serve(store, files, listener));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // The socket is bound already, so the request waits in its backlog until
+    // the server starts serving.
+    let health = async {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /api/health HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response
+    };
+    let response = tokio::time::timeout(Duration::from_secs(10), health)
+        .await
+        .expect("the server did not answer /api/health within 10 s");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     server.abort();
     let _ = server.await;
 }
