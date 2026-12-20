@@ -81,17 +81,52 @@ describe('answers', () => {
     useSession.setState({ member: { id: 'u1' } as Member })
   })
 
-  it('an answer goes out at once, and Undo takes it back with a reopen', async () => {
-    const answer = vi.spyOn(api, 'answer').mockResolvedValue({ events: [answered] })
-    const reopen = vi.spyOn(api, 'reopenRequest').mockResolvedValue({ events: [reopened] } as never)
+  it('an answer goes out at once, held, and Undo drops it before anything reaches the log', async () => {
+    const answer = vi.spyOn(api, 'answer').mockResolvedValue({ events: [], held_until: 8_000 })
+    const reopen = vi.spyOn(api, 'reopenRequest').mockResolvedValue({ events: [] } as never)
     const handle = answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })!
     expect(state()).toBe('answered')
-    expect(answer).toHaveBeenCalledWith('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
+    expect(answer).toHaveBeenCalledWith('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } }, { hold: true })
     const undone = handle.undo()
     expect(state()).toBe('pending')
     expect(await undone).toBe(true)
     expect(reopen).toHaveBeenCalledWith('r1')
-    receiveEvents([answered, reopened])
+    await vi.waitFor(() => expect(overlays()).toHaveLength(0))
+    expect(state()).toBe('pending')
+    expect(useReplica.getState().base.seq).toBe(2)
+  })
+
+  it('a held answer stays answered here until the log has it', async () => {
+    vi.spyOn(api, 'answer').mockResolvedValue({ events: [], held_until: 8_000 })
+    answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(state()).toBe('answered')
+    expect(overlays()).toHaveLength(1)
+    receiveEvents([answered])
+    await vi.waitFor(() => expect(overlays()).toHaveLength(0))
+    expect(state()).toBe('answered')
+  })
+
+  it('Undo after the server wrote the answer is the usual reopen', async () => {
+    vi.spyOn(api, 'answer').mockResolvedValue({ events: [], held_until: 8_000 })
+    const reopen = vi.spyOn(api, 'reopenRequest').mockResolvedValue({ events: [reopened] } as never)
+    const handle = answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })!
+    receiveEvents([answered])
+    expect(await handle.undo()).toBe(true)
+    expect(reopen).toHaveBeenCalledWith('r1')
+    expect(state()).toBe('pending')
+    receiveEvents([reopened])
+    await vi.waitFor(() => expect(overlays()).toHaveLength(0))
+    expect(state()).toBe('pending')
+  })
+
+  it('an answer the server refused is not undone: nothing was sent to take back', async () => {
+    vi.spyOn(api, 'answer').mockRejectedValue(new Error('this request is already being answered'))
+    const reopen = vi.spyOn(api, 'reopenRequest')
+    const handle = answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })!
+    expect(await handle.undo()).toBe(false)
+    expect(reopen).not.toHaveBeenCalled()
     expect(state()).toBe('pending')
     expect(overlays()).toHaveLength(0)
   })
@@ -107,14 +142,14 @@ describe('answers', () => {
 
   it('what the agent receives is the answer the log holds: nothing while it is on its way, then the server\'s', async () => {
     const withLabel: LogEvent = { ...answered, payload: { id: 'r1', values: { free_text: { type: 'free_text', text: 'Because', changed: true } } } }
-    vi.spyOn(api, 'answer').mockResolvedValue({ events: [withLabel] })
+    vi.spyOn(api, 'answer').mockResolvedValue({ events: [], held_until: 8_000 })
     answerRequest('r1', { values: { free_text: { type: 'free_text', text: 'Because' } } })
     expect(state()).toBe('answered')
     expect(received('r1')).toBeUndefined()
-    await vi.waitFor(() => expect(overlays()[0]?.confirmedSeq).toBe(3))
+    await Promise.resolve()
     expect(received('r1')).toBeUndefined()
     receiveEvents([withLabel])
-    expect(received('r1')?.answer?.values?.free_text).toEqual({ type: 'free_text', text: 'Because', changed: true })
+    await vi.waitFor(() => expect(received('r1')?.answer?.values?.free_text).toEqual({ type: 'free_text', text: 'Because', changed: true }))
   })
 
   it('a refused reopen leaves the answer standing', async () => {

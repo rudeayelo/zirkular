@@ -171,13 +171,39 @@ export function undoable(sent: Promise<boolean>, inverse: (sent: Promise<boolean
   return { undo: () => (undone ??= inverse(sent)) }
 }
 
-/** The request leaves the pending list and the answer goes out at once. Undo takes it back. */
+/** How long a held answer may take to reach the log: the server writes it a few seconds after it is sent. */
+const HELD_ANSWER_SETTLE_MS = 15_000
+
+/**
+ * The request leaves the pending list and the answer goes out at once, held: the server
+ * writes it to the log a few seconds later. Undo before that drops it on the server and
+ * nothing reaches the log; after that it is the usual reopen. The local copy stays until
+ * the log has the answer, or until Undo has taken it back.
+ */
 export function answerRequest(id: string, body: AnswerDraft): Undoable | null {
   const r = view().requests[id]
   if (!r) return null
-  const sent = commit([localEvent(me(), KIND.requestAnswered, r.issue_key, { id, ...body })], () => api.answer(id, body))
-  return undoable(sent, (sent) =>
-    commitAfter(sent, [localEvent(me(), KIND.requestReopened, r.issue_key, { id })], () => api.reopenRequest(id)),
+  let accepted: (ok: boolean) => void = () => {}
+  const held = new Promise<boolean>((resolve) => (accepted = resolve))
+  let takenBack = () => {}
+  const undone = new Promise<void>((resolve) => (takenBack = resolve))
+  void commit([localEvent(me(), KIND.requestAnswered, r.issue_key, { id, ...body })], async () => {
+    try {
+      await api.answer(id, body, { hold: true })
+    } catch (e) {
+      accepted(false)
+      throw e
+    }
+    accepted(true)
+    await Promise.race([untilGone((s) => s.requests[id]?.state === 'pending', HELD_ANSWER_SETTLE_MS), undone])
+    return { events: [] }
+  })
+  return undoable(held, (held) =>
+    commitAfter(held, [localEvent(me(), KIND.requestReopened, r.issue_key, { id })], async () => {
+      const written = await api.reopenRequest(id)
+      takenBack()
+      return written
+    }),
   )
 }
 
@@ -192,11 +218,11 @@ export function reopenRequest(id: string): Promise<boolean> {
 const DELETE_SETTLE_MS = 8_000
 
 /** Resolves when the confirmed state no longer holds the issue (or after a while). */
-function untilGone(held: (r: Replica) => boolean) {
+function untilGone(held: (r: Replica) => boolean, settleMs = DELETE_SETTLE_MS) {
   return new Promise<void>((resolve) => {
     const done = () => (unsubscribe(), clearTimeout(timer), resolve())
     const unsubscribe = useReplica.subscribe((s) => held(s.base) || done())
-    const timer = setTimeout(done, DELETE_SETTLE_MS)
+    const timer = setTimeout(done, settleMs)
     if (!held(useReplica.getState().base)) done()
   })
 }
