@@ -5,7 +5,7 @@ mod attachments;
 mod devices;
 mod issue_files;
 
-pub use agents::{invite_url, PUBLIC_URL_ENV};
+pub use agents::{invite_url, refuse_misplaced_hold, HOLD_PARAM, PUBLIC_URL_ENV};
 pub use attachments::{DEMO_CSP, DEMO_PATH};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};

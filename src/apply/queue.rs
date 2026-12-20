@@ -19,9 +19,21 @@ use crate::error::{Error, Result};
 use crate::model::{Actor, Effect, NewEvent, PendingAction};
 use crate::store::Tx;
 
-/// How long the server holds an action before applying it: the window the
-/// client has to take it back.
-pub const HOLD_MS: i64 = 5_000;
+/// How long the apps offer Undo after an answer (`UNDO_WINDOW_MS` in the web
+/// app and in the Android app). They count it from the tap, by their own clock.
+pub const CLIENT_UNDO_WINDOW_MS: i64 = 5_000;
+
+/// How much longer the server holds than the apps offer Undo. The apps count
+/// from the tap and the server from the moment the answer reaches it, so an
+/// Undo tapped at the last instant can reach the server later than the answer
+/// did by up to the difference in the two trips; without a margin it could
+/// find the answer already written. A second covers a slow network without
+/// sending the server's clock to the apps.
+pub const HOLD_MARGIN_MS: i64 = 1_000;
+
+/// How long the server holds an action before applying it: the apps' Undo
+/// window plus the margin, so an Undo they offer always finds the row.
+pub const HOLD_MS: i64 = CLIENT_UNDO_WINDOW_MS + HOLD_MARGIN_MS;
 
 /// The kind of an answer waiting in the queue.
 pub const ANSWERED: &str = "request.answered";

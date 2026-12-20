@@ -1,4 +1,4 @@
-//! The pending-actions queue through the API: an answer sent with `hold`
+//! The pending-actions queue through the API: an answer sent with `?hold=1`
 //! waits beside the log, a reopen in that time leaves no trace, and what came
 //! due while the server was down is written once when it starts again.
 
@@ -141,11 +141,11 @@ impl App {
     }
 
     async fn answer(&self, cookie: &str, text: &str, hold: Option<bool>) -> Response {
-        let mut body = json!({"values": {"free_text": {"type": "free_text", "text": text}}});
+        let body = json!({"values": {"free_text": {"type": "free_text", "text": text}}});
+        let mut path = format!("/api/requests/{}/answer", self.request);
         if let Some(hold) = hold {
-            body["hold"] = json!(hold);
+            path.push_str(if hold { "?hold=1" } else { "?hold=0" });
         }
-        let path = format!("/api/requests/{}/answer", self.request);
         self.post(&path, Some(cookie), body).await
     }
 
@@ -216,17 +216,76 @@ async fn a_held_answer_is_refused_like_any_other() {
     let path = format!("/api/requests/{}/answer", app.request);
     // An answer that does not fit the request: the same refusal, held or not.
     let held = app
-        .post(&path, Some(&cookie), json!({"values": {}, "hold": true}))
+        .post(
+            &format!("{path}?hold=1"),
+            Some(&cookie),
+            json!({"values": {}}),
+        )
         .await;
     let now = app.post(&path, Some(&cookie), json!({"values": {}})).await;
     assert!(held.status().is_client_error());
     assert_eq!(held.status(), now.status());
     assert_eq!(json_of(held).await, json_of(now).await);
+    assert!(app.store.queued_actions().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hold_is_a_query_flag_of_the_answer_route_and_nothing_else() {
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    let path = format!("/api/requests/{}/answer", app.request);
+    let answer = json!({"values": {"free_text": {"type": "free_text", "text": "Postgres"}}});
+
+    // A value it does not know is refused, saying what it takes.
     let res = app
-        .post(&path, Some(&cookie), json!({"values": {}, "hold": "yes"}))
+        .post(&format!("{path}?hold=yes"), Some(&cookie), answer.clone())
         .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let message = json_of(res).await["error"]["message"].to_string();
+    assert!(message.contains("`hold` is `1`"), "{message}");
+
+    // In the body it is not the flag: the body stays the one of a direct answer.
+    let mut in_body = answer.clone();
+    in_body["hold"] = json!(true);
+    let res = app.post(&path, Some(&cookie), in_body).await;
     assert!(res.status().is_client_error());
     assert!(app.store.queued_actions().unwrap().is_empty());
+    assert_eq!(app.request_log(), ["request.created"]);
+
+    // Any other route refuses it with 400, so nobody believes their action is
+    // held when it would be written at once; nothing is written.
+    let reopen = format!("/api/requests/{}/reopen?hold=1", app.request);
+    let resolve = format!("/api/requests/{}/resolve?hold=1", app.request);
+    for (route, body) in [
+        (reopen.as_str(), json!({})),
+        (resolve.as_str(), json!({"outcome": "withdrawn"})),
+        (
+            "/api/projects?hold=1",
+            json!({"key": "HLD", "name": "Held"}),
+        ),
+    ] {
+        let res = app.post(route, Some(&cookie), body).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{route}");
+        let message = json_of(res).await["error"]["message"].to_string();
+        assert!(message.contains("only applies to"), "{route}: {message}");
+    }
+    let res = app
+        .send(
+            Request::get("/api/requests?hold=1")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(app.request_log(), ["request.created"]);
+
+    // `?hold=0` is the direct answer.
+    let res = app
+        .post(&format!("{path}?hold=0"), Some(&cookie), answer)
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(app.request_log(), ["request.created", "request.answered"]);
 }
 
 #[tokio::test]
@@ -293,4 +352,39 @@ async fn an_answer_that_came_due_while_the_server_was_down_is_written_once_on_st
     serve_briefly(dir.path()).await;
     let store = SqliteStore::open(&db).unwrap();
     assert_eq!(request_log(&store), ["request.created", "request.answered"]);
+}
+
+/// The Undo window as one of the apps writes it: `const <name> = <ms>` in `source`.
+fn client_window(source: &str, name: &str) -> i64 {
+    let line = source
+        .lines()
+        .find(|l| l.contains(&format!("{name} = ")) && l.contains("const"))
+        .unwrap_or_else(|| panic!("{name} not found"));
+    let digits: String = line
+        .split('=')
+        .nth(1)
+        .unwrap()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap()
+}
+
+#[test]
+fn the_server_holds_a_little_longer_than_either_app_offers_undo() {
+    use zirkular::apply::queue::{CLIENT_UNDO_WINDOW_MS, HOLD_MARGIN_MS, HOLD_MS};
+    let web = client_window(
+        include_str!("../web/src/replica/actions.ts"),
+        "UNDO_WINDOW_MS",
+    );
+    let android = client_window(
+        include_str!(
+            "../android/app/src/main/java/com/uesteibar/zirkular/replica/ReplicaWrites.kt"
+        ),
+        "UNDO_WINDOW_MS",
+    );
+    assert_eq!(web, CLIENT_UNDO_WINDOW_MS);
+    assert_eq!(android, CLIENT_UNDO_WINDOW_MS);
+    assert_eq!(HOLD_MS, CLIENT_UNDO_WINDOW_MS + HOLD_MARGIN_MS);
+    assert_eq!(HOLD_MARGIN_MS, 1_000);
 }
