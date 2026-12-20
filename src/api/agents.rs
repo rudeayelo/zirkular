@@ -354,18 +354,59 @@ struct Answering {
     words: Option<String>,
 }
 
-/// An answer, and whether the server should hold it for a moment first.
+/// The query parameter that asks the server to hold an answer for a moment
+/// before writing it (`apply::queue`). Only `POST /api/requests/{id}/answer`
+/// takes it; every other route refuses it (`refuse_misplaced_hold`), so no
+/// caller believes an action of theirs was held when it was written at once.
+pub const HOLD_PARAM: &str = "hold";
+
+/// The query of an answer: `?hold=1` to hold it. The app sends it; agents
+/// never need it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AnswerBody {
-    #[serde(default)]
-    values: BTreeMap<String, BlockValue>,
-    words: Option<String>,
-    /// Hold the answer in the queue for a few seconds before writing it, so a
-    /// reopen in that time leaves no trace (`apply::queue`). The app sends it;
-    /// agents never need it.
-    #[serde(default)]
-    hold: bool,
+struct AnswerQuery {
+    hold: Option<String>,
+}
+
+/// Whether `?hold=` asks to hold: `1` or `true` holds, `0`, `false` or nothing
+/// writes at once.
+fn hold_value(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("0" | "false" | "") => Ok(false),
+        Some("1" | "true") => Ok(true),
+        Some(other) => Err(Error::Invalid(format!(
+            "`{HOLD_PARAM}` is `1` to hold the answer for a moment before it is written, \
+             or `0`; not `{other}`"
+        ))),
+    }
+}
+
+/// Refuse `?hold=` anywhere but the answer route, with `400`: only answers can
+/// be held, and a caller who sends it elsewhere must not believe their action
+/// waits for an Undo when it was written at once.
+pub async fn refuse_misplaced_hold(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let asks_to_hold = req.uri().query().is_some_and(|q| {
+        serde_urlencoded::from_str::<Vec<(String, String)>>(q)
+            .is_ok_and(|pairs| pairs.iter().any(|(k, _)| k == HOLD_PARAM))
+    });
+    if asks_to_hold && !is_answer_route(req.method(), req.uri().path()) {
+        return Error::Invalid(format!(
+            "`{HOLD_PARAM}` only applies to `POST /api/requests/{{id}}/answer`: \
+             no other action is held, so this one would be written at once. \
+             Send it without `{HOLD_PARAM}`."
+        ))
+        .into_response();
+    }
+    next.run(req).await
+}
+
+fn is_answer_route(method: &axum::http::Method, path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    method == axum::http::Method::POST
+        && matches!(parts.as_slice(), ["", "api", "requests", id, "answer"] if !id.is_empty())
 }
 
 impl From<Answering> for AnswerDraft {
@@ -381,14 +422,11 @@ async fn answer_request(
     Auth(me): Auth,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Body<AnswerBody>,
+    params: Params<AnswerQuery>,
+    body: Body<Answering>,
 ) -> Result<Json<Value>> {
-    let AnswerBody {
-        values,
-        words,
-        hold,
-    } = json_body(body)?;
-    let answer = AnswerDraft { values, words };
+    let hold = hold_value(query(params)?.hold.as_deref())?;
+    let answer = json_body(body)?.into();
     let command = if hold {
         Command::HoldAnswer {
             id: id.clone(),

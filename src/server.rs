@@ -170,6 +170,7 @@ fn rest_router(state: AppState) -> Router {
         .merge(crate::api::routes())
         .merge(crate::api::attachment_routes(state.upload_limit()))
         .route("/api/{*rest}", axum::routing::any(api_not_found))
+        .layer(axum::middleware::from_fn(crate::api::refuse_misplaced_hold))
         .with_state(state)
 }
 
