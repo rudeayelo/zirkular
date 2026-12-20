@@ -9,6 +9,8 @@ import com.uesteibar.zirkular.session.StoredSession
 import com.uesteibar.zirkular.ui.inbox.InboxReceiptData
 import com.uesteibar.zirkular.ui.inbox.offersUndo
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -20,8 +22,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -29,6 +33,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** An answer sent with `?hold=1`, and its Undo inside the window (ZKRL-7, upstream #50). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -189,6 +197,49 @@ class HeldAnswerTest {
         assertTrue(writes.answerRequest("r_9", draft, hold = true) is WriteResult.Ok)
         runCurrent()
         assertTrue(writes.heldAnswers.isEmpty())
+    }
+
+    @Test
+    fun aBundleUndoSendsEachReopenAsSoonAsItsOwnAnswerIsIn() = runTest {
+        val store = makeStore(backgroundScope)
+        store.start(session)
+        runCurrent()
+        val writes = ReplicaWrites(store, api)
+
+        // The first answer of the bundle is slow: the server answers it only once the reopens of the
+        // other two have reached it, or after 5 s. Waiting on it before sending them would put them
+        // past the server's hold.
+        val othersReopened = CountDownLatch(2)
+        val othersCameFirst = AtomicBoolean(false)
+        val reopened = ConcurrentLinkedQueue<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val target = request.target
+                val id = target.split("/")[3]
+                if (target.endsWith("/reopen")) {
+                    reopened += id
+                    if (id != "r_1") othersReopened.countDown()
+                }
+                if (target == "/api/requests/r_1/answer?hold=1") othersCameFirst.set(othersReopened.await(5, TimeUnit.SECONDS))
+                val held = if (target.endsWith("?hold=1")) ",\"held_until\":16000" else ""
+                return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                    .body(pendingJson.replace("r_1", id) + held + "}").build()
+            }
+        }
+        val sent = linkedMapOf<String, Deferred<WriteResult<AgentRequest>>>()
+        for (id in listOf("r_1", "r_2", "r_3")) {
+            sent[id] = backgroundScope.async { writes.answerRequest(id, draft, hold = true) }
+        }
+        val refused = mutableListOf<String>()
+        writes.takeBackAnswers(sent) { refused += it }
+
+        assertTrue("the other reopens waited for the first answer", othersCameFirst.get())
+        assertEquals(setOf("r_1", "r_2", "r_3"), reopened.toSet())
+        assertEquals(emptyList<String>(), refused)
+        runCurrent()
+        for (id in listOf("r_1", "r_2", "r_3")) {
+            assertEquals(AgentRequest.PENDING, store.state.value.view.requests[id]?.state)
+        }
     }
 
     private fun answeredInLog() = LogEvent(
