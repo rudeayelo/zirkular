@@ -357,6 +357,104 @@ mod tests {
     }
 
     #[test]
+    fn a_held_answer_leaving_an_optional_text_blank_is_written_like_a_direct_one() {
+        let team = Team::new();
+        let free_text = |id: &str, optional: bool| Block::FreeText {
+            id: id.into(),
+            label: None,
+            placeholder: None,
+            optional,
+        };
+        let ask = || {
+            let events = team
+                .run(
+                    &team.agent(),
+                    Command::CreateRequest {
+                        issue_key: team.issue.clone(),
+                        to: team.bo.clone(),
+                        title: "Which one, and why?".into(),
+                        app: None,
+                        blocks: vec![free_text("what", false), free_text("why", true)],
+                    },
+                    T0,
+                )
+                .unwrap();
+            payload_id(&events[0])
+        };
+        let answer = || AnswerDraft {
+            values: [
+                (
+                    "what".to_string(),
+                    BlockValue::FreeText {
+                        text: "Postgres".into(),
+                    },
+                ),
+                (
+                    "why".to_string(),
+                    BlockValue::FreeText { text: "  ".into() },
+                ),
+            ]
+            .into(),
+            words: None,
+        };
+        let (held, direct) = (ask(), ask());
+        let bo = Actor::Member(team.bo.clone());
+
+        team.run(
+            &bo,
+            Command::HoldAnswer {
+                id: held.clone(),
+                answer: answer(),
+            },
+            T0 + 1,
+        )
+        .unwrap();
+        let queued = team.store.queued_actions().unwrap();
+        assert_eq!(
+            queued[0].action,
+            serde_json::json!({"values": {"what": {"type": "free_text", "text": "Postgres"}}})
+        );
+        let applied = team
+            .run(&Actor::System, Command::ApplyDueActions, T0 + 1 + HOLD_MS)
+            .unwrap();
+        let answered = team
+            .run(
+                &bo,
+                Command::AnswerRequest {
+                    id: direct.clone(),
+                    answer: answer(),
+                },
+                T0 + 2 + HOLD_MS,
+            )
+            .unwrap();
+
+        let without_id = |event: &Event| {
+            let mut payload = event.payload.clone();
+            payload.as_object_mut().unwrap().remove("id");
+            (event.kind.clone(), payload)
+        };
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].payload["id"], held.as_str());
+        assert_eq!(without_id(&applied[0]), without_id(&answered[0]));
+        assert_eq!(
+            team.store
+                .request(&held)
+                .unwrap()
+                .unwrap()
+                .answer
+                .unwrap()
+                .draft,
+            team.store
+                .request(&direct)
+                .unwrap()
+                .unwrap()
+                .answer
+                .unwrap()
+                .draft
+        );
+    }
+
+    #[test]
     fn only_the_system_applies_held_actions() {
         let team = Team::new();
         assert_eq!(
