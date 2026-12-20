@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use zirkular::apply::apply;
 use zirkular::auth;
 use zirkular::issue_files::IssueFiles;
-use zirkular::model::{Actor, Block, Command, Event, IssueDraft};
+use zirkular::model::{Actor, Block, Command, Event, IssueDraft, RequestState};
 use zirkular::server::router;
 use zirkular::store::{SqliteStore, Store};
 
@@ -26,28 +26,78 @@ const PASSWORD: &str = "correct horse";
 struct App {
     store: Arc<SqliteStore>,
     request: String,
+    ane: String,
+    forge: String,
 }
 
 fn id_of(event: &Event) -> String {
     event.payload["id"].as_str().unwrap().to_string()
 }
 
+fn join_human(store: &dyn Store, name: &str, email: &str) -> String {
+    id_of(
+        &apply(
+            store,
+            &Actor::System,
+            Command::JoinHuman {
+                name: name.into(),
+                email: email.into(),
+                role: None,
+                password_hash: auth::hash_password(PASSWORD).unwrap(),
+            },
+        )
+        .unwrap()[0],
+    )
+}
+
+/// An issue in `project` with a free-text question from `agent` to `human`.
+fn ask(store: &dyn Store, agent: &str, human: &str, project: &str) -> String {
+    let issue = apply(
+        store,
+        &Actor::Member(human.to_string()),
+        Command::CreateIssue(IssueDraft {
+            project_id: project.to_string(),
+            title: "Pick a database".into(),
+            description: None,
+            status: None,
+            assignee_id: None,
+            epic_id: None,
+            due_date: None,
+            complexity: None,
+            labels: vec![],
+            parent: None,
+            files: vec![],
+        }),
+    )
+    .unwrap()[0]
+        .issue_key
+        .clone()
+        .unwrap();
+    id_of(
+        &apply(
+            store,
+            &Actor::Member(agent.to_string()),
+            Command::CreateRequest {
+                issue_key: issue,
+                to: human.to_string(),
+                title: "Which one?".into(),
+                app: None,
+                blocks: vec![Block::FreeText {
+                    id: String::new(),
+                    label: None,
+                    placeholder: None,
+                    optional: false,
+                }],
+            },
+        )
+        .unwrap()[0],
+    )
+}
+
 impl App {
     fn new(store: SqliteStore) -> App {
         let store = Arc::new(store);
-        let ane = id_of(
-            &apply(
-                &*store,
-                &Actor::System,
-                Command::JoinHuman {
-                    name: "Ane Goñi".into(),
-                    email: EMAIL.into(),
-                    role: None,
-                    password_hash: auth::hash_password(PASSWORD).unwrap(),
-                },
-            )
-            .unwrap()[0],
-        );
+        let ane = join_human(&*store, "Ane Goñi", EMAIL);
         let human = Actor::Member(ane.clone());
         let forge = id_of(
             &apply(
@@ -72,47 +122,13 @@ impl App {
             )
             .unwrap()[0],
         );
-        let issue = apply(
-            &*store,
-            &human,
-            Command::CreateIssue(IssueDraft {
-                project_id: project,
-                title: "Pick a database".into(),
-                description: None,
-                status: None,
-                assignee_id: None,
-                epic_id: None,
-                due_date: None,
-                complexity: None,
-                labels: vec![],
-                parent: None,
-                files: vec![],
-            }),
-        )
-        .unwrap()[0]
-            .issue_key
-            .clone()
-            .unwrap();
-        let request = id_of(
-            &apply(
-                &*store,
-                &Actor::Member(forge),
-                Command::CreateRequest {
-                    issue_key: issue,
-                    to: ane,
-                    title: "Which one?".into(),
-                    app: None,
-                    blocks: vec![Block::FreeText {
-                        id: String::new(),
-                        label: None,
-                        placeholder: None,
-                        optional: false,
-                    }],
-                },
-            )
-            .unwrap()[0],
-        );
-        App { store, request }
+        let request = ask(&*store, &forge, &ane, &project);
+        App {
+            store,
+            request,
+            ane,
+            forge,
+        }
     }
 
     async fn send(&self, req: Request<Body>) -> Response {
@@ -120,11 +136,15 @@ impl App {
     }
 
     async fn cookie(&self) -> String {
+        self.cookie_of(EMAIL).await
+    }
+
+    async fn cookie_of(&self, email: &str) -> String {
         let res = self
             .post(
                 "/api/login",
                 None,
-                json!({"email": EMAIL, "password": PASSWORD}),
+                json!({"email": email, "password": PASSWORD}),
             )
             .await;
         let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -308,6 +328,103 @@ async fn reopening_a_held_answer_drops_it_and_leaves_no_trace() {
     let res = app.answer(&cookie, "SQLite", None).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(app.request_log(), ["request.created", "request.answered"]);
+}
+
+/// A question from Forge to Ane in her personal project, which no other human
+/// can see (law 15).
+fn ask_in_personal_project(app: &App) -> String {
+    let personal = app
+        .store
+        .projects()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.owner_id.as_deref() == Some(app.ane.as_str()))
+        .unwrap()
+        .id;
+    apply(
+        &*app.store,
+        &Actor::Member(app.ane.clone()),
+        Command::InviteProjectAgent {
+            project_id: personal.clone(),
+            member: app.forge.clone(),
+        },
+    )
+    .unwrap();
+    ask(&*app.store, &app.forge, &app.ane, &personal)
+}
+
+#[tokio::test]
+async fn reopen_tells_a_human_who_cannot_see_the_request_nothing_about_a_held_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("zirkular.db");
+    let app = App::new(SqliteStore::open(&db).unwrap());
+    let request = ask_in_personal_project(&app);
+    join_human(&*app.store, "Bo Lind", "bo@example.com");
+    let ane = app.cookie().await;
+    let bo = app.cookie_of("bo@example.com").await;
+    let outsider_reopens = || async {
+        let res = app
+            .post(
+                &format!("/api/requests/{request}/reopen"),
+                Some(&bo),
+                json!({}),
+            )
+            .await;
+        (res.status(), json_of(res).await)
+    };
+
+    let before = outsider_reopens().await;
+    assert_eq!(before.0, StatusCode::NOT_FOUND, "{}", before.1);
+
+    // While Ane's answer is held, Bo gets the very same answer, and the held
+    // answer stays where it is.
+    let res = app
+        .post(
+            &format!("/api/requests/{request}/answer?hold=1"),
+            Some(&ane),
+            json!({"values": {"free_text": {"type": "free_text", "text": "Postgres"}}}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let held = app.store.queued_actions().unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(outsider_reopens().await, before);
+    assert_eq!(app.store.queued_actions().unwrap(), held);
+
+    // And once it is written.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE pending_actions SET due_at = due_at - 60000", [])
+        .unwrap();
+    apply(&*app.store, &Actor::System, Command::ApplyDueActions).unwrap();
+    assert!(app.store.queued_actions().unwrap().is_empty());
+    assert_eq!(
+        app.store.request(&request).unwrap().unwrap().state,
+        RequestState::Answered
+    );
+    assert_eq!(outsider_reopens().await, before);
+}
+
+#[tokio::test]
+async fn reopening_a_held_answer_whose_issue_was_deleted_meanwhile_is_not_found_and_drops_nothing()
+{
+    let app = App::new(SqliteStore::open_in_memory().unwrap());
+    let cookie = app.cookie().await;
+    app.answer(&cookie, "Postgres", Some(true)).await;
+    let key = app.store.request(&app.request).unwrap().unwrap().issue_key;
+    apply(
+        &*app.store,
+        &Actor::Member(app.ane.clone()),
+        Command::DeleteIssue { key },
+    )
+    .unwrap();
+    let held = app.store.queued_actions().unwrap();
+
+    // The request is gone, so the reopen is refused, and a refused command
+    // changes nothing (law 3): the row is not dropped behind a 404.
+    let res = app.reopen(&cookie).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.store.queued_actions().unwrap(), held);
 }
 
 /// Start the real server on `home`, give it a moment, then stop it.
