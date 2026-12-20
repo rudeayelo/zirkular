@@ -11,7 +11,8 @@
 //! Specs name members, projects, epics, issues and labels by an index into what
 //! exists at that moment (wrapping around), so they stay valid whatever ids get
 //! generated and often hit real things. Time is a synthetic clock, one tick per
-//! step, so `updated_at` can be checked against the log.
+//! step, so `updated_at` can be checked against the log; a step that applies
+//! held actions may first let the hold pass (`clock`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,15 +22,17 @@ use proptest::prelude::*;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use zirkular::apply::apply_in;
+use zirkular::apply::queue::{ANSWERED as HELD_ANSWER, HOLD_MS};
 use zirkular::attachments::{self, Attachment};
 use zirkular::auth::hash_secret;
 use zirkular::decision::attachment_uses;
 use zirkular::events;
 use zirkular::model::{
     Actor, AgentAccess, AnswerDraft, Block, BlockValue, Code, CodeKind, Command, Event, InboxMark,
-    InboxRow, Issue, IssueDraft, IssuePatch, Kind, LinkKind, LinkRef, Member, PendingFile,
-    Platform, Project, Relation, Request, RequestState, Resolution, Status, DEFAULT_CLAIM_TTL_SECS,
-    GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS, PROJECT_ICONS,
+    InboxRow, Issue, IssueDraft, IssuePatch, Kind, LinkKind, LinkRef, Member, PendingAction,
+    PendingFile, Platform, Project, Relation, Request, RequestState, Resolution, Status,
+    DEFAULT_CLAIM_TTL_SECS, GLYPHS, MAX_CLAIM_TTL_SECS, MAX_SESSION_CHARS, MIN_CLAIM_TTL_SECS,
+    PROJECT_ICONS,
 };
 use zirkular::store::{Snapshot, SqliteStore, Store};
 use zirkular::Error;
@@ -255,6 +258,22 @@ enum CommandSpec {
         /// Answer as the human the request is addressed to, when it exists.
         as_addressee: bool,
         answer: AnswerSpec,
+    },
+    /// The same answer, held in the queue before it is written: what the apps
+    /// send with `?hold=1`.
+    HoldAnswer {
+        request: usize,
+        /// Answer as the human the request is addressed to, when it exists.
+        as_addressee: bool,
+        answer: AnswerSpec,
+    },
+    /// The server writes the held answers whose time has come.
+    ApplyDueActions {
+        /// The hold passes first (`HOLD_MS`), so what is held comes due.
+        later: bool,
+        /// Given by the server itself; otherwise by whoever the step's actor is,
+        /// who must be refused.
+        as_system: bool,
     },
     ResolveRequest {
         request: usize,
@@ -784,6 +803,20 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
                 answer
             }
         ),
+        // Held answers, interleaved with reopens and resolutions of the same
+        // requests, and the server writing them when they come due.
+        10 => (index(), prop_oneof![3 => Just(true), 1 => Just(false)], answer_spec()).prop_map(
+            |(request, as_addressee, answer)| CommandSpec::HoldAnswer {
+                request,
+                as_addressee,
+                answer
+            }
+        ),
+        6 => (
+            prop_oneof![2 => Just(true), 1 => Just(false)],
+            prop_oneof![3 => Just(true), 1 => Just(false)],
+        )
+            .prop_map(|(later, as_system)| CommandSpec::ApplyDueActions { later, as_system }),
         6 => (
             index(),
             prop_oneof![3 => Just(true), 1 => Just(false)],
@@ -850,8 +883,9 @@ fn command_spec() -> impl Strategy<Value = CommandSpec> {
     ]
 }
 
-/// A team, a project and an issue to work on, so that runs reach requests and
-/// pauses instead of mostly being rejected for having nothing to act on.
+/// A team, a project, an issue to work on and a question on it, so that runs
+/// reach requests, held answers and pauses instead of mostly being rejected
+/// for having nothing to act on.
 fn setup() -> Vec<Step> {
     let by = |actor, command| Step { actor, command };
     vec![
@@ -901,6 +935,20 @@ fn setup() -> Vec<Step> {
                 label: None,
                 url: None,
                 ttl_secs: None,
+            },
+        ),
+        // Bot asks Ada.
+        by(
+            ActorSpec::Member(1),
+            CommandSpec::CreateRequest {
+                issue: 0,
+                to: 0,
+                private: false,
+                shape: Shape::Question,
+                title: "Which one?".into(),
+                body: "Pick one".into(),
+                options: vec![],
+                picture: None,
             },
         ),
     ]
@@ -1352,6 +1400,13 @@ impl CommandSpec {
                 id: request(*r),
                 answer: answer_draft(world, *r, answer),
             },
+            CommandSpec::HoldAnswer {
+                request: r, answer, ..
+            } => Command::HoldAnswer {
+                id: request(*r),
+                answer: answer_draft(world, *r, answer),
+            },
+            CommandSpec::ApplyDueActions { .. } => Command::ApplyDueActions,
             CommandSpec::ResolveRequest {
                 request: r,
                 withdraw,
@@ -1692,6 +1747,11 @@ impl Step {
             request,
             as_addressee: true,
             ..
+        }
+        | CommandSpec::HoldAnswer {
+            request,
+            as_addressee: true,
+            ..
         } = &self.command
         {
             if let Some(asked) = nth(&world.requests, *request) {
@@ -1707,6 +1767,12 @@ impl Step {
                 let by = asked.answer.as_ref().map_or(&asked.to, |a| &a.by);
                 return Actor::Member(by.clone());
             }
+        }
+        if let CommandSpec::ApplyDueActions {
+            as_system: true, ..
+        } = &self.command
+        {
+            return Actor::System;
         }
         if let CommandSpec::MarkInbox { as_human: true, .. } = &self.command {
             let human = world
@@ -1742,11 +1808,13 @@ fn log(store: &SqliteStore) -> Vec<Event> {
 }
 
 /// State that is not in the snapshot: the codes (with whether each is spent),
-/// whether each member can still get in, and each member's Inbox.
+/// whether each member can still get in, each member's Inbox, and the actions
+/// held beside the log.
 type Extras = (
     Vec<(String, Code)>,
     Vec<(String, bool)>,
     Vec<(String, Vec<InboxRow>)>,
+    Vec<PendingAction>,
 );
 
 fn extras(store: &SqliteStore) -> Extras {
@@ -1759,7 +1827,12 @@ fn extras(store: &SqliteStore) -> Extras {
         .iter()
         .map(|m| (m.id.clone(), store.inbox(&m.id).unwrap()))
         .collect();
-    (store.codes().unwrap(), access, inboxes)
+    (
+        store.codes().unwrap(),
+        access,
+        inboxes,
+        store.queued_actions().unwrap(),
+    )
 }
 
 /// Everything about one executed step.
@@ -1779,8 +1852,29 @@ impl Outcome {
     }
 }
 
-/// Execute step number `index` on the synthetic clock.
-fn execute(store: &SqliteStore, step: &Step, index: usize) -> Outcome {
+/// The synthetic clock at step `index`: a tick per step, and the whole hold of
+/// an answer before every step that lets it pass, so time only moves forward.
+fn clock(steps: &[Step], index: usize) -> i64 {
+    let waits = steps[..=index.min(steps.len().saturating_sub(1))]
+        .iter()
+        .filter(|s| matches!(s.command, CommandSpec::ApplyDueActions { later: true, .. }))
+        .count();
+    CLOCK_START
+        + CLOCK_TICK * i64::try_from(index).unwrap()
+        + HOLD_MS * i64::try_from(waits).unwrap()
+}
+
+/// The clock once every step has run.
+fn clock_after(steps: &[Step]) -> i64 {
+    if steps.is_empty() {
+        return CLOCK_START;
+    }
+    clock(steps, steps.len() - 1) + CLOCK_TICK
+}
+
+/// Execute step number `index` of `steps` on the synthetic clock.
+fn execute(store: &SqliteStore, steps: &[Step], index: usize) -> Outcome {
+    let step = &steps[index];
     let world_before = store.snapshot().unwrap();
     let log_before = log(store);
     let extras_before = extras(store);
@@ -1792,7 +1886,7 @@ fn execute(store: &SqliteStore, step: &Step, index: usize) -> Outcome {
         &actor,
         &format!("step {index}"),
     );
-    let now = CLOCK_START + CLOCK_TICK * i64::try_from(index).unwrap();
+    let now = clock(steps, index);
     let result = store.transact(&mut |tx| apply_in(tx, &actor, &command, now));
     Outcome {
         step: step.clone(),
@@ -1808,8 +1902,8 @@ fn execute(store: &SqliteStore, step: &Step, index: usize) -> Outcome {
 /// Run the steps one by one, calling `after_each(store, outcome)`.
 fn run(steps: &[Step], mut after_each: impl FnMut(&SqliteStore, &Outcome)) -> SqliteStore {
     let store = SqliteStore::open_in_memory().unwrap();
-    for (index, step) in steps.iter().enumerate() {
-        let outcome = execute(&store, step, index);
+    for index in 0..steps.len() {
+        let outcome = execute(&store, steps, index);
         upload_for_newcomers(&store);
         after_each(&store, &outcome);
     }
@@ -2279,8 +2373,8 @@ proptest! {
             }
             Ok(())
         };
-        for (index, step) in steps.iter().enumerate() {
-            execute(&store, step, index);
+        for index in 0..steps.len() {
+            execute(&store, &steps, index);
             if index % every == 0 {
                 read_page(&store)?;
             }
@@ -2331,6 +2425,14 @@ proptest! {
     fn law_6_human_only(steps in steps()) {
         let mut failure = None;
         let store = run(&steps, |_, o| {
+            // Applying held actions is the server's alone: no member, human or not.
+            if failure.is_none()
+                && matches!(o.command, Command::ApplyDueActions)
+                && o.actor != Actor::System
+                && o.result.is_ok()
+            {
+                failure = Some(format!("{:?} applied held actions", o.actor));
+            }
             if failure.is_some() || !human_only(&o.command) {
                 return;
             }
@@ -2360,11 +2462,11 @@ proptest! {
     #[test]
     fn law_7_parity(steps in steps()) {
         let store = SqliteStore::open_in_memory().unwrap();
-        for (index, step) in steps.iter().enumerate() {
-            if let Some(difference) = parity_difference(&store, step, index) {
+        for index in 0..steps.len() {
+            if let Some(difference) = parity_difference(&store, &steps, index) {
                 prop_assert!(false, "{difference}");
             }
-            execute(&store, step, index);
+            execute(&store, &steps, index);
         }
     }
 
@@ -2377,6 +2479,18 @@ proptest! {
         let store = run(&steps, |_, _| {});
         let events = log(&store);
         let world = store.snapshot().unwrap();
+        // A held answer is the answer of the human the request is addressed
+        // to, one at a time per request, on a request that is not yet closed
+        // by it: it writes nothing until it is due.
+        let mut held: BTreeSet<String> = BTreeSet::new();
+        for action in store.queued_actions().unwrap() {
+            prop_assert_eq!(action.kind.as_str(), HELD_ANSWER);
+            prop_assert!(held.insert(action.target.clone()), "{} held twice", action.target);
+            prop_assert_eq!(action.due_at, action.queued_at + HOLD_MS);
+            if let Some(asked) = world.requests.iter().find(|r| r.id == action.target) {
+                prop_assert_eq!(&action.actor, &asked.to, "{} held by someone it is not addressed to", asked.id);
+            }
+        }
         let mut closed: BTreeSet<&str> = BTreeSet::new();
         let mut answered: BTreeSet<&str> = BTreeSet::new();
         let mut withdrawn: BTreeSet<&str> = BTreeSet::new();
@@ -2485,9 +2599,12 @@ proptest! {
             }
         }
 
-        let now = CLOCK_START + CLOCK_TICK * i64::try_from(steps.len()).unwrap();
+        let now = clock_after(&steps);
         let revoked = |id: &str| world.members.iter().any(|m| m.id == id && m.revoked_at.is_some());
-        for request in world.requests.iter().filter(|r| r.state == RequestState::Pending && !revoked(&r.to)) {
+        let held = store.queued_actions().unwrap();
+        let is_held = |id: &str| held.iter().any(|a| a.target == id);
+        // A request with an answer on its way refuses another until it is written or taken back.
+        for request in world.requests.iter().filter(|r| r.state == RequestState::Pending && !revoked(&r.to) && !is_held(&r.id)) {
             // Someone taken out of a personal project no longer sees its requests.
             if store.hidden_from(&request.to).unwrap().issue(&request.issue_key) {
                 continue;
@@ -2849,7 +2966,7 @@ proptest! {
         let world = store.snapshot().unwrap();
         let Some(issue) = world.issues.first().map(|i| i.key.clone()) else { return Ok(()) };
         if world.members.is_empty() { return Ok(()); }
-        let mut now = CLOCK_START + CLOCK_TICK * i64::try_from(steps.len()).unwrap();
+        let mut now = clock_after(&steps);
         for (who, gap, mentions, settle_after) in &edits {
             now += gap;
             let editor = Actor::Member(world.members[who % world.members.len()].id.clone());
@@ -3168,7 +3285,7 @@ proptest! {
 
         // Whatever came before, archiving a row and then being mentioned on
         // its issue by someone else brings it back, unread, with one notification.
-        let now = CLOCK_START + CLOCK_TICK * i64::try_from(steps.len()).unwrap();
+        let now = clock_after(&steps);
         let world = store.snapshot().unwrap();
         let live: Vec<&Member> = world.members.iter().filter(|m| m.revoked_at.is_none()).collect();
         for human in live.iter().filter(|m| m.kind == Kind::Human) {
@@ -3852,6 +3969,7 @@ fn human_only(command: &Command) -> bool {
             | Command::CreateConnectCode { .. }
             | Command::RevokeMember { .. }
             | Command::AnswerRequest { .. }
+            | Command::HoldAnswer { .. }
             | Command::PauseIssue { .. }
             | Command::ResumeIssue { .. }
             | Command::DeleteProject { .. }
@@ -4243,7 +4361,8 @@ fn in_a_closed_project(world: &Snapshot, past: &[Event], command: &Command) -> b
         })
 }
 
-fn parity_difference(store: &SqliteStore, step: &Step, index: usize) -> Option<String> {
+fn parity_difference(store: &SqliteStore, steps: &[Step], index: usize) -> Option<String> {
+    let step = &steps[index];
     let world = store.snapshot().unwrap();
     let past = log(store);
     let codes = store.codes().unwrap();
@@ -4295,7 +4414,7 @@ fn parity_difference(store: &SqliteStore, step: &Step, index: usize) -> Option<S
                 .and_then(|issue| issue.assignee_id.as_deref())
                 .is_some_and(|id| id == human.id || id == agent.id)
     };
-    let now = CLOCK_START + CLOCK_TICK * i64::try_from(index).unwrap();
+    let now = clock(steps, index);
     let mut shapes = vec![];
     for who in [human, agent] {
         let actor = Actor::Member(who.id.clone());
