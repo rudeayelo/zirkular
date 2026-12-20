@@ -48,14 +48,17 @@ pub(super) fn hold_answer(
     id: &str,
     answer: &AnswerDraft,
 ) -> Result<Decision> {
-    let (request, _) = requests::checked_answer(tx, who, id, answer)?;
+    let (request, payload) = requests::checked_answer(tx, who, id, answer)?;
     ensure_not_held(tx, &request.id)?;
     let action = PendingAction {
         id: format!("q_{}", crate::auth::random_hex(6)),
         kind: ANSWERED.to_string(),
         actor: who.id.clone(),
         target: request.id,
-        action: serde_json::to_value(answer)?,
+        // The answer as `request.answered` would carry it (labels filled,
+        // words trimmed), not the raw draft; applying fits it again, which
+        // leaves a fitted answer as it is.
+        action: serde_json::to_value(&payload.answer)?,
         queued_at: now,
         due_at: now + HOLD_MS,
     };

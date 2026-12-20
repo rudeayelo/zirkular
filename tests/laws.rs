@@ -25,7 +25,7 @@ use zirkular::apply::apply_in;
 use zirkular::apply::queue::{ANSWERED as HELD_ANSWER, HOLD_MS};
 use zirkular::attachments::{self, Attachment};
 use zirkular::auth::hash_secret;
-use zirkular::decision::attachment_uses;
+use zirkular::decision::{self, attachment_uses};
 use zirkular::events;
 use zirkular::model::{
     Actor, AgentAccess, AnswerDraft, Block, BlockValue, Code, CodeKind, Command, Event, InboxMark,
@@ -948,6 +948,21 @@ fn setup() -> Vec<Step> {
                 title: "Which one?".into(),
                 body: "Pick one".into(),
                 options: vec![],
+                picture: None,
+            },
+        ),
+        // And a choice, whose answer the server records with the label of
+        // the option picked, so held answers are not only free text.
+        by(
+            ActorSpec::Member(1),
+            CommandSpec::CreateRequest {
+                issue: 0,
+                to: 0,
+                private: false,
+                shape: Shape::Choice,
+                title: "Which database?".into(),
+                body: String::new(),
+                options: vec![("Postgres".into(), true), ("SQLite".into(), false)],
                 picture: None,
             },
         ),
@@ -3776,7 +3791,7 @@ fn held_answer_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String>
     let before = &o.extras_before.3;
     let after = store.queued_actions().unwrap();
     match &o.command {
-        Command::HoldAnswer { id, .. } => {
+        Command::HoldAnswer { id, answer } => {
             if !written.is_empty() {
                 return Err(format!("holding {id} wrote {written:?}"));
             }
@@ -3798,6 +3813,18 @@ fn held_answer_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String>
             if after.len() != before.len() + 1 {
                 return Err(format!(
                     "holding {id} also took a row: {before:?} -> {after:?}"
+                ));
+            }
+            // It queues the answer as it will be written: the submitted draft,
+            // fitted to the request (labels filled), and nothing else.
+            let asked = o.world_before.requests.iter().find(|r| &r.id == id);
+            let fitted = asked.and_then(|r| decision::fitted_answer(&r.blocks, answer).ok());
+            let fitted = fitted.map(|a| serde_json::to_value(a).unwrap());
+            if fitted.as_ref() != Some(&one.action) || !asked.is_some_and(|r| fits(r, &one.action))
+            {
+                return Err(format!(
+                    "holding {answer:?} on {id} queued {:?}, not {fitted:?}",
+                    one.action
                 ));
             }
         }
@@ -3836,10 +3863,16 @@ fn held_answer_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String>
                 ));
             }
             for (event, action) in written.iter().zip(&fitting) {
+                // The answer written is exactly the one that was queued.
+                let mut said = event.payload.clone();
+                if let Some(said) = said.as_object_mut() {
+                    said.remove("id");
+                }
                 if event.kind != events::REQUEST_ANSWERED
                     || event.payload["id"] != action.target.as_str()
                     || event.actor != action.actor
                     || event.at != o.now
+                    || said != action.action
                 {
                     return Err(format!("{action:?} applied as {event:?}"));
                 }
