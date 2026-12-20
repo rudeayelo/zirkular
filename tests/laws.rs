@@ -1843,6 +1843,8 @@ struct Outcome {
     log_before: Vec<Event>,
     world_before: Snapshot,
     extras_before: Extras,
+    /// The synthetic clock the step ran at.
+    now: i64,
     result: Result<Vec<Event>, Error>,
 }
 
@@ -1895,6 +1897,7 @@ fn execute(store: &SqliteStore, steps: &[Step], index: usize) -> Outcome {
         log_before,
         world_before,
         extras_before,
+        now,
         result,
     }
 }
@@ -2550,6 +2553,24 @@ proptest! {
             };
             prop_assert_eq!(request.state, state, "{}", id);
         }
+    }
+
+    /// Law 10, step by step, for answers on their way: holding writes nothing
+    /// and queues exactly that answer; a pass of `ApplyDueActions` leaves what
+    /// is not due alone, writes one `request.answered` for each due answer that
+    /// still fits and none for the rest, drops every due row, and a second pass
+    /// right after changes nothing.
+    #[test]
+    fn law_10_held_answers(steps in steps()) {
+        let mut failure: Option<String> = None;
+        run(&steps, |store, o| {
+            if failure.is_none() {
+                if let Err(why) = held_answer_violation(store, o) {
+                    failure = Some(format!("{why} after {:?}", o.step));
+                }
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
     }
 
     /// Law 20. Decisions: every answer is typed per required answer block (a
@@ -3743,6 +3764,99 @@ fn came_back_as_it_was(
         {
             return Err(format!("{key} came back with {rows} it never had"));
         }
+    }
+    Ok(())
+}
+
+/// The first way a step broke the queue's part of law 10, if any.
+fn held_answer_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String> {
+    let Ok(written) = &o.result else {
+        return Ok(());
+    };
+    let before = &o.extras_before.3;
+    let after = store.queued_actions().unwrap();
+    match &o.command {
+        Command::HoldAnswer { id, .. } => {
+            if !written.is_empty() {
+                return Err(format!("holding {id} wrote {written:?}"));
+            }
+            let added: Vec<&PendingAction> = after.iter().filter(|a| !before.contains(a)).collect();
+            let Actor::Member(by) = &o.actor else {
+                return Err(format!("{:?} held an answer", o.actor));
+            };
+            let one = match added.as_slice() {
+                [one] => one,
+                _ => return Err(format!("holding {id} queued {added:?}")),
+            };
+            if one.kind != HELD_ANSWER
+                || &one.target != id
+                || &one.actor != by
+                || (one.queued_at, one.due_at) != (o.now, o.now + HOLD_MS)
+            {
+                return Err(format!("holding {id} by {by} at {} queued {one:?}", o.now));
+            }
+            if after.len() != before.len() + 1 {
+                return Err(format!(
+                    "holding {id} also took a row: {before:?} -> {after:?}"
+                ));
+            }
+        }
+        Command::ApplyDueActions => {
+            let (due, future): (Vec<&PendingAction>, Vec<&PendingAction>) =
+                before.iter().partition(|a| a.due_at <= o.now);
+            if after.iter().collect::<Vec<_>>() != future {
+                return Err(format!(
+                    "a pass at {} left {after:?}, not the rows still to come {future:?}",
+                    o.now
+                ));
+            }
+            let live = |id: &str| {
+                o.world_before
+                    .members
+                    .iter()
+                    .any(|m| m.id == id && m.revoked_at.is_none())
+            };
+            let fitting: Vec<&PendingAction> = due
+                .iter()
+                .copied()
+                .filter(|a| {
+                    o.world_before.requests.iter().any(|r| {
+                        r.id == a.target
+                            && r.state == RequestState::Pending
+                            && r.to == a.actor
+                            && live(&a.actor)
+                            && fits(r, &a.action)
+                    })
+                })
+                .collect();
+            if written.len() != fitting.len() {
+                return Err(format!(
+                    "a pass at {} wrote {written:?} for the due answers that still fit {fitting:?} (due: {due:?})",
+                    o.now
+                ));
+            }
+            for (event, action) in written.iter().zip(&fitting) {
+                if event.kind != events::REQUEST_ANSWERED
+                    || event.payload["id"] != action.target.as_str()
+                    || event.actor != action.actor
+                    || event.at != o.now
+                {
+                    return Err(format!("{action:?} applied as {event:?}"));
+                }
+            }
+            // Giving it again at once changes nothing (tried, then rolled back).
+            let mut again = None;
+            let _ = store.transact(&mut |tx| {
+                let events = apply_in(tx, &Actor::System, &Command::ApplyDueActions, o.now);
+                again = Some((events, tx.due_actions(i64::MAX)));
+                Err(Error::Internal("roll back".into()))
+            });
+            match again {
+                Some((Ok(events), Ok(left))) if events.is_empty() && left == after => {}
+                other => return Err(format!("a second pass at {} gave {other:?}", o.now)),
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
