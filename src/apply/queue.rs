@@ -16,8 +16,8 @@ use super::requests;
 use super::{Decision, Who};
 use crate::decision::AnswerDraft;
 use crate::error::{Error, Result};
-use crate::model::{Actor, Effect, NewEvent, PendingAction};
-use crate::store::Tx;
+use crate::model::{Actor, Command, Effect, NewEvent, PendingAction};
+use crate::store::{Store, Tx};
 
 /// How long the apps offer Undo after an answer (`UNDO_WINDOW_MS` in the web
 /// app and in the Android app). They count it from the tap, by their own clock.
@@ -63,6 +63,24 @@ pub(super) fn hold_answer(
         effects: vec![Effect::HoldAction { action }],
         ..Decision::default()
     })
+}
+
+/// Hold `answer` to request `id` as `actor`, and say when it is due: read from
+/// the row in the transaction that queued it, so it is that row's deadline and
+/// never a later one's.
+pub fn hold(store: &dyn Store, actor: &Actor, id: &str, answer: AnswerDraft) -> Result<i64> {
+    let now = crate::now_ms();
+    let command = Command::HoldAnswer {
+        id: id.to_string(),
+        answer,
+    };
+    let mut due_at = None;
+    store.transact(&mut |tx| {
+        let written = super::apply_in(tx, actor, &command, now)?;
+        due_at = tx.queued_action(ANSWERED, id)?.map(|held| held.due_at);
+        Ok(written)
+    })?;
+    due_at.ok_or_else(|| Error::Internal(format!("the answer to {id} was held without a row")))
 }
 
 /// An answer on its way is not answered over: a second tab of the same human,

@@ -427,31 +427,33 @@ async fn answer_request(
     body: Body<Answering>,
 ) -> Result<Json<Value>> {
     let hold = hold_value(query(params)?.hold.as_deref())?;
-    let answer = json_body(body)?.into();
-    let command = if hold {
-        Command::HoldAnswer {
-            id: id.clone(),
-            answer,
-        }
-    } else {
-        Command::AnswerRequest {
-            id: id.clone(),
-            answer,
-        }
-    };
-    let events = state.apply(&me, command).await?;
-    let mut written = changed("request", read_request(&state, &id).await?, &events);
-    if hold {
-        // Nothing is written yet: the answer goes into the log at `due_at`,
-        // unless the request is reopened first.
-        let store = state.store.clone();
-        let held = blocking(move || store.queued_actions())
-            .await?
-            .into_iter()
-            .find(|a| a.kind == crate::apply::queue::ANSWERED && a.target == id);
-        if let (Some(fields), Some(held)) = (written.0.as_object_mut(), held) {
-            fields.insert("held_until".into(), json!(held.due_at));
-        }
+    let answer: AnswerDraft = json_body(body)?.into();
+    if !hold {
+        let events = state
+            .apply(
+                &me,
+                Command::AnswerRequest {
+                    id: id.clone(),
+                    answer,
+                },
+            )
+            .await?;
+        return Ok(changed(
+            "request",
+            read_request(&state, &id).await?,
+            &events,
+        ));
+    }
+    // Nothing is written yet: the answer goes into the log at `held_until`,
+    // unless the request is reopened first.
+    let store = state.store.clone();
+    let actor = Actor::Member(me.id.clone());
+    let target = id.clone();
+    let due_at =
+        blocking(move || crate::apply::queue::hold(&*store, &actor, &target, answer)).await?;
+    let mut written = changed("request", read_request(&state, &id).await?, &[]);
+    if let Some(fields) = written.0.as_object_mut() {
+        fields.insert("held_until".into(), json!(due_at));
     }
     Ok(written)
 }
