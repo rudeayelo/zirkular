@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.uesteibar.zirkular.api.AnswerDraft
 import com.uesteibar.zirkular.api.ZirkularApi
 import com.uesteibar.zirkular.replica.AgentRequest
+import com.uesteibar.zirkular.replica.UNDO_WINDOW_MS
 import com.uesteibar.zirkular.replica.ReplicaStore
 import com.uesteibar.zirkular.replica.ReplicaWrites
 import com.uesteibar.zirkular.replica.WriteResult
@@ -243,7 +244,8 @@ private fun SingleRequestPage(
         sending = true
         if (directOption != null) justSentOptionId = directOption
 
-        val deferred = writeScope.async { writes.answerRequest(request.id, apiDraft) }
+        val sentAt = System.currentTimeMillis()
+        val deferred = writeScope.async { writes.answerRequest(request.id, apiDraft, hold = true) }
         uiState.drafts.remove(request.id)
 
         scope.launch {
@@ -251,6 +253,7 @@ private fun SingleRequestPage(
             uiState.showReceipt(
                 title = summary,
                 subtitle = "$askerShort reads it on its next sync · ${request.title}",
+                undoUntil = sentAt + UNDO_WINDOW_MS,
                 onUndo = {
                     writeScope.launch {
                         val prior = deferred.await()
@@ -517,6 +520,8 @@ private fun BundleRequestPage(
 
     // Track answers sent during this bundle visit so Undo on the closing receipt takes them all back
     val sessionSent = remember(group.id) { mutableStateMapOf<String, Deferred<WriteResult<AgentRequest>>>() }
+    // When each was sent: the receipt offers Undo only while every one of them can still be taken back.
+    val sessionSentAt = remember(group.id) { mutableStateMapOf<String, Long>() }
     var activeId by remember(group.id) {
         mutableStateOf(
             if (rs.any { it.id == requestedId }) requestedId else openOf(rs).firstOrNull()?.id,
@@ -547,10 +552,12 @@ private fun BundleRequestPage(
         }
         activeId = null
         val sentSnapshot = sessionSent.toMap()
+        val oldestSent = sentSnapshot.keys.mapNotNull { sessionSentAt[it] }.minOrNull()
         val total = rs.size
         uiState.showReceipt(
             title = plural(total, "answer"),
             subtitle = "$askerLabel reads them on its next sync · ${issue?.title ?: group.issueKey}",
+            undoUntil = (oldestSent ?: System.currentTimeMillis()) + UNDO_WINDOW_MS,
             onUndo = {
                 writeScope.launch {
                     for ((reqId, deferred) in sentSnapshot) {
@@ -569,8 +576,9 @@ private fun BundleRequestPage(
     fun answerLineRequest(req: AgentRequest, apiDraft: AnswerDraft) {
         if (!canWrite || sendingId != null) return
         sendingId = req.id
-        val deferred = writeScope.async { writes.answerRequest(req.id, apiDraft) }
+        val deferred = writeScope.async { writes.answerRequest(req.id, apiDraft, hold = true) }
         sessionSent[req.id] = deferred
+        sessionSentAt[req.id] = System.currentTimeMillis()
         uiState.drafts.remove(req.id)
         sendingId = null
         finishBundleIfDone(listOf(req.id), req.id)
@@ -589,8 +597,9 @@ private fun BundleRequestPage(
         val doneIds = mutableListOf<String>()
         val batch = mutableListOf<Pair<String, Deferred<WriteResult<AgentRequest>>>>()
         for (p in picks) {
-            val d = writeScope.async { writes.answerRequest(p.request.id, pickAnswer(p)) }
+            val d = writeScope.async { writes.answerRequest(p.request.id, pickAnswer(p), hold = true) }
             sessionSent[p.request.id] = d
+            sessionSentAt[p.request.id] = System.currentTimeMillis()
             uiState.drafts.remove(p.request.id)
             doneIds += p.request.id
             batch += p.request.id to d

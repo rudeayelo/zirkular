@@ -23,6 +23,13 @@ data class InboxReceiptData(
     val subtitle: String? = null,
     val onUndo: (() -> Unit)? = null,
     val durationMs: Long = RECEIPT_MS,
+    /**
+     * The last instant (wall clock) at which Undo still takes the write back with nothing written; null when
+     * Undo lasts as long as the receipt. Past it the receipt still says what went out but stops offering Undo:
+     * for an answer, a tap there could only reopen the request, which its asker reads as an answer and then its
+     * Undo.
+     */
+    val undoUntil: Long? = null,
 )
 
 /**
@@ -59,13 +66,14 @@ class InboxUiState {
         if (id !in seenRequestIds) seenRequestIds = seenRequestIds + id
     }
 
-    fun showReceipt(title: String, subtitle: String? = null, onUndo: (() -> Unit)? = null) {
+    fun showReceipt(title: String, subtitle: String? = null, undoUntil: Long? = null, onUndo: (() -> Unit)? = null) {
         nextReceiptId++
         receipt = InboxReceiptData(
             id = nextReceiptId,
             title = title,
             subtitle = subtitle,
             onUndo = onUndo,
+            undoUntil = undoUntil,
         )
     }
 
