@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
@@ -32,9 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +57,8 @@ import com.uesteibar.zirkular.ui.components.ZkSpinner
 import com.uesteibar.zirkular.ui.components.ZkText
 import com.uesteibar.zirkular.ui.icons.ZkIcons
 import com.uesteibar.zirkular.ui.theme.Zk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val MAX_ZOOM = 6f
 private const val DOUBLE_TAP_ZOOM = 2.5f
@@ -63,24 +67,40 @@ private const val PICTURE_MAX_HEIGHT = 420
 private const val GONE = "File removed"
 private val SCRIM = Color(0xF2000000)
 
-/** A picture loaded with the device token. */
+/** A picture loaded with the device token. An animated GIF or WebP plays while it is shown. */
 @Composable
 fun rememberPicture(credentials: Credentials?, href: String): PictureState {
-    val state = produceState<PictureState>(
-        initialValue = FileLoader.cached(href)?.let { PictureState.Ready(it.asImageBitmap()) } ?: PictureState.Loading,
+    val state = produceState(
+        initialValue = (FileLoader.cached(href) as? Picture.Still)?.let(::ready) ?: PictureState.Loading,
         credentials, href,
     ) {
         if (value is PictureState.Ready) return@produceState
-        val bitmap = credentials?.let { FileLoader.picture(it, href) }
-        value = if (bitmap != null) PictureState.Ready(bitmap.asImageBitmap()) else PictureState.Failed
+        val picture = credentials?.let { FileLoader.picture(it, href) }
+        value = when (picture) {
+            is Picture.Still -> ready(picture)
+            is Picture.Animated -> withContext(Dispatchers.Default) { picture.drawable() }
+                ?.let { PictureState.Ready(MovingPainter(it)) } ?: PictureState.Failed
+            null -> PictureState.Failed
+        }
+    }
+    val moving = (state.value as? PictureState.Ready)?.image as? MovingPainter
+    if (moving != null) {
+        DisposableEffect(moving) {
+            moving.start()
+            onDispose { moving.stop() }
+        }
     }
     return state.value
 }
 
+private fun ready(still: Picture.Still) = PictureState.Ready(BitmapPainter(still.bitmap.asImageBitmap()))
+
 sealed interface PictureState {
     data object Loading : PictureState
     data object Failed : PictureState
-    data class Ready(val image: ImageBitmap) : PictureState
+
+    /** [image] is a still bitmap, or a GIF or WebP that moves. */
+    data class Ready(val image: Painter) : PictureState
 }
 
 /**
@@ -173,7 +193,7 @@ fun PictureViewer(file: IssueFile?, credentials: Credentials?, onClose: () -> Un
 }
 
 @Composable
-private fun ZoomableImage(image: ImageBitmap, description: String) {
+private fun ZoomableImage(image: Painter, description: String) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
