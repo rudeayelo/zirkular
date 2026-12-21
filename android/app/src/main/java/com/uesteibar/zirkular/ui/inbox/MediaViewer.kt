@@ -45,7 +45,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -311,7 +311,7 @@ private fun ViewerImageStage(attachment: String, label: String, credentials: Cre
 }
 
 @Composable
-private fun ZoomableViewerImage(image: ImageBitmap, description: String) {
+private fun ZoomableViewerImage(image: Painter, description: String) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
@@ -402,7 +402,7 @@ private fun ViewerCompareStage(a: Pane, b: Pane, swipe: Boolean, credentials: Cr
     }
 
     var split by remember { mutableFloatStateOf(0.5f) }
-    val ratio = (picA.image.width.toFloat() / picA.image.height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.2f)
+    val ratio = (picA.image.intrinsicSize.width / picA.image.intrinsicSize.height.coerceAtLeast(1f)).coerceIn(0.4f, 2.2f)
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
