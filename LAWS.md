@@ -185,6 +185,24 @@ Rules that no change may break. Each law has a property test in
     device. An agent never holds a device and cannot make a pairing code
     (law 6).
 
+27. **Held actions.** An action that can be undone may be held before it is
+    applied, so that taking it back leaves nothing behind. Today only answers
+    are held (`?hold=1`). A held action waits `HOLD_MS` (the apps' Undo window
+    plus a second, by the server's clock) as a row beside the log, never in
+    it, and replay (law 1) neither needs nor touches it. While held it writes
+    nothing: no event, so nothing in any stream or feed, and no projection or
+    Inbox changes. It reaches the log once or never. Once: the server's pass
+    that finds it due writes it, never before its due time, as the event it
+    would have been, by its actor at the time of the pass, in the same
+    transaction that removes its row; a restart applies the rows that came due
+    while the server was down, once. Never: when it is taken back before that,
+    or when it no longer fits when due (for an answer: its request was
+    answered elsewhere, withdrawn or deleted, or its human was revoked); its
+    row goes and nothing is written. An answer is held by the human the
+    request is addressed to (laws 6 and 10), and only that human takes it
+    back. While an answer is held, its human cannot answer the request again,
+    held or not.
+
 ## Reads that fold the log
 
 The laws above are about the log and the store, which stay raw. Two reads fold

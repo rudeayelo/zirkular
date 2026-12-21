@@ -2570,17 +2570,20 @@ proptest! {
         }
     }
 
-    /// Law 10, step by step, for answers on their way: holding writes nothing
-    /// and queues exactly that answer; a pass of `ApplyDueActions` leaves what
-    /// is not due alone, writes one `request.answered` for each due answer that
-    /// still fits and none for the rest, drops every due row, and a second pass
-    /// right after changes nothing.
+    /// Law 27. Held actions, step by step: holding writes nothing, changes no
+    /// projection, feed or Inbox, and queues exactly that answer; another answer
+    /// while one is held is refused; taking it back drops only its row, writes
+    /// nothing, and only its human does it; a pass of `ApplyDueActions` leaves
+    /// what is not due alone, writes one `request.answered` for each due answer
+    /// that still fits and none for the rest, drops every due row, and a second
+    /// pass right after changes nothing; a pass that fails after writing, run
+    /// whenever something is held, leaves the log and the queue as they were.
     #[test]
-    fn law_10_held_answers(steps in steps()) {
+    fn law_27_held_actions(steps in steps()) {
         let mut failure: Option<String> = None;
         run(&steps, |store, o| {
             if failure.is_none() {
-                if let Err(why) = held_answer_violation(store, o) {
+                if let Err(why) = held_action_violation(store, o) {
                     failure = Some(format!("{why} after {:?}", o.step));
                 }
             }
@@ -3783,17 +3786,64 @@ fn came_back_as_it_was(
     Ok(())
 }
 
-/// The first way a step broke the queue's part of law 10, if any.
-fn held_answer_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String> {
+/// The first way a step broke law 27, if any.
+fn held_action_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String> {
+    let before = &o.extras_before.3;
+    let held_on = |id: &str| {
+        before
+            .iter()
+            .find(|a| a.kind == HELD_ANSWER && a.target == id)
+    };
+    // An answer on its way is not answered over, held or not.
+    if let Command::HoldAnswer { id, .. } | Command::AnswerRequest { id, .. } = &o.command {
+        if o.result.is_ok() && held_on(id).is_some() {
+            return Err(format!("{id} was answered again while an answer was held"));
+        }
+    }
+    // A pass that fails after writing leaves no trace: with every held row
+    // due, one is run and aborted, and the log and the queue are as before.
+    let queued = store.queued_actions().unwrap();
+    if let Some(last) = queued.iter().map(|a| a.due_at).max() {
+        let at = last.max(o.now);
+        let untouched = state(store);
+        let mut inside = None;
+        let aborted = store.transact(&mut |tx| {
+            let events = apply_in(tx, &Actor::System, &Command::ApplyDueActions, at);
+            inside = Some((events, tx.due_actions(i64::MAX)));
+            Err(Error::Internal("abort after writing".into()))
+        });
+        match (&aborted, &inside) {
+            (Err(Error::Internal(_)), Some((Ok(_), Ok(left)))) if left.is_empty() => {}
+            _ => {
+                return Err(format!(
+                    "an aborted pass at {at} gave {aborted:?}, {inside:?}"
+                ))
+            }
+        }
+        if state(store) != untouched {
+            return Err(format!("an aborted pass at {at} left a trace"));
+        }
+    }
     let Ok(written) = &o.result else {
         return Ok(());
     };
-    let before = &o.extras_before.3;
     let after = store.queued_actions().unwrap();
+    // Nothing but the queue changed: no event, so nothing in any stream or
+    // feed, and no projection, Inbox, code or access.
+    let only_the_queue_changed = || {
+        let (log_now, world_now, extras_now) = state(store);
+        log_now == o.log_before
+            && world_now == o.world_before
+            && (&extras_now.0, &extras_now.1, &extras_now.2)
+                == (&o.extras_before.0, &o.extras_before.1, &o.extras_before.2)
+    };
     match &o.command {
         Command::HoldAnswer { id, answer } => {
             if !written.is_empty() {
                 return Err(format!("holding {id} wrote {written:?}"));
+            }
+            if !only_the_queue_changed() {
+                return Err(format!("holding {id} changed more than the queue"));
             }
             let added: Vec<&PendingAction> = after.iter().filter(|a| !before.contains(a)).collect();
             let Actor::Member(by) = &o.actor else {
@@ -3825,6 +3875,51 @@ fn held_answer_violation(store: &SqliteStore, o: &Outcome) -> Result<(), String>
                 return Err(format!(
                     "holding {answer:?} on {id} queued {:?}, not {fitted:?}",
                     one.action
+                ));
+            }
+            // Only its human takes it back: everyone else is refused (tried,
+            // then rolled back).
+            let others = o
+                .world_before
+                .members
+                .iter()
+                .map(|m| Actor::Member(m.id.clone()))
+                .chain([Actor::System])
+                .filter(|other| other != &o.actor);
+            for other in others {
+                let mut tried = None;
+                let _ = store.transact(&mut |tx| {
+                    let reopen = Command::ReopenRequest { id: id.clone() };
+                    tried = Some(apply_in(tx, &other, &reopen, o.now));
+                    Err(Error::Internal("roll back".into()))
+                });
+                match tried {
+                    Some(Err(
+                        Error::Forbidden(_)
+                        | Error::HumanOnly
+                        | Error::NotFound(_)
+                        | Error::Unauthenticated(_),
+                    )) => {}
+                    other_result => {
+                        return Err(format!(
+                            "{other:?} taking back {by}'s answer on {id}: {other_result:?}"
+                        ))
+                    }
+                }
+            }
+        }
+        Command::ReopenRequest { id } => {
+            // Taking a held answer back drops its row and nothing else.
+            let Some(taken) = held_on(id) else {
+                return Ok(());
+            };
+            let left: Vec<&PendingAction> = before.iter().filter(|a| *a != taken).collect();
+            if !written.is_empty()
+                || after.iter().collect::<Vec<_>>() != left
+                || !only_the_queue_changed()
+            {
+                return Err(format!(
+                    "taking back {taken:?} wrote {written:?} and left {after:?}"
                 ));
             }
         }
