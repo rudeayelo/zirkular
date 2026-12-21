@@ -2,6 +2,7 @@ package com.uesteibar.zirkular.ui.inbox
 
 import android.annotation.SuppressLint
 import android.view.MotionEvent
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -52,6 +53,11 @@ fun SandboxedDemoWebView(
     val webView = remember(context, ticketUrl, interactive) {
         val wv = WebView(context)
         wv.apply {
+            // AndroidView would add the WebView as WRAP_CONTENT, and a WebView of wrap-content
+            // height lays the page out with a zero-height viewport: `height: 100%` is 0, so a
+            // demo's html and body collapse and what they clip (a canvas, a centred video) is
+            // not seen. The Modifier sizes the view; the page must see that size.
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             CookieManager.getInstance().apply {
                 setAcceptCookie(false)
                 setAcceptThirdPartyCookies(wv, false)
