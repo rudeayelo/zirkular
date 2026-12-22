@@ -23,6 +23,8 @@ RENDER = Path(__file__).resolve().parent / "render.png"
 GRADIENT_RADIUS = 316 / 512
 GRADIENT_START = 0.572115
 GRADIENT_EDGE = 0x2D
+# The corner of a rounded tile, as a share of its side: the desktop icon's 180 in 824.
+TILE_CORNER = 180 / 824
 # The outer band of the render, as a share of its side, fades into the drawn gradient.
 # The render has only background there (checked against the gradient: within 2 of 255).
 FEATHER = 0.0625
@@ -184,18 +186,22 @@ def rounded_tile(canvas: int, inset: int, radius: float) -> list[float]:
 def write_desktop_icon(render: list[float], size: int, canvas: int, path: Path) -> None:
     """The desktop icon: the render on a rounded tile with a margin, as macOS lays icons out
     (a tile of 824 in 1024, corner 180)."""
-    inset, radius = canvas * 100 // 1024, canvas * 180 / 1024
-    grey, _ = compose(render, size, canvas, canvas - 2 * inset)
-    write_png(path, canvas, grey, rounded_tile(canvas, inset, radius))
+    inset = canvas * 100 // 1024
+    tile = canvas - 2 * inset
+    grey, _ = compose(render, size, canvas, tile)
+    write_png(path, canvas, grey, rounded_tile(canvas, inset, tile * TILE_CORNER))
 
 
 def main() -> None:
     size, height, render = read_png(RENDER)
     assert size == height == 1024, "render.png is the 1024 px export"
     web = ROOT / "web/public/icons"
-    # The full square, as designed. iOS rounds apple-touch-icon itself and needs it opaque.
-    for name, px in (("icon-192.png", 192), ("icon-512.png", 512), ("apple-touch-icon.png", 180)):
-        write_png(web / name, px, resize(size, render, px), None)
+    # The `any` icons: the render, full bleed, on a rounded tile with transparent corners, as the
+    # desktop icon and the Figma compositions are.
+    for name, px in (("icon-192.png", 192), ("icon-512.png", 512)):
+        write_png(web / name, px, resize(size, render, px), rounded_tile(px, 0, px * TILE_CORNER))
+    # iOS rounds apple-touch-icon itself and needs it opaque: the full square.
+    write_png(web / "apple-touch-icon.png", 180, resize(size, render, 180), None)
     # Maskable: everything that matters inside the middle circle of 80 % of the side, where the
     # blade's tips reach the circle as in the Figma round composition.
     grey, _ = compose(render, size, 512, 408)
