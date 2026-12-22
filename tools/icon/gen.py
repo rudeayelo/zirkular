@@ -131,7 +131,9 @@ def gradient(dx: float, dy: float, side: float) -> float:
     return GRADIENT_EDGE * t
 
 
-def compose(render: list[float], size: int, canvas: int, side: int, transparent: bool = False):
+def compose(
+    render: list[float], size: int, canvas: int, side: int, transparent: bool = False
+) -> tuple[list[float], list[float]]:
     """The render `side` pixels wide in the middle of a square `canvas`, the gradient around it.
 
     With `transparent`, the canvas around the render is left empty (the render fades out at its
@@ -179,9 +181,9 @@ def rounded_tile(canvas: int, inset: int, radius: float) -> list[float]:
     return out
 
 
-def desktop(render: list[float], size: int, canvas: int, path: Path) -> None:
+def write_desktop_icon(render: list[float], size: int, canvas: int, path: Path) -> None:
     """The desktop icon: the render on a rounded tile with a margin, as macOS lays icons out
-    (824 of 1024, corner 180, the old icon's shape)."""
+    (a tile of 824 in 1024, corner 180)."""
     inset, radius = canvas * 100 // 1024, canvas * 180 / 1024
     grey, _ = compose(render, size, canvas, canvas - 2 * inset)
     write_png(path, canvas, grey, rounded_tile(canvas, inset, radius))
@@ -208,8 +210,8 @@ def main() -> None:
         side -= (canvas - side) % 2
         grey, alpha = compose(render, size, canvas, side, transparent=True)
         write_png(res / f"mipmap-{bucket}/ic_launcher_foreground.png", canvas, grey, alpha)
-    desktop(render, size, 1024, ROOT / "desktop/icons/icon@2x.png")
-    desktop(render, size, 512, ROOT / "desktop/icons/icon-512.png")
+    write_desktop_icon(render, size, 1024, ROOT / "desktop/icons/icon@2x.png")
+    write_desktop_icon(render, size, 512, ROOT / "desktop/icons/icon-512.png")
 
 
 if __name__ == "__main__":
