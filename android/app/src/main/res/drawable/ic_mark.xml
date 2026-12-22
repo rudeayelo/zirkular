@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The Zirkular mark, flat: the paths of the Figma flat mark (node 4:24, a 512 box), cut to the
-    400 box web/src/ui/icons.tsx Mark uses. ZkMark tints it; ic_mark_inset places it on the
-    108 dp canvas of the splash and the themed launcher icon.
+    The Zirkular mark, flat: the paths of the Figma flat mark (node 4:24, a 512 box), in the 400
+    box around them (the ring is 72.5 % of it), as docs/assets/logo-*.svg draw it. ZkMark tints it;
+    ic_mark_inset places it on the 108 dp canvas of the splash and the themed launcher icon.
+    Tiles of up to 16 px use the small-size mark instead (web/src/ui/icons.tsx Mark).
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"

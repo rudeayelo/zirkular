@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.uesteibar.zirkular.R
 import com.uesteibar.zirkular.ui.theme.Zk
 
-/** The Zirkular mark (res/drawable/ic_mark.xml, the paths of web/src/ui/icons.tsx Mark), in one colour. */
+/** The Zirkular mark, flat (res/drawable/ic_mark.xml, Figma node 4:24), in one colour. For sizes above 16 dp. */
 @Composable
 fun ZkMark(modifier: Modifier = Modifier, size: Dp = 24.dp, color: Color = Zk.colors.t1) {
     Image(
