@@ -230,6 +230,7 @@ if __name__ == "__main__":
 - The "Open" link is `hermes://open/<session id>?profile=<profile>`.
 - Hermes projects match Zirkular projects by name, ignoring case and punctuation. Two Zirkular projects with the same name share one.
 - A project with a folder runs its sessions in the primary folder (`--in`).
+- A session resumes in the folder it started in. If that folder is gone (moved, renamed or deleted), the adapter makes it again, empty, and the prompt of that turn says so: files the session remembers are elsewhere. If it cannot be made, the turn fails and names the folder.
 - A missing project is created on its first issue, with its own empty folder `<profile home>/zk-projects/<slug>`, so the session shows under that project in the desktop app.
 - A project someone made without a folder runs in the profile home and shows under Home; `harness.log` has one line about it.
 - An archived Hermes project is not matched: a new one is created.
