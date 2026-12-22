@@ -146,6 +146,10 @@ python3 tools/gen_icons.py
 
 Icons that only the phone needs go in `EXTRA` in the script.
 
+The launcher icon's foreground (`res/mipmap-*/ic_launcher_foreground.png`) and the web and desktop app
+icons are made from the Figma render by `python3 tools/icon/gen.py`, run from the repository root. The flat
+mark is `res/drawable/ic_mark.xml`: `ZkMark`, the splash and the themed launcher icon all draw it.
+
 The generated shapes keep the web's 1.75 stroke, but the phone draws line icons heavier, as Linear
 does: a 2.4 stroke on the 24 box, so 2.0 dp in menu rows and 2.2 dp in the pill and search button.
 It is `LINE_STROKE` in `ui/icons/IconBuilder.kt`.

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The Zirkular mark, flat: the paths of the Figma flat mark (node 4:24, a 512 box), cut to the
+    400 box web/src/ui/icons.tsx Mark uses. ZkMark tints it; ic_mark_inset places it on the
+    108 dp canvas of the splash and the themed launcher icon.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="400"
+    android:viewportHeight="400">
+    <group android:translateX="-56" android:translateY="-56">
+        <path android:fillColor="@color/zk_t1" android:pathData="M396.06,293.528C389.472,318.114 376.528,340.532 358.53,358.53C340.532,376.528 318.114,389.472 293.528,396.06C268.943,402.647 243.056,402.647 218.471,396.06C193.885,389.472 171.467,376.528 153.47,358.53L171.797,340.202C194.378,362.299 225.779,376 260.5,376C317.285,376 365.188,339.357 380.151,289.266L396.06,293.528Z" />
+        <path android:fillColor="@color/zk_t1" android:pathData="M218.472,115.941C243.057,109.353 268.943,109.353 293.528,115.941C318.114,122.528 340.532,135.471 358.53,153.469L340.201,171.797C317.62,149.701 286.221,136 251.5,136C194.716,136 146.812,172.642 131.848,222.733L115.94,218.471C122.528,193.886 135.472,171.467 153.47,153.469C171.468,135.471 193.886,122.528 218.472,115.941Z" />
+        <path android:fillColor="@color/zk_t1" android:pathData="M113.76,390.445C113.76,390.445 164.135,329.067 246.601,246.601C329.067,164.135 390.445,113.76 390.445,113.76L398.55,121.865C398.55,121.865 343.241,187.557 265.399,265.399C187.557,343.241 121.865,398.55 121.865,398.55L113.76,390.445Z" />
+    </group>
+</vector>
