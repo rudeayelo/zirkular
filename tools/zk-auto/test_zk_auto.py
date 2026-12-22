@@ -107,8 +107,23 @@ elif argv[:2] == ["project", "create"]:
     print(f"Created project {slug} (p_2)")
 elif argv[:1] == ["chat"]:
     workdir = option("--in")
-    os.chdir(workdir)
     title = option("-c")
+    if title is not None:  # a resume: its folder is the one the session was launched in, and must exist
+        row = db().execute("SELECT cwd FROM sessions WHERE title = ? AND archived = 0 "
+                           "ORDER BY started_at DESC LIMIT 1", (title,)).fetchone()
+        launched = row[0] if row else None
+        if launched and workdir and os.path.realpath(workdir) != os.path.realpath(launched):
+            record(kind="refused", title=title, workdir=workdir)
+            print("Error: Resume retains gateway session policy; creation overrides are unsupported on resume.\n"
+                  "--in differs from this session's launch: resume without it, or start a new session to use it.",
+                  file=sys.stderr)
+            sys.exit(2)
+        if launched and not os.path.isdir(launched):
+            record(kind="refused", title=title, workdir=workdir)
+            print(f"This chat's working folder no longer exists ({launched}), so your message was not run.",
+                  file=sys.stderr)
+            sys.exit(1)
+    os.chdir(workdir)
     record(kind="chat", resume=title is not None, title=title, workdir=workdir,
            prompt=open(option("--query-file")).read(), model=option("-m"), provider=option("--provider"), reasoning=option("--reasoning"),
            source=option("--source"))
@@ -1796,14 +1811,43 @@ class HermesAdapterTests(ZkAutoCase):
         self.once("--hermes", str(moved))
         self.wait_chats(1)
 
-    def test_a_resume_whose_folder_is_gone_runs_in_the_profile_home(self):
-        self.seed_session("s-1", "ZIR-1", cwd=self.root / "gone")
+    def resume(self, cwd):
+        self.seed_session("s-1", "ZIR-1", cwd=cwd)
         run = self.ask("run", key="ZIR-1", title="ZIR-1", session="s-1", prompt="Go on",
                        project={"key": "ZIR", "name": "Zirkular"})
-        self.assertEqual([json.loads(line) for line in run.stdout.splitlines()], [
-            {"session": "s-1", "url": f"hermes://open/s-1?profile={PROFILE}"}, {"outcome": "ended"}])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        return run, [json.loads(line) for line in run.stdout.splitlines()]
+
+    def test_a_resume_whose_folder_exists_runs_there_with_the_prompt_as_written(self):
+        run, answer = self.resume(self.folder)
+        self.assertEqual(answer, [{"session": "s-1", "url": f"hermes://open/s-1?profile={PROFILE}"},
+                                  {"outcome": "ended"}])
         chat = self.chats()[0]
-        self.assertEqual((chat["title"], chat["workdir"], chat["prompt"]), ("ZIR-1", str(self.home), "Go on"))
+        self.assertEqual((chat["workdir"], chat["prompt"]), (str(self.folder), "Go on"))
+        argv = next(c["argv"] for c in self.hermes_calls() if c.get("argv", [""])[0] == "chat")
+        self.assertEqual(argv[:5], ["chat", "--in", str(self.folder), "-c", "ZIR-1"])
+
+    def test_a_resume_whose_folder_is_gone_makes_it_again_empty_and_says_so(self):
+        gone = self.root / "moved-away" / "project"
+        run, answer = self.resume(gone)
+        self.assertEqual(answer[-1], {"outcome": "ended"})
+        self.assertEqual(list(gone.iterdir()), [])
+        chat = self.chats()[0]
+        self.assertEqual(chat["workdir"], str(gone))
+        note, _, prompt = chat["prompt"].rpartition("\n\n")
+        self.assertEqual(prompt, "Go on")
+        self.assertIn(str(gone), note)
+        self.assertIn("empty", note)
+        self.assertIn(f"ZIR-1: the folder of session s-1, {gone}, was gone; made it again, empty", run.stderr)
+
+    def test_a_resume_whose_folder_cannot_be_made_again_fails_and_names_it(self):
+        (self.root / "a-file").write_text("in the way")
+        gone = self.root / "a-file" / "project"
+        _, answer = self.resume(gone)
+        self.assertEqual(answer[-1]["outcome"], "failed")
+        self.assertIn(str(gone), answer[-1]["reason"])
+        self.assertEqual(self.chats(), [])
 
 
 # Put in front of the template's main: every call it gets goes to toy-calls.jsonl.
