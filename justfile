@@ -148,9 +148,10 @@ desktop-install: desktop-build
     # An older install put the old mark here as an SVG, which a launcher would pick over the PNG.
     rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/zirkular-desktop.svg"
     touch "$HOME/.local/share/icons/hicolor"
-    if [ -f "$HOME/.local/share/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -qtf "$HOME/.local/share/icons/hicolor"; fi
     mkdir -p "$HOME/.local/share/applications"
     sed "s|@BIN@|$HOME/.local/bin/zirkular-desktop|" desktop/zirkular-desktop.desktop > "$HOME/.local/share/applications/zirkular-desktop.desktop"
+    # Best effort, and last: a stale icon cache only delays the new icon (the touch above already marks it stale).
+    if [ -f "$HOME/.local/share/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -qtf "$HOME/.local/share/icons/hicolor" || echo "Could not rebuild the icon cache in ~/.local/share/icons/hicolor; the launcher picks up the new icon once it notices the cache is stale."; fi
 
 # Build and copy Zirkular.app to /Applications, replacing the one there.
 [macos]
