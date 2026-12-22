@@ -1836,6 +1836,20 @@ class HermesAdapterTests(ZkAutoCase):
         self.assertIn(str(gone), answer[-1]["reason"])
         self.assertEqual(self.chats(), [])
 
+    @unittest.skipIf(os.geteuid() == 0, "root can search any folder")
+    def test_a_resume_whose_folder_cannot_be_looked_at_fails_and_names_it(self):
+        locked = self.root / "locked"
+        locked.mkdir()
+        gone = locked / "project"
+        locked.chmod(0)
+        try:  # restored before tearDown removes the root
+            _, answer = self.resume(gone)
+        finally:
+            locked.chmod(0o755)
+        self.assertEqual(answer[-1]["outcome"], "failed")
+        self.assertIn(str(gone), answer[-1]["reason"])
+        self.assertEqual(self.chats(), [])
+
 
 # Put in front of the template's main: every call it gets goes to toy-calls.jsonl.
 RECORD_CALLS = """
