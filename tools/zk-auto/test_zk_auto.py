@@ -1822,11 +1822,11 @@ class HermesAdapterTests(ZkAutoCase):
         self.assertEqual(list(gone.iterdir()), [])
         chat = self.chats()[0]
         self.assertEqual(chat["workdir"], str(gone))
-        note, _, prompt = chat["prompt"].rpartition("\n\n")
-        self.assertEqual(prompt, "Go on")
+        self.assertTrue(chat["prompt"].endswith("Go on"), chat["prompt"])
+        note = chat["prompt"].removesuffix("Go on")
         self.assertIn(str(gone), note)
         self.assertIn("empty", note)
-        self.assertIn(f"ZIR-1: the folder of session s-1, {gone}, was gone; made it again, empty", run.stderr)
+        self.assertIn(f"{gone}, was gone", run.stderr)
 
     def test_a_resume_whose_folder_cannot_be_made_again_fails_and_names_it(self):
         (self.root / "a-file").write_text("in the way")

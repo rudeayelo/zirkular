@@ -130,16 +130,9 @@ class Hermes:
         resume = bool(sid)
         if resume:
             self._announce(sid)
-        note = ""
         try:
-            if resume:
-                workdir, remade = self._session_folder(sid)
-                if remade:
-                    say(f"{key}: the folder of session {sid}, {workdir}, was gone; made it again, empty")
-                    note = (f"Note from zk-auto: this session's folder {workdir} was gone, so zk-auto made it "
-                            f"again, and it is empty. Files you remember there are elsewhere now.\n\n")
-            else:
-                workdir = self._project_folder(key, call["project"]["name"])
+            workdir, note = self._session_folder(key, sid) if resume else (
+                self._project_folder(key, call["project"]["name"]), "")
         except HermesError as e:
             return {"outcome": "failed", "reason": f"cannot prepare it: {e}"}
         result = None
@@ -275,24 +268,26 @@ class Hermes:
                 cmd += [flag, call[name]]
         return cmd
 
-    def _session_folder(self, sid):
-        """The folder the session was started in, and whether it was gone and made again, empty.
+    def _session_folder(self, key, sid):
+        """The folder the session was started in, and a note for the prompt when it had to be made again.
 
         Hermes resumes a session only in the folder it was launched in (another ``--in`` is refused)
-        and runs no turn while that folder is missing, so a moved or deleted folder is made again.
-        A session with no recorded folder runs in the profile home."""
+        and runs no turn while that folder is missing, so a moved or deleted folder is made again,
+        empty. A session with no recorded folder runs in the profile home."""
         folder = next((cwd for _, _, _, cwd in self._rows("id = ?", sid)), None)
         if not folder:
-            return self.home(), False
+            return self.home(), ""
         folder = Path(folder)
         if folder.is_dir():
-            return folder, False
+            return folder, ""
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise HermesError(f"the folder of session {sid}, {folder}, is gone and cannot be made again: "
                               f"{e.strerror or e}") from None
-        return folder, True
+        say(f"{key}: the folder of session {sid}, {folder}, was gone; made it again, empty")
+        return folder, (f"Note from zk-auto: this session's folder {folder} was gone, so zk-auto made it again, "
+                        f"and it is empty. Files you remember there are elsewhere now.\n\n")
 
     def _project_folder(self, key, name):
         """The folder of the project (created, with its own folder, when it is missing), or the
