@@ -144,7 +144,11 @@ desktop-build:
 [linux]
 desktop-install: desktop-build
     install -Dm755 desktop/target/release/zirkular-desktop "$HOME/.local/bin/zirkular-desktop"
-    install -Dm644 web/public/icons/icon.svg "$HOME/.local/share/icons/hicolor/scalable/apps/zirkular-desktop.svg"
+    install -Dm644 desktop/icons/icon-512.png "$HOME/.local/share/icons/hicolor/512x512/apps/zirkular-desktop.png"
+    # An older install put the old mark here as an SVG, which a launcher would pick over the PNG.
+    rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/zirkular-desktop.svg"
+    touch "$HOME/.local/share/icons/hicolor"
+    if [ -f "$HOME/.local/share/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -qtf "$HOME/.local/share/icons/hicolor"; fi
     mkdir -p "$HOME/.local/share/applications"
     sed "s|@BIN@|$HOME/.local/bin/zirkular-desktop|" desktop/zirkular-desktop.desktop > "$HOME/.local/share/applications/zirkular-desktop.desktop"
 

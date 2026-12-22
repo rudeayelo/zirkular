@@ -1,7 +1,8 @@
 // Caches the app shell so the app opens offline and fast. It never touches /api:
 // the data comes from the replica in the page, and a stale answer there would be a bug.
 // It also shows the pushes the server sends (law 28): one notification per issue of a workspace.
-const CACHE = 'zirkular-shell-v2'
+// A new name when a file of SHELL changes (v3: the new icon): activate then drops the old copies.
+const CACHE = 'zirkular-shell-v3'
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/apple-touch-icon.png']
 const API_PREFIX = '/api/'
 const ASSETS_PREFIX = '/assets/'

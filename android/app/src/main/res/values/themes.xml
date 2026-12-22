@@ -9,7 +9,7 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:windowSplashScreenBackground">@color/zk_bg</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_mark</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_mark_inset</item>
     </style>
     <!-- The platform time picker, with ink instead of the system accent. -->
     <style name="Theme.Zirkular.Picker" parent="android:Theme.Material.Light.Dialog.Alert">

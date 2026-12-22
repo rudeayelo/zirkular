@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The mark on a 108 dp canvas, where the coloured launcher icon draws it: the 512 box of the
+    Figma frame fills the 66 dp in the middle, so the 400 box of ic_mark is 51.56 dp wide and
+    (108 - 51.56) / 2 = 28.22 dp, 26.13 %, sits on each side. For the splash and the themed
+    (monochrome) launcher layer; the system tints the latter.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_mark"
+    android:inset="26.13%" />
