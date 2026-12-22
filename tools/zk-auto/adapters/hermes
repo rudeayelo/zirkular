@@ -278,12 +278,12 @@ class Hermes:
         if not folder:
             return self.home(), ""
         folder = Path(folder)
-        if folder.is_dir():
-            return folder, ""
-        try:
+        try:  # is_dir raises too (before Python 3.14) when a parent cannot be searched
+            if folder.is_dir():
+                return folder, ""
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            raise HermesError(f"the folder of session {sid}, {folder}, is gone and cannot be made again: "
+            raise HermesError(f"the folder of session {sid}, {folder}, cannot be reached or made again: "
                               f"{e.strerror or e}") from None
         say(f"{key}: the folder of session {sid}, {folder}, was gone; made it again, empty")
         return folder, (f"Note from zk-auto: this session's folder {folder} was gone, so zk-auto made it again, "
