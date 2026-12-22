@@ -169,7 +169,11 @@ function Dock({ flow, onOpenOption }: { flow: Flow; onOpenOption?: (id: string) 
         <OwnWords flow={flow} />
       </div>
       <div className="rq-dock-foot">
-        {!approvalOf(flow.r) && <span className={'rq-sum' + (s.ready ? '' : ' muted')}>{s.text}</span>}
+        {!approvalOf(flow.r) && (
+          <span className={'rq-sum' + (s.ready ? '' : ' muted')}>
+            <span className="rq-sum-text">{s.text}</span>
+          </span>
+        )}
         <Primary flow={flow} compact />
       </div>
     </div>
@@ -245,12 +249,12 @@ export function DecisionBody({ r, deliver, onSent, phone, keys = true, done, rea
                 ) : decision ? (
                   <span className="rq-sum">
                     <Icon name="message-square" size="sm" />
-                    With your note
+                    <span className="rq-sum-text">With your note</span>
                   </span>
                 ) : (
                   <span className={'rq-sum' + (s.ready ? '' : ' muted')}>
                     {s.ready && <Icon name="check" size="sm" />}
-                    {s.text}
+                    <span className="rq-sum-text">{s.text}</span>
                   </span>
                 )}
                 <Primary flow={flow} />

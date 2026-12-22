@@ -208,7 +208,8 @@
 .rq-json{margin:0;padding:12px;border-radius:8px;background:#fff;border:1px solid var(--line);font:11.5px/1.55 var(--mono);color:var(--t2);overflow:auto;max-height:280px}
 
 /* summary and keys */
-.rq-sum{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--t1);font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rq-sum{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--t1);font-weight:500;min-width:0;overflow:hidden}
+.rq-sum-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rq-sum.muted{color:var(--t4);font-weight:400}
 .rq-hints{display:inline-flex;align-items:center;gap:14px;font-size:12px;color:var(--t4);white-space:nowrap}
 .rq-hints kbd{font-size:10px;padding:1px 3px;min-width:15px;margin:0 1px}
