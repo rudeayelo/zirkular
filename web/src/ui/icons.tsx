@@ -26,8 +26,8 @@ export function Chevron({ open, small }: { open: boolean; small?: boolean }) {
 
 /**
  * The Zirkular mark: two arcs of a ring and a blade across it, the paths of the flat mark in Figma
- * (node 4:24, a 512 box). The view box is cut to 400 so the ring is as big in its slot as the
- * old mark's ring was. desktop/ui/index.html and docs/assets/logo-*.svg draw the same paths.
+ * (node 4:24, a 512 box), in the 400 box around them: the ring is 72.5 % of the box.
+ * The same paths: desktop/ui/index.html, docs/assets/logo-*.svg, android res/drawable/ic_mark.xml.
  */
 export function Mark() {
   return (
