@@ -14,9 +14,10 @@ class IssueNav(
     val issue: (String) -> Unit,
     val request: (String) -> Unit,
     val url: (String) -> Unit,
+    val code: (String) -> Unit,
     val picture: (IssueFile) -> Unit,
 ) {
-    val links = MarkdownLinks(member, project, issue, url, picture)
+    val links = MarkdownLinks(member, project, issue, url, picture, code)
 }
 
 /** What every part of the page reads: the replica, who is reading, the clock, and whether writes may go. */

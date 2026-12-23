@@ -13,6 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -84,6 +87,7 @@ import com.uesteibar.zirkular.ui.icons.ZkAvatar
 import com.uesteibar.zirkular.ui.icons.ZkIcon
 import com.uesteibar.zirkular.ui.icons.ZkIcons
 import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
+import com.uesteibar.zirkular.ui.markdown.codeCopier
 import com.uesteibar.zirkular.ui.theme.Zk
 import com.uesteibar.zirkular.ui.theme.ZkDimens
 import com.uesteibar.zirkular.ui.theme.zkFloating
@@ -236,13 +240,14 @@ private fun SingleRequestPage(
     var openMedia by remember { mutableStateOf<OpenMedia?>(null) }
     var markdownPic by remember { mutableStateOf<com.uesteibar.zirkular.replica.IssueFile?>(null) }
 
-    val mdLinks = remember(onOpenMember, onOpenProject, onOpenIssue, onOpenUrl) {
+    val mdLinks = remember(onOpenMember, onOpenProject, onOpenIssue, onOpenUrl, onToast, context) {
         MarkdownLinks(
             onMember = onOpenMember,
             onProject = onOpenProject,
             onIssue = onOpenIssue,
             onUrl = onOpenUrl,
             onPicture = { markdownPic = it },
+            onCode = codeCopier(context, onToast),
         )
     }
 
@@ -349,6 +354,8 @@ private fun SingleRequestPage(
                     .weight(1f)
                     .onFocusChanged { writing = it.hasFocus }
                     .verticalScroll(scroll)
+                    // A tap outside ends a selection or the writing of a note, as on the issue page.
+                    .pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } }
                     .padding(horizontal = ZkDimens.page),
             ) {
                 // Overline: agent + relative time
@@ -370,13 +377,15 @@ private fun SingleRequestPage(
                 }
 
                 Spacer(Modifier.height(6.dp))
-                ZkText(
-                    request.title,
-                    Modifier.semantics { heading() },
-                    style = Zk.type.title,
-                    color = c.t1,
-                    maxLines = 4,
-                )
+                SelectionContainer {
+                    ZkText(
+                        request.title,
+                        Modifier.semantics { heading() },
+                        style = Zk.type.title,
+                        color = c.t1,
+                        maxLines = 4,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
 
                 // Property band
@@ -561,13 +570,15 @@ private fun BundleRequestPage(
     var openMedia by remember { mutableStateOf<OpenMedia?>(null) }
     var markdownPic by remember { mutableStateOf<com.uesteibar.zirkular.replica.IssueFile?>(null) }
 
-    val mdLinks = remember(onOpenMember, onOpenProject, onOpenIssue, onOpenUrl) {
+    val context = LocalContext.current
+    val mdLinks = remember(onOpenMember, onOpenProject, onOpenIssue, onOpenUrl, onToast, context) {
         MarkdownLinks(
             onMember = onOpenMember,
             onProject = onOpenProject,
             onIssue = onOpenIssue,
             onUrl = onOpenUrl,
             onPicture = { markdownPic = it },
+            onCode = codeCopier(context, onToast),
         )
     }
 
@@ -684,6 +695,7 @@ private fun BundleRequestPage(
             }
         }
 
+        val focusManager = LocalFocusManager.current
         val scroll = rememberScrollState()
         // The linked line can sit below the fold: bring it into view once, then leave the scroll to the reader.
         val linkedLine = remember { BringIntoViewRequester() }
@@ -699,6 +711,8 @@ private fun BundleRequestPage(
             Modifier
                 .weight(1f)
                 .verticalScroll(scroll)
+                // A tap outside ends a selection or the writing of a note, as on the issue page.
+                .pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } }
                 .padding(horizontal = ZkDimens.page),
         ) {
             // Overline
@@ -719,13 +733,15 @@ private fun BundleRequestPage(
             }
 
             Spacer(Modifier.height(6.dp))
-            ZkText(
-                issue?.title ?: group.issueKey,
-                Modifier.semantics { heading() },
-                style = Zk.type.title,
-                color = c.t1,
-                maxLines = 3,
-            )
+            SelectionContainer {
+                ZkText(
+                    issue?.title ?: group.issueKey,
+                    Modifier.semantics { heading() },
+                    style = Zk.type.title,
+                    color = c.t1,
+                    maxLines = 3,
+                )
+            }
             Spacer(Modifier.height(12.dp))
 
             // Property band
@@ -1008,21 +1024,23 @@ private fun BundleLineRow(
                 if (done && request.answer != null) {
                     val a = request.answer
                     val byShort = if (a.by == meId) "You" else (replica.members[a.by]?.short ?: "Someone")
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(c.wash)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ZkText(
-                            summarize(request, a).ifEmpty { "Answered" },
-                            style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                            color = c.t1,
-                            maxLines = 6,
-                        )
-                        ZkText("$byShort answered ${relTimeLong(a.at, now)}", style = Zk.type.caption, color = c.t3)
+                    SelectionContainer {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.wash)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ZkText(
+                                summarize(request, a).ifEmpty { "Answered" },
+                                style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                color = c.t1,
+                                maxLines = 6,
+                            )
+                            ZkText("$byShort answered ${relTimeLong(a.at, now)}", style = Zk.type.caption, color = c.t3)
+                        }
                     }
                 } else {
                     AnswerControlsColumn(
