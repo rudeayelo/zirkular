@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -174,16 +175,19 @@ fun MediaViewerDialog(
                     .padding(horizontal = if (item is MediaItem.Demo && demoFullScreen) 0.dp else 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                when (item) {
-                    is MediaItem.Image -> ViewerImageStage(item.attachment, item.label, credentials)
-                    is MediaItem.Compare -> ViewerCompareStage(item.a, item.b, compareSwipe, credentials)
-                    is MediaItem.Demo -> ViewerDemoStage(
-                        attachment = item.attachment,
-                        fullScreen = demoFullScreen,
-                        credentials = credentials,
-                        api = api,
-                        ticketCache = ticketCache,
-                    )
+                // One stage per item, as the web remounts it: zoom, pan and a compare's split start fresh on each.
+                key(item.key) {
+                    when (item) {
+                        is MediaItem.Image -> ViewerImageStage(item.attachment, item.label, credentials)
+                        is MediaItem.Compare -> ViewerCompareStage(item.a, item.b, compareSwipe, credentials)
+                        is MediaItem.Demo -> ViewerDemoStage(
+                            attachment = item.attachment,
+                            fullScreen = demoFullScreen,
+                            credentials = credentials,
+                            api = api,
+                            ticketCache = ticketCache,
+                        )
+                    }
                 }
                 if (items.size > 1) {
                     if (index > 0) {

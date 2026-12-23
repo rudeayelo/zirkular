@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -67,9 +68,13 @@ private const val PICTURE_MAX_HEIGHT = 420
 private const val GONE = "File removed"
 private val SCRIM = Color(0xF2000000)
 
-/** A picture loaded with the device token. An animated GIF or WebP plays while it is shown. */
+/**
+ * A picture loaded with the device token. An animated GIF or WebP plays while it is shown.
+ * The state is keyed by [href]: a caller that shows another picture in the same place, such as the
+ * viewer paging to the next one, starts from that picture and never keeps the previous one.
+ */
 @Composable
-fun rememberPicture(credentials: Credentials?, href: String): PictureState {
+fun rememberPicture(credentials: Credentials?, href: String): PictureState = key(href) {
     val state = produceState(
         initialValue = (FileLoader.cached(href) as? Picture.Still)?.let(::ready) ?: PictureState.Loading,
         credentials, href,
@@ -90,7 +95,7 @@ fun rememberPicture(credentials: Credentials?, href: String): PictureState {
             onDispose { moving.stop() }
         }
     }
-    return state.value
+    state.value
 }
 
 private fun ready(still: Picture.Still) = PictureState.Ready(BitmapPainter(still.bitmap.asImageBitmap()))
