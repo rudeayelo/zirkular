@@ -276,18 +276,27 @@ class Hermes:
         """Give the new session ``sid`` its title. The turn goes on, titled or not.
 
         An issue reopened after Done starts a new session while its archived one still holds the
-        title, so an archived holder is renamed to '<title> (archived <end of its id>)' and the
-        title is tried once more. A live session that holds it is left alone."""
+        title. When an archived session holds it, that one and every archived '<title> #<digits>'
+        (Hermes' title lineage: ``chat -c <title>`` resumes the newest of those, archived or not,
+        over the title itself) are renamed to '<their title> (archived <end of their id>)', and the
+        title is tried once more. Live sessions are never renamed."""
         why = self._rename(sid, title)
-        holders = [hid for hid, *_ in self._rows("title = ? AND COALESCE(archived, 0) != 0", title)] if why else []
-        for hid in holders:
-            spare = f"{title} (archived {hid[-8:]})"
+        if not why:
+            return
+        lineage = re.compile(re.escape(title) + r" #\d+")
+        archived = self._rows("COALESCE(archived, 0) != 0 AND (title = ? OR substr(title, 1, ?) = ?)",
+                              title, len(title) + 2, f"{title} #")
+        held = any(held == title for _, held, *_ in archived)
+        for hid, old, *_ in archived if held else []:
+            if old != title and not lineage.fullmatch(old):
+                continue
+            spare = f"{old} (archived {hid[-8:]})"
             failed = self._rename(hid, spare)
             if failed:
-                say(f"{key}: could not rename archived session {hid} to '{spare}': {failed}")
+                say(f"{key}: could not rename archived session {hid} '{old}' to '{spare}': {failed}")
             else:
-                say(f"{key}: renamed archived session {hid} to '{spare}', which held the title")
-        if holders:
+                say(f"{key}: renamed archived session {hid} '{old}' to '{spare}'")
+        if held:
             why = self._rename(sid, title)
         if why:
             say(f"{key}: could not title session {sid} '{title}': {why}")
