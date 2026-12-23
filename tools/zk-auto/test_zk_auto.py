@@ -112,8 +112,9 @@ elif argv[:1] == ["chat"]:
     if title is not None:  # a resume: its folder is the one the session was launched in, and must exist
         # As Hermes resolves it: the newest `<title> #...` (a SQL prefix, archived or not), else `<title>`.
         con = db()
-        row = (con.execute("SELECT id, title, cwd FROM sessions WHERE title LIKE ? ORDER BY started_at DESC LIMIT 1",
-                           (title + " #%",)).fetchone()
+        prefix = title.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + " #%"
+        row = (con.execute("SELECT id, title, cwd FROM sessions WHERE title LIKE ? ESCAPE '\\' "
+                           "ORDER BY started_at DESC LIMIT 1", (prefix,)).fetchone()
                or con.execute("SELECT id, title, cwd FROM sessions WHERE title = ?", (title,)).fetchone())
         resumed, launched = row[0] if row else None, row[2] if row else None
         if launched and workdir and os.path.realpath(workdir) != os.path.realpath(launched):
@@ -1871,6 +1872,13 @@ class HermesAdapterTests(ZkAutoCase):
             "20261103_cccc0003": "ZIR-7 (archived cccc0003)", "20261104_dddd0004": "ZIR-70 #2", "20261106_ffff0006": "ZIR-70", sid: "ZIR-7"}, new.stderr)
         self.ask("run", key="ZIR-7", title="ZIR-7", session=sid, prompt="Go on", project=project)
         self.assertEqual(self.chats()[-1]["session"], sid)
+
+    def test_wildcards_in_the_title_match_only_themselves(self):
+        self.add_project("zirkular", "Zirkular", [self.folder])
+        self.seed_session("20261101_aaaa0001", "qa_ZIR-7", archived=1)
+        self.seed_session("20261102_bbbb0002", "qaXZIR-7 #2", archived=1)
+        self.ask("run", key="ZIR-7", title="qa_ZIR-7", session=None, prompt="Go", project={"key": "ZIR", "name": "Zirkular"})
+        self.assertEqual(self.session_rows("SELECT title FROM sessions WHERE id = '20261102_bbbb0002'"), [("qaXZIR-7 #2",)])
 
     def test_a_live_numbered_sibling_keeps_its_title(self):
         self.add_project("zirkular", "Zirkular", [self.folder])
