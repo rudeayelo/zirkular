@@ -17,7 +17,7 @@ const LABEL: Record<Slot, string> = { period: 'Period', members: 'Members', proj
 const YOU = 'You'
 const SINCE_UNPICKED = 'Since a time…'
 /** Menus with more rows than this get a field that filters them by name. */
-const ROWS_WITHOUT_SEARCH = 8
+export const ROWS_WITHOUT_SEARCH = 8
 
 const ALL_ID = 'all'
 const ALL: Record<FilterSlot, { label: (c: PulseAnswer['choices']) => string; icon: string; finished: (c: PulseAnswer['choices']) => number }> = {
@@ -62,7 +62,7 @@ function PeriodTile({ id, answer }: { id: string; answer: PulseAnswer }) {
   return <ClockTile at={id === PERIOD.left && since ? since : answer.until} />
 }
 
-const ChoiceTile = ({ slot, id }: { slot: FilterSlot; id: string }) => (
+export const ChoiceTile = ({ slot, id }: { slot: FilterSlot; id: string }) => (
   <Tile>
     {slot === SLOT.members ? (
       <AvById id={id} />
