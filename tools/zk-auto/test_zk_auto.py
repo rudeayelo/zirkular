@@ -138,6 +138,10 @@ elif argv[:1] == ["chat"]:
     sys.exit(int(os.environ.get("FAKE_HERMES_CHAT_EXIT", "0")))
 elif argv[:2] == ["sessions", "rename"]:
     con = db()
+    holder = con.execute("SELECT id FROM sessions WHERE title = ? AND id != ?", (argv[3], argv[2])).fetchone()
+    if holder:  # titles are unique, archived sessions included
+        print(f"Title '{argv[3]}' is already in use by session {holder[0]}", file=sys.stderr)
+        sys.exit(1)
     con.execute("UPDATE sessions SET title = ? WHERE id = ?", (argv[3], argv[2]))
     con.commit()
 elif argv[:2] == ["sessions", "archive"]:
@@ -1232,6 +1236,26 @@ class ArchiveTests(ZkAutoCase):
         self.once()
         self.assertTrue(self.archived("sess-5"))
 
+    def test_a_reopened_issue_titles_its_new_session_and_later_wakes_resume_that_one(self):
+        title = named("ZIR-5")
+        self.seed_session("sess-old-5", title, cwd=self.folder)
+        self.once()
+        self.assertTrue(self.archived("sess-old-5"))
+        self.board.issues["ZIR-5"]["status"] = "todo"  # reopened
+        self.once()
+        self.assertFalse(self.wait_chats(1)[0]["resume"])
+        live = lambda: self.session_rows(f"SELECT id FROM sessions WHERE title = '{title}' AND archived = 0")
+        self.assertTrue(wait_for(lambda: len(live()) == 1), self.session_rows("SELECT * FROM sessions"))
+        self.assertEqual(self.session_rows("SELECT title FROM sessions WHERE id = 'sess-old-5'"),
+                         [(f"{title} (archived ss-old-5)",)])
+        log = (self.state_dir / title / "harness.log").read_text()
+        self.assertIn(f"renamed archived session sess-old-5 to '{title} (archived ss-old-5)'", log)
+        self.assertTrue(wait_for(lambda: "exited 0" in (self.state_dir / title / "zk-auto.log").read_text()))
+        self.board.add_event("ZIR-5", "comment.created", body="More")
+        self.once()
+        self.assertTrue(self.wait_chats(2)[1]["resume"])
+        self.assertIn(f"resuming session {live()[0][0]} ", (self.state_dir / title / "zk-auto.log").read_text())
+
     def test_an_issue_that_is_not_done_keeps_its_session(self):
         self.board.issues["ZIR-5"]["status"] = "in_review"
         self.seed_session("sess-5", "ZIR-5")
@@ -1818,6 +1842,15 @@ class HermesAdapterTests(ZkAutoCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertNotIn("Traceback", run.stderr)
         return run, [json.loads(line) for line in run.stdout.splitlines()]
+
+    def test_a_title_held_by_a_live_session_is_left_to_it(self):
+        self.add_project("zirkular", "Zirkular", [self.folder])
+        self.seed_session("s-live", "ZIR-1", cwd=self.folder)
+        run = self.ask("run", key="ZIR-1", title="ZIR-1", session=None, prompt="Go",
+                       project={"key": "ZIR", "name": "Zirkular"})
+        self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {"outcome": "ended"})
+        self.assertEqual(self.session_rows("SELECT id FROM sessions WHERE title IS NOT NULL"), [("s-live",)])
+        self.assertIn("could not title session", run.stderr)
 
     def test_a_resume_whose_folder_exists_runs_there_with_the_prompt_as_written(self):
         run, answer = self.resume(self.folder)
