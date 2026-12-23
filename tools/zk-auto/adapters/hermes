@@ -276,21 +276,18 @@ class Hermes:
         """Give the new session ``sid`` its title. The turn goes on, titled or not.
 
         An issue reopened after Done starts a new session while its archived one still holds the
-        title. When an archived session holds it, that one and every archived '<title> #<digits>'
-        (Hermes' title lineage: ``chat -c <title>`` resumes the newest of those, archived or not,
-        over the title itself) are renamed to '<their title> (archived <end of their id>)', and the
-        title is tried once more. Live sessions are never renamed."""
+        title. When an archived session holds it, that one and every archived session whose title
+        starts with '<title> #' are renamed to '<title> (archived <end of their id>)', and the title
+        is tried once more. ``chat -c <title>`` resumes the newest `title LIKE '<title> #%'` (archived
+        too) over the title itself, so the query is the same as Hermes', and the new names never
+        match it. Live sessions are never renamed."""
         why = self._rename(sid, title)
         if not why:
             return
-        lineage = re.compile(re.escape(title) + r" #\d+")
-        archived = self._rows("COALESCE(archived, 0) != 0 AND (title = ? OR substr(title, 1, ?) = ?)",
-                              title, len(title) + 2, f"{title} #")
-        held = any(held == title for _, held, *_ in archived)
+        archived = self._rows("COALESCE(archived, 0) != 0 AND (title = ? OR title LIKE ?)", title, f"{title} #%")
+        held = any(old == title for _, old, *_ in archived)
         for hid, old, *_ in archived if held else []:
-            if old != title and not lineage.fullmatch(old):
-                continue
-            spare = f"{old} (archived {hid[-8:]})"
+            spare = f"{title} (archived {hid[-8:]})"
             failed = self._rename(hid, spare)
             if failed:
                 say(f"{key}: could not rename archived session {hid} '{old}' to '{spare}': {failed}")
