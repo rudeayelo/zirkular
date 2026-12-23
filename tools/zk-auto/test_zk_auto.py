@@ -108,10 +108,13 @@ elif argv[:2] == ["project", "create"]:
 elif argv[:1] == ["chat"]:
     workdir = option("--in")
     title = option("-c")
+    resumed = launched = None
     if title is not None:  # a resume: its folder is the one the session was launched in, and must exist
-        row = db().execute("SELECT cwd FROM sessions WHERE title = ? AND archived = 0 "
-                           "ORDER BY started_at DESC LIMIT 1", (title,)).fetchone()
-        launched = row[0] if row else None
+        # Hermes' title lineage: the newest `<title> #N` (archived or not) wins over `<title>` itself.
+        rows = db().execute("SELECT id, title, cwd FROM sessions ORDER BY started_at DESC").fetchall()
+        lineage = [r for r in rows if re.fullmatch(re.escape(title) + r" #\d+", r[1] or "")]
+        row = next(iter(lineage), None) or next((r for r in rows if r[1] == title), None)
+        resumed, launched = row[0] if row else None, row[2] if row else None
         if launched and workdir and os.path.realpath(workdir) != os.path.realpath(launched):
             record(kind="refused", title=title, workdir=workdir)
             print("Error: Resume retains gateway session policy; creation overrides are unsupported on resume.\n"
@@ -124,7 +127,7 @@ elif argv[:1] == ["chat"]:
                   file=sys.stderr)
             sys.exit(1)
     os.chdir(workdir)
-    record(kind="chat", resume=title is not None, title=title, workdir=workdir,
+    record(kind="chat", resume=title is not None, title=title, session=resumed, workdir=workdir,
            prompt=open(option("--query-file")).read(), model=option("-m"), provider=option("--provider"), reasoning=option("--reasoning"),
            source=option("--source"))
     con = db()
@@ -1246,7 +1249,7 @@ class ArchiveTests(ZkAutoCase):
         self.assertEqual(self.session_rows("SELECT title FROM sessions WHERE id = 'sess-old-5'"),
                          [(f"{title} (archived ss-old-5)",)])
         log = (self.state_dir / title / "harness.log").read_text()
-        self.assertIn(f"renamed archived session sess-old-5 to '{title} (archived ss-old-5)'", log)
+        self.assertIn(f"renamed archived session sess-old-5 '{title}' to '{title} (archived ss-old-5)'", log)
         self.assertTrue(wait_for(lambda: "exited 0" in (self.state_dir / title / "zk-auto.log").read_text()))
         self.board.add_event("ZIR-5", "comment.created", body="More")
         self.once()
@@ -1848,6 +1851,28 @@ class HermesAdapterTests(ZkAutoCase):
         self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {"outcome": "ended"})
         self.assertEqual(self.session_rows("SELECT id FROM sessions WHERE title IS NOT NULL"), [("s-live",)])
         self.assertIn("could not title session", run.stderr)
+
+    def test_archived_numbered_siblings_of_the_title_are_renamed_so_a_resume_lands_in_the_new_session(self):
+        # `chat -c ZIR-7` prefers the newest `ZIR-7 #N`, archived too, over `ZIR-7` itself.
+        self.add_project("zirkular", "Zirkular", [self.folder])
+        for n, (sid, title) in enumerate([("20261101_aaaa0001", "ZIR-7"), ("20261102_bbbb0002", "ZIR-7 #2"),
+                                          ("20261103_cccc0003", "ZIR-7 #2 draft"), ("20261104_dddd0004", "ZIR-70 #2")]):
+            self.seed_session(sid, title, started=1000 + n, archived=1)
+        project = {"key": "ZIR", "name": "Zirkular"}
+        new = self.ask("run", key="ZIR-7", title="ZIR-7", session=None, prompt="Go", project=project)
+        sid = json.loads(new.stdout.splitlines()[0])["session"]
+        self.assertEqual(dict(self.session_rows("SELECT id, title FROM sessions")), {
+            "20261101_aaaa0001": "ZIR-7 (archived aaaa0001)", "20261102_bbbb0002": "ZIR-7 #2 (archived bbbb0002)",
+            "20261103_cccc0003": "ZIR-7 #2 draft", "20261104_dddd0004": "ZIR-70 #2", sid: "ZIR-7"}, new.stderr)
+        self.ask("run", key="ZIR-7", title="ZIR-7", session=sid, prompt="Go on", project=project)
+        self.assertEqual(self.chats()[-1]["session"], sid)
+
+    def test_a_live_numbered_sibling_keeps_its_title(self):
+        self.add_project("zirkular", "Zirkular", [self.folder])
+        self.seed_session("20261101_aaaa0001", "ZIR-7", archived=1)
+        self.seed_session("20261105_eeee0005", "ZIR-7 #3")
+        self.ask("run", key="ZIR-7", title="ZIR-7", session=None, prompt="Go", project={"key": "ZIR", "name": "Zirkular"})
+        self.assertEqual(self.session_rows("SELECT title FROM sessions WHERE id = '20261105_eeee0005'"), [("ZIR-7 #3",)])
 
     def test_a_resume_whose_folder_exists_runs_there_with_the_prompt_as_written(self):
         run, answer = self.resume(self.folder)
