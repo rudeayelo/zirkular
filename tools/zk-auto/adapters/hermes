@@ -151,12 +151,7 @@ class Hermes:
                 if m:
                     sid = m.group(1).decode()
                     self._announce(sid)
-                    try:
-                        titled = self._hermes("sessions", "rename", sid, title).returncode == 0
-                    except HermesError:  # the turn goes on, titled or not
-                        titled = False
-                    if not titled:
-                        say(f"{key}: could not title session {sid} '{title}'")
+                    self._title(key, sid, title)
             code = child.wait()
         if code == 0:
             return {"outcome": "ended"}
@@ -267,6 +262,35 @@ class Hermes:
             if call.get(name) and not resume:
                 cmd += [flag, call[name]]
         return cmd
+
+    def _rename(self, sid, title):
+        """Rename session ``sid``: '' when it worked, else why not. Hermes refuses a title another
+        session holds, archived sessions included."""
+        try:
+            run = self._hermes("sessions", "rename", sid, title)
+        except HermesError as e:
+            return str(e)
+        return "" if run.returncode == 0 else (run.stderr.strip() or run.stdout.strip() or f"exit {run.returncode}")[:200]
+
+    def _title(self, key, sid, title):
+        """Give the new session ``sid`` its title. The turn goes on, titled or not.
+
+        An issue reopened after Done starts a new session while its archived one still holds the
+        title, so an archived holder is renamed to '<title> (archived <end of its id>)' and the
+        title is tried once more. A live session that holds it is left alone."""
+        why = self._rename(sid, title)
+        holders = [hid for hid, *_ in self._rows("title = ? AND COALESCE(archived, 0) != 0", title)] if why else []
+        for hid in holders:
+            spare = f"{title} (archived {hid[-8:]})"
+            failed = self._rename(hid, spare)
+            if failed:
+                say(f"{key}: could not rename archived session {hid} to '{spare}': {failed}")
+            else:
+                say(f"{key}: renamed archived session {hid} to '{spare}', which held the title")
+        if holders:
+            why = self._rename(sid, title)
+        if why:
+            say(f"{key}: could not title session {sid} '{title}': {why}")
 
     def _session_folder(self, key, sid):
         """The folder the session was started in, and a note for the prompt when it had to be made again.

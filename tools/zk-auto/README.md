@@ -244,6 +244,7 @@ if __name__ == "__main__":
 - A missing project is created on its first issue, with its own empty folder `<profile home>/zk-projects/<slug>`, so the session shows under that project in the desktop app.
 - A project someone made without a folder runs in the profile home and shows under Home; `harness.log` has one line about it.
 - An archived Hermes project is not matched: a new one is created.
+- Hermes titles are unique, archived sessions included, so a reopened issue's new session would find its title taken by the session archived at Done. The adapter then renames each archived session with that exact title to `<title> (archived <last 8 characters of its id>)` and titles the new session once more. A live session that holds the title is never renamed: the new session stays untitled, as before. `harness.log` says what was renamed, or why not.
 - Two runs never create the same project: they take turns on `<profile home>/cache/zk-auto/projects.lock`.
 - `--model`, `provider` and `reasoning` become `hermes chat -m`, `--provider` and `--reasoning`.
 - A usage limit is a non-zero exit whose last stream-json `result` record says HTTP 429, "rate limit", "rate-limited", "usage limit" or "spend limit" in `text` or `error`.
