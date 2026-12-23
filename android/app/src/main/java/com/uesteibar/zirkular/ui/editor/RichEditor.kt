@@ -49,6 +49,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -68,6 +70,9 @@ import com.uesteibar.zirkular.ui.files.FileMedia
 import com.uesteibar.zirkular.ui.icons.ZkAvatar
 import com.uesteibar.zirkular.ui.markdown.Checkbox
 import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
+import com.uesteibar.zirkular.ui.markdown.copyCodeActions
+import com.uesteibar.zirkular.ui.markdown.onTapOnly
+import com.uesteibar.zirkular.ui.markdown.rememberCodeCopy
 import com.uesteibar.zirkular.ui.theme.Zk
 import kotlin.math.roundToInt
 
@@ -78,7 +83,8 @@ private const val ALT_OF_PICTURE = "!\\[([^\\]\\n]*)\\]"
 /**
  * The text of a description or a comment, edited as it is read: the same blocks the reader draws, each with
  * the caret in it. Looks are the reader's, so that a tap changes nothing but where the caret is.
- * [followLinks] makes a tap on a chip follow it, and [openUrls] a tap on a link open it.
+ * [followLinks] makes a tap on a chip follow it, and [openUrls] a tap on a link open it and, while nothing in the
+ * editor has the focus, a tap on code copy it.
  * [onPicture] gets a picture that was pasted or dropped into a field.
  */
 @Composable
@@ -133,8 +139,22 @@ private fun Block(
             FileMedia(r.files[picture] ?: state.uploaded[picture], alt, creds, links.onPicture)
         }
         block.kind == BlockKind.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(c.line))
-        block.kind == BlockKind.Code -> Box(Modifier.fillMaxWidth().background(c.wash, RoundedCornerShape(12.dp)).padding(12.dp)) {
-            field(Zk.type.mono.copy(color = c.t1), placeholder, Modifier)
+        block.kind == BlockKind.Code -> {
+            // While nobody writes, the whole block, padding included, copies its code on a tap, as the reader's does.
+            // The press stays the field's, so a long press still selects and starts the writing.
+            // Its TalkBack action is on the field itself (BlockField), so the field keeps its own click.
+            val code = block.text.trimEnd('\n')
+            val copy = rememberCodeCopy(links.onCode)
+            val copies = { copiesCode(openUrls, editing = state.isFocused) && code.isNotBlank() }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(c.wash, RoundedCornerShape(12.dp))
+                    .pointerInput(code, openUrls) { onTapOnly({ copies() }) { copy(code) } }
+                    .padding(12.dp),
+            ) {
+                field(Zk.type.mono.copy(color = c.t1), placeholder, Modifier)
+            }
         }
         block.kind == BlockKind.Heading -> field(style.copy(fontWeight = FontWeight.SemiBold), placeholder, Modifier)
         block.kind == BlockKind.Bullet -> Row(Modifier.fillMaxWidth()) {
@@ -190,15 +210,22 @@ private fun BlockField(
     val base = if (text.startsWith(LEAD)) LEAD.length else 0
     val plan = planBlock(block.kind, text.substring(base), r)
     val layout = remember(block.id) { TextLayoutHolder() }
+    val copyCode = rememberCodeCopy(links.onCode)
+    // While a tap copies, each code is also a TalkBack action, as in the reader.
+    val codes = when {
+        !copiesCode(openUrls, editing = editor.isFocused) -> emptyList()
+        block.kind == BlockKind.Code -> listOf(block.text.trimEnd('\n')).filter { it.isNotBlank() }
+        else -> plan.targets.filter { it.kind == ChipTargetKind.Code }.map { it.value }
+    }
     val tap = if (followLinks || openUrls) {
         Modifier.pointerInput(block.id, output, followLinks, openUrls) {
             awaitEachGesture {
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
-                val targets = output.targets.filter { if (it.kind == ChipTargetKind.Url) openUrls else followLinks }
+                val targets = tappable(output.targets, followLinks, openUrls, editing = editor.isFocused)
                 val target = chipAt(layout.layout, targets, down.position) ?: return@awaitEachGesture
-                // A chip takes the whole touch. A link leaves the press to the field, so that a long press
+                // A chip takes the whole touch. A link or a code leaves the press to the field, so that a long press
                 // still places the caret and selects, and only a tap is taken from it, as it ends.
-                val link = target.kind == ChipTargetKind.Url
+                val link = target.kind == ChipTargetKind.Url || target.kind == ChipTargetKind.Code
                 if (!link) down.consume()
                 val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
                 if (up != null) {
@@ -206,7 +233,7 @@ private fun BlockField(
                     val held = up.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
                     val tapped = !moved && !held
                     if (tapped || !link) up.consume()
-                    if (tapped) followChip(target, replica.value, currentLinks.value)
+                    if (tapped) followChip(target, replica.value, currentLinks.value, copyCode)
                 }
             }
         }
@@ -230,6 +257,7 @@ private fun BlockField(
         state = state,
         modifier = modifier
             .then(tap)
+            .semantics { if (codes.isNotEmpty()) customActions = copyCodeActions(codes, copyCode) }
             .focusRequester(focus)
             .onFocusChanged { editor.focusChanged(block.id, it.isFocused) }
             .then(if (onPicture != null) Modifier.contentReceiver(PictureReceiver(onPicture)) else Modifier),
@@ -288,7 +316,7 @@ private fun MentionAtoms(plan: BlockPlan, replica: Replica, layout: TextLayoutRe
         val atom = when (target.kind) {
             ChipTargetKind.Member -> replica.members[target.value]?.let { MentionAtom.MemberAtom(it) }
             ChipTargetKind.Project -> replica.projects[target.value]?.let { MentionAtom.ProjectAtom(it) }
-            ChipTargetKind.Issue, ChipTargetKind.Url -> null
+            ChipTargetKind.Issue, ChipTargetKind.Url, ChipTargetKind.Code -> null
         } ?: continue
         val sizePx = with(density) { atom.size.toPx() }
         val at = atomOffset(layout, base + target.start, base + target.end, atom.label, sizePx) ?: continue
@@ -345,13 +373,14 @@ private fun chipAt(layout: TextLayoutResult?, targets: List<ChipTarget>, at: Off
     return null
 }
 
-/** Follows a link, or a chip only if the replica still knows it: an unknown key or id is not a link. */
-private fun followChip(target: ChipTarget, replica: Replica, links: MarkdownLinks) {
+/** Follows a link, copies a code, or follows a chip only if the replica still knows it: an unknown key or id is not a link. */
+private fun followChip(target: ChipTarget, replica: Replica, links: MarkdownLinks, copyCode: (String) -> Unit) {
     when (target.kind) {
         ChipTargetKind.Issue -> if (replica.issues.containsKey(target.value)) links.onIssue(target.value)
         ChipTargetKind.Member -> if (replica.members[target.value] != null) links.onMember(target.value)
         ChipTargetKind.Project -> if (replica.projects[target.value] != null) links.onProject(target.value)
         ChipTargetKind.Url -> links.onUrl(target.value)
+        ChipTargetKind.Code -> copyCode(target.value)
     }
 }
 

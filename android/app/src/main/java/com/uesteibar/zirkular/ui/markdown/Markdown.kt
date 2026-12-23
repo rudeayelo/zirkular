@@ -1,5 +1,6 @@
 package com.uesteibar.zirkular.ui.markdown
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -17,19 +18,38 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -37,6 +57,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -46,19 +67,62 @@ import com.uesteibar.zirkular.replica.IssueFile
 import com.uesteibar.zirkular.replica.Replica
 import com.uesteibar.zirkular.replica.mediaKind
 import com.uesteibar.zirkular.ui.components.ZkText
+import com.uesteibar.zirkular.ui.ctxmenu.CtxMenuActions
 import com.uesteibar.zirkular.ui.files.FileMedia
 import com.uesteibar.zirkular.ui.icons.ZkIcon
 import com.uesteibar.zirkular.ui.icons.ZkIcons
+import com.uesteibar.zirkular.ui.members.copyToClipboard
 import com.uesteibar.zirkular.ui.theme.Zk
 
-/** Where a tap in a text goes. The reader only reports it; the screen decides the route. */
+/**
+ * Where a tap in a text goes. The reader only reports it; the screen decides the route. [onCode] gets the exact
+ * code of a tapped inline code or code block, to copy ([codeCopier]).
+ */
 class MarkdownLinks(
     val onMember: (String) -> Unit,
     val onProject: (String) -> Unit,
     val onIssue: (String) -> Unit,
     val onUrl: (String) -> Unit,
     val onPicture: (IssueFile) -> Unit,
+    val onCode: (String) -> Unit,
 )
+
+const val CODE_COPIED = "Code copied"
+const val COPY_CODE = "Copy code"
+private const val CODE_CLIP_LABEL = "Code"
+private const val CODE_TAG = "code"
+private const val LINKED_CODE_TAG = "linked-code"
+
+/** Copies a tapped code and says so on the shell's toast, or that the clipboard refused it. */
+fun codeCopier(context: Context, toast: (String) -> Unit): (String) -> Unit = { code ->
+    toast(if (copyToClipboard(context, CODE_CLIP_LABEL, code)) CODE_COPIED else CtxMenuActions.COPY_FAILED)
+}
+
+/**
+ * Compose refuses a node with 32 custom actions or more: it throws as soon as an accessibility service reads it.
+ * A text with more codes than this offers the first ones; the others still copy on a tap.
+ */
+private const val MAX_CODE_ACTIONS = 31
+
+/** One TalkBack action per code, named by its code when there is more than one. Shared by the reader and the editor. */
+internal fun copyCodeActions(codes: List<String>, copy: (String) -> Unit): List<CustomAccessibilityAction> =
+    codes.take(MAX_CODE_ACTIONS).map { code ->
+        CustomAccessibilityAction(if (codes.size == 1) COPY_CODE else "$COPY_CODE: $code") { copy(code); true }
+    }
+
+/**
+ * [onCode], after the focus is cleared: a selection in another text ends, as a tap outside it ends it, and does not
+ * stay on screen next to the code that was copied.
+ */
+@Composable
+internal fun rememberCodeCopy(onCode: (String) -> Unit): (String) -> Unit {
+    val focus = LocalFocusManager.current
+    val latest by rememberUpdatedState(onCode)
+    return remember(focus) { { code -> focus.clearFocus(); latest(code) } }
+}
+
+/** What a tap on a code block copies: its text, without the line break that ends it. */
+fun copiedCode(block: Block.Pre): String = block.text.trimEnd('\n')
 
 private const val MENTION_PREFIX = "@"
 private val BLOCK_GAP = 10.dp
@@ -70,7 +134,8 @@ private val CELL_MAX = 240.dp
 
 /**
  * Reads [source] as Markdown, the web reader's subset, at the width it is given. Names and titles come
- * from [replica]; pictures and videos load with [credentials].
+ * from [replica]; pictures and videos load with [credentials]. A long press selects, across its paragraphs;
+ * a tap on code copies it.
  */
 @Composable
 fun Markdown(
@@ -82,8 +147,10 @@ fun Markdown(
     style: TextStyle = Zk.type.body,
 ) {
     val blocks = remember(source) { parseMarkdown(source) }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(BLOCK_GAP)) {
-        blocks.forEach { BlockView(it, style, replica, credentials, links) }
+    SelectionContainer(modifier) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(BLOCK_GAP)) {
+            blocks.forEach { BlockView(it, style, replica, credentials, links) }
+        }
     }
 }
 
@@ -113,10 +180,20 @@ private fun BlockView(block: Block, style: TextStyle, r: Replica, creds: Credent
             Spacer(Modifier.width(12.dp))
             Inlines(block.children, style.copy(color = c.t2), r, creds, links)
         }
-        is Block.Pre -> Box(
-            Modifier.fillMaxWidth().background(c.wash, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(12.dp),
-        ) {
-            BasicText(block.text.trimEnd('\n'), style = Zk.type.mono.copy(color = c.t1), softWrap = false)
+        is Block.Pre -> {
+            val code = copiedCode(block)
+            val copy = rememberCodeCopy(links.onCode)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(c.wash, RoundedCornerShape(12.dp))
+                    .pointerInput(code) { onTapOnly({ true }) { copy(code) } }
+                    .semantics(mergeDescendants = true) { onClick(COPY_CODE) { copy(code); true } }
+                    .horizontalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                BasicText(code, style = Zk.type.mono.copy(color = c.t1), softWrap = false)
+            }
         }
         Block.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(c.line))
         is Block.Table -> Table(block, style, r, creds, links)
@@ -210,7 +287,8 @@ internal fun Checkbox(checked: Boolean) {
 @Composable
 private fun ListItem(marker: String, children: List<Inline>, style: TextStyle, r: Replica, creds: Credentials?, links: MarkdownLinks) {
     Row(Modifier.fillMaxWidth()) {
-        BasicText(marker, Modifier.width(LIST_INDENT), style = style.copy(color = Zk.colors.t3))
+        // A selection copies the items, not their markers, as the web's does.
+        DisableSelection { BasicText(marker, Modifier.width(LIST_INDENT), style = style.copy(color = Zk.colors.t3)) }
         Inlines(children, style, r, creds, links, Modifier.weight(1f))
     }
 }
@@ -229,11 +307,12 @@ private fun Inlines(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(BLOCK_GAP)) {
         runs.forEach { run ->
             when (run) {
-                is Run.Text -> BasicText(
+                is Run.Text -> CodeTapText(
                     annotated(run.nodes, r, links),
+                    if (style.color == Color.Unspecified) style.copy(color = Zk.colors.t1) else style,
+                    links.onCode,
                     // Text aligned to anything but the start needs the whole width to align in.
                     if (style.textAlign == TextAlign.Center || style.textAlign == TextAlign.End) Modifier.fillMaxWidth() else Modifier,
-                    style = if (style.color == Color.Unspecified) style.copy(color = Zk.colors.t1) else style,
                 )
                 is Run.Media -> {
                     val file = r.files[run.node.id]
@@ -244,6 +323,107 @@ private fun Inlines(
                         FileMedia(file, run.node.alt, creds, links.onPicture)
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * A run of text whose inline codes copy on a tap. The tap is taken only as it ends, and only when it was short and
+ * still: the press stays the selection's, so a long press on code still selects, and a drag still scrolls.
+ * The codes' wash is drawn behind the text, not as a span background, so that a selection's highlight shows on it.
+ */
+@Composable
+private fun CodeTapText(text: AnnotatedString, style: TextStyle, onCode: (String) -> Unit, modifier: Modifier) {
+    val codes = remember(text) { text.getStringAnnotations(CODE_TAG, 0, text.length) }
+    val washed = remember(text) { codes + text.getStringAnnotations(LINKED_CODE_TAG, 0, text.length) }
+    if (washed.isEmpty()) {
+        BasicText(text, modifier, style = style)
+        return
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val copy = rememberCodeCopy(onCode)
+    val wash = Zk.colors.wash
+    BasicText(
+        text,
+        modifier
+            .drawBehind {
+                val l = layout ?: return@drawBehind
+                for (code in washed) codeBoxes(l, code.start, code.end).forEach { drawRect(wash, it.topLeft, it.size) }
+            }
+            .pointerInput(codes) {
+                var hit: String? = null
+                onTapOnly({ at -> hit = codeAt(layout, codes, at); hit != null }) { hit?.let(copy) }
+            }
+            .semantics {
+                // Each code is an action; the text itself is still read as it is.
+                customActions = copyCodeActions(codes.map { it.item }, copy)
+            },
+        style = style,
+        onTextLayout = { layout = it },
+    )
+}
+
+/**
+ * The wash of a code from [start] to [end], one box per line it is on: from the leftmost to the rightmost edge of
+ * its drawn characters there, whatever the text's direction, and the line's full height. The space where it wraps
+ * is not drawn, as a span background did not draw it.
+ */
+private fun codeBoxes(layout: TextLayoutResult, start: Int, end: Int): List<Rect> {
+    val length = layout.layoutInput.text.length
+    if (start >= end || end > length) return emptyList()
+    val boxes = mutableListOf<Rect>()
+    for (line in layout.getLineForOffset(start)..layout.getLineForOffset(end - 1)) {
+        val from = maxOf(start, layout.getLineStart(line))
+        val to = minOf(end, layout.getLineEnd(line, visibleEnd = true))
+        if (to <= from) continue
+        var left = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        for (i in from until to) {
+            val box = layout.getBoundingBox(i)
+            left = minOf(left, box.left)
+            right = maxOf(right, box.right)
+        }
+        boxes += Rect(left, layout.getLineTop(line), right, layout.getLineBottom(line))
+    }
+    return boxes
+}
+
+/** The code a touch at [at] is on, testing each drawn character's box so the space after a line is not a hit. */
+private fun codeAt(layout: TextLayoutResult?, codes: List<AnnotatedString.Range<String>>, at: Offset): String? {
+    if (layout == null) return null
+    val length = layout.layoutInput.text.length
+    for (code in codes) {
+        for (i in code.start until minOf(code.end, length)) {
+            val box = layout.getBoundingBox(i)
+            if (at.x >= box.left && at.x < box.right && at.y >= box.top && at.y < box.bottom) return code.item
+        }
+    }
+    return null
+}
+
+/**
+ * Calls [onTap] for a touch that [starts] accepts at its first point and that ends as a tap: one finger, short, and
+ * never moved past the touch slop, even if it comes back. Nothing else is consumed, so the press, a long press, a
+ * drag and a pinch still go where they went.
+ */
+internal suspend fun PointerInputScope.onTapOnly(starts: (Offset) -> Boolean, onTap: () -> Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (!starts(down.position)) return@awaitEachGesture
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            // A second finger off this element is not in the changes; the platform event still counts it.
+            if ((event.motionEvent?.pointerCount ?: event.changes.size) > 1) return@awaitEachGesture
+            val finger = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if (finger.isConsumed) return@awaitEachGesture
+            if ((finger.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+            if (!finger.pressed) {
+                if (finger.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                    finger.consume()
+                    onTap()
+                }
+                return@awaitEachGesture
             }
         }
     }
@@ -278,17 +458,19 @@ private fun annotated(nodes: List<Inline>, r: Replica, links: MarkdownLinks): An
     val c = Zk.colors
     val linkStyle = TextLinkStyles(SpanStyle(color = c.t1, textDecoration = TextDecoration.Underline))
     val chip = SpanStyle(fontWeight = FontWeight.Medium, background = c.wash)
-    val code = SpanStyle(fontFamily = FontFamily.Monospace, background = c.wash)
+    // Its wash is drawn by [CodeTapText], behind the selection.
+    val code = SpanStyle(fontFamily = FontFamily.Monospace)
     return remember(nodes, r.members, r.projects, r.issues, c.isDark) {
         buildAnnotatedString {
-            fun emit(list: List<Inline>) {
+            // A code inside a link's label keeps its wash, but the tap is the link's.
+            fun emit(list: List<Inline>, inLink: Boolean = false) {
                 for (n in list) when (n) {
                     is Inline.Text -> append(n.text)
                     Inline.Br -> append('\n')
-                    is Inline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { emit(n.children) }
-                    is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { emit(n.children) }
-                    is Inline.Code -> withStyle(code) { append(n.text) }
-                    is Inline.Link -> withLink(LinkAnnotation.Clickable("url", linkStyle) { links.onUrl(n.href) }) { emit(n.children) }
+                    is Inline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { emit(n.children, inLink) }
+                    is Inline.Em -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { emit(n.children, inLink) }
+                    is Inline.Code -> withStyle(code) { withAnnotation(if (inLink) LINKED_CODE_TAG else CODE_TAG, n.text) { append(n.text) } }
+                    is Inline.Link -> withLink(LinkAnnotation.Clickable("url", linkStyle) { links.onUrl(n.href) }) { emit(n.children, inLink = true) }
                     is Inline.Mention -> mention(n.id, r, links, chip)
                     is Inline.IssueRef -> {
                         val known = r.issues[n.key]

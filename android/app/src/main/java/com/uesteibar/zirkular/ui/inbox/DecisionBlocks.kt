@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -1721,88 +1723,91 @@ fun AnsweredRequestView(
 
         Spacer(Modifier.height(14.dp))
 
-        // Answer blocks
-        if (!answer.words.isNullOrEmpty()) {
-            AnswerQuote(answer.words)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                blocks.forEach { b ->
-                    val v = values[b.id] ?: return@forEach
-                    val approved = when (v) {
-                        is BlockValue.Approval -> v.approved
-                        is BlockValue.Draft -> v.approved
-                        else -> true
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(c.wash)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ZkIcon(if (approved) ZkIcons.Check else ZkIcons.X, Modifier.padding(top = 2.dp), tint = c.t1, size = 16.dp)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            if (b !is DecisionBlock.Approval && b !is DecisionBlock.Draft && !b.label.isNullOrEmpty()) {
-                                ZkText(b.label!!, style = Zk.type.caption, color = c.t3)
-                            }
-                            ZkText(
-                                blockSummary(b, v),
-                                style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                color = c.t1,
-                                maxLines = 8,
-                            )
+        // Answer blocks: only read, so they select
+        SelectionContainer {
+            if (!answer.words.isNullOrEmpty()) {
+                AnswerQuote(answer.words)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    blocks.forEach { b ->
+                        val v = values[b.id] ?: return@forEach
+                        val approved = when (v) {
+                            is BlockValue.Approval -> v.approved
+                            is BlockValue.Draft -> v.approved
+                            else -> true
                         }
-                    }
-
-                    if (b is DecisionBlock.Draft && v is BlockValue.Draft && v.approved) {
-                        val finalText = v.text ?: b.text
-                        if (changeCount(b.text, finalText) > 0) {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .border(1.dp, c.line2, RoundedCornerShape(16.dp)),
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    ZkIcon(if (b.format == DraftFormat.Email) ZkIcons.Mail else ZkIcons.FileText, tint = c.t3, size = 15.dp)
-                                    ZkText(if (b.format == DraftFormat.Email) "Email" else "Draft", style = Zk.type.secondary.copy(fontWeight = FontWeight.SemiBold), color = c.t1)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.wash)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ZkIcon(if (approved) ZkIcons.Check else ZkIcons.X, Modifier.padding(top = 2.dp), tint = c.t1, size = 16.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (b !is DecisionBlock.Approval && b !is DecisionBlock.Draft && !b.label.isNullOrEmpty()) {
+                                    ZkText(b.label!!, style = Zk.type.caption, color = c.t3)
                                 }
-                                ZkDivider()
-                                WordDiffText(b.text, finalText, Modifier.fillMaxWidth().padding(14.dp))
-                            }
-                        }
-                    }
-
-                    if (b is DecisionBlock.Variants && v is BlockValue.Variants) {
-                        val opt = b.options.firstOrNull { it.id == v.option }
-                        if (opt?.image != null) {
-                            val pic = rememberPicture(credentials, attachmentHref(opt.image))
-                            if (pic is PictureState.Ready) {
-                                Image(
-                                    pic.image,
-                                    opt.label,
-                                    Modifier
-                                        .fillMaxWidth(0.5f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .border(1.dp, c.line, RoundedCornerShape(12.dp)),
-                                    contentScale = ContentScale.FillWidth,
+                                ZkText(
+                                    blockSummary(b, v),
+                                    style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                    color = c.t1,
+                                    maxLines = 8,
                                 )
                             }
                         }
-                    }
 
-                    val note = when (v) {
-                        is BlockValue.Approval -> v.note
-                        is BlockValue.Draft -> v.note
-                        else -> null
+                        if (b is DecisionBlock.Draft && v is BlockValue.Draft && v.approved) {
+                            val finalText = v.text ?: b.text
+                            if (changeCount(b.text, finalText) > 0) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .border(1.dp, c.line2, RoundedCornerShape(16.dp)),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ZkIcon(if (b.format == DraftFormat.Email) ZkIcons.Mail else ZkIcons.FileText, tint = c.t3, size = 15.dp)
+                                        ZkText(if (b.format == DraftFormat.Email) "Email" else "Draft", style = Zk.type.secondary.copy(fontWeight = FontWeight.SemiBold), color = c.t1)
+                                    }
+                                    ZkDivider()
+                                    // A word diff copies its struck words too, so it is not selectable.
+                                    DisableSelection { WordDiffText(b.text, finalText, Modifier.fillMaxWidth().padding(14.dp)) }
+                                }
+                            }
+                        }
+
+                        if (b is DecisionBlock.Variants && v is BlockValue.Variants) {
+                            val opt = b.options.firstOrNull { it.id == v.option }
+                            if (opt?.image != null) {
+                                val pic = rememberPicture(credentials, attachmentHref(opt.image))
+                                if (pic is PictureState.Ready) {
+                                    Image(
+                                        pic.image,
+                                        opt.label,
+                                        Modifier
+                                            .fillMaxWidth(0.5f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .border(1.dp, c.line, RoundedCornerShape(12.dp)),
+                                        contentScale = ContentScale.FillWidth,
+                                    )
+                                }
+                            }
+                        }
+
+                        val note = when (v) {
+                            is BlockValue.Approval -> v.note
+                            is BlockValue.Draft -> v.note
+                            else -> null
+                        }
+                        if (!note.isNullOrEmpty()) AnswerQuote(note)
                     }
-                    if (!note.isNullOrEmpty()) AnswerQuote(note)
                 }
             }
         }
@@ -1869,7 +1874,9 @@ fun AnsweredRequestView(
                         .background(c.wash)
                         .padding(12.dp),
                 ) {
-                    BasicText(pretty, style = Zk.type.mono.copy(fontSize = 12.sp, lineHeight = 18.sp, color = c.t2))
+                    SelectionContainer {
+                        BasicText(pretty, style = Zk.type.mono.copy(fontSize = 12.sp, lineHeight = 18.sp, color = c.t2))
+                    }
                 }
             } else {
                 ZkText("On its way…", Modifier.padding(top = 4.dp, start = 4.dp), style = Zk.type.secondary, color = c.t4)

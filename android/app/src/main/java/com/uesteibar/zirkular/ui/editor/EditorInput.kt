@@ -65,9 +65,12 @@ internal data class BlockEdit(val start: Int, val end: Int, val label: String? =
  */
 internal const val ATOM_SLOT = "\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0"
 
-internal enum class ChipTargetKind { Issue, Member, Project, Url }
+internal enum class ChipTargetKind { Issue, Member, Project, Url, Code }
 
-/** What a tap may follow in a block's visual text, a chip or a link: [start] and [end] are offsets after the Markdown marks are hidden and mentions replaced. */
+/**
+ * What a tap may follow in a block's visual text, a chip, a link or a code to copy: [start] and [end] are offsets after
+ * the Markdown marks are hidden and mentions replaced. A code's [value] is the code itself, without its backticks.
+ */
 internal data class ChipTarget(val kind: ChipTargetKind, val value: String, val start: Int, val end: Int)
 
 internal data class BlockPlan(
@@ -141,8 +144,28 @@ internal fun planBlock(kind: BlockKind, raw: String, replica: Replica): BlockPla
     val links = spans
         .filter { (it.kind == SpanKind.Link || it.kind == SpanKind.Url) && OPENABLE_URL.containsMatchIn(it.value) }
         .map { ChipTarget(ChipTargetKind.Url, it.value, visual(it.start), visual(it.end)) }
-    return BlockPlan(spans, edits, chips + links)
+    // After the links: a tap on code inside a link's label opens the link.
+    val codes = spans
+        .filter { it.kind == SpanKind.Code }
+        .map { ChipTarget(ChipTargetKind.Code, raw.substring(it.start + it.open, it.end - it.close), visual(it.start), visual(it.end)) }
+    return BlockPlan(spans, edits, chips + links + codes)
 }
+
+/**
+ * Whether a tap on code copies it: only where links open (the description), and only while nothing in the editor
+ * has the focus. Once the person is [editing], a tap on code places the caret.
+ */
+internal fun copiesCode(openUrls: Boolean, editing: Boolean): Boolean = openUrls && !editing
+
+/** The targets a tap may take: chips with [followLinks], links with [openUrls], and code as [copiesCode] says. */
+internal fun tappable(targets: List<ChipTarget>, followLinks: Boolean, openUrls: Boolean, editing: Boolean): List<ChipTarget> =
+    targets.filter {
+        when (it.kind) {
+            ChipTargetKind.Url -> openUrls
+            ChipTargetKind.Code -> copiesCode(openUrls, editing)
+            ChipTargetKind.Issue, ChipTargetKind.Member, ChipTargetKind.Project -> followLinks
+        }
+    }
 
 /**
  * What is drawn for a block's raw text: the Markdown marks are hidden and what they make is styled, a mention
@@ -159,7 +182,7 @@ internal class BlockOutput(
     private val chip = SpanStyle(fontWeight = FontWeight.Medium, background = look.chipBackground)
     private val code = SpanStyle(fontFamily = FontFamily.Monospace, background = look.codeBackground)
 
-    /** Chips and links in the drawn field text, including the invisible lead. A plain field read by the tap gesture. */
+    /** Chips, links and codes in the drawn field text, including the invisible lead. A plain field read by the tap gesture. */
     var targets: List<ChipTarget> = emptyList()
 
     override fun TextFieldBuffer.transformOutput() {

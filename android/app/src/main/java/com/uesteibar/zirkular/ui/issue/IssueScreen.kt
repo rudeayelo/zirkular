@@ -82,6 +82,7 @@ import com.uesteibar.zirkular.ui.components.ZkWriteDisabledNote
 import com.uesteibar.zirkular.ui.files.FileLoader
 import com.uesteibar.zirkular.ui.files.PictureViewer
 import com.uesteibar.zirkular.ui.icons.ZkIcons
+import com.uesteibar.zirkular.ui.markdown.codeCopier
 import com.uesteibar.zirkular.ui.pickers.Property
 import com.uesteibar.zirkular.ui.pickers.PropertyActions
 import com.uesteibar.zirkular.ui.pickers.PropertyPickers
@@ -164,8 +165,8 @@ fun IssueScreen(
     LaunchedEffect(key, state.connection) { replica.loadHistory(key) }
 
     var picture by remember { mutableStateOf<IssueFile?>(null) }
-    val issueNav = remember(nav) {
-        IssueNav(nav.member, nav.project, nav.issue, nav.request, nav.url) { picture = it }
+    val issueNav = remember(nav, context, toasts) {
+        IssueNav(nav.member, nav.project, nav.issue, nav.request, nav.url, codeCopier(context) { toasts.show(it) }) { picture = it }
     }
     var held by remember(key) { mutableStateOf(emptySet<String>()) }
     val ctx = IssueContext(key, r, me, now, session?.credentials, state.writeRefusedReason, issueNav, held)

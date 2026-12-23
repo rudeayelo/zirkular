@@ -112,7 +112,7 @@ private const val FOCUS_HOLD_FALLBACK_MS = 200L
 private const val NEW_RECURRING = "New recurring issue"
 private const val EACH_PERIOD = "Each period makes a copy in Todo, due that day."
 private const val CREATE_RECURRING = "Create recurring issue"
-private val NO_LINKS = MarkdownLinks({}, {}, {}, {}, {})
+private val NO_LINKS = MarkdownLinks({}, {}, {}, {}, {}, {})
 
 private sealed interface NewIssueFocus {
     data object Title : NewIssueFocus

@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -80,6 +81,7 @@ import com.uesteibar.zirkular.ui.issue.TitleEditor
 import com.uesteibar.zirkular.ui.issue.rememberDescriptionEditor
 import com.uesteibar.zirkular.ui.issue.rememberTextField
 import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
+import com.uesteibar.zirkular.ui.markdown.codeCopier
 import com.uesteibar.zirkular.ui.newissue.DraftPickers
 import com.uesteibar.zirkular.ui.newissue.DraftProperty
 import com.uesteibar.zirkular.ui.pickers.Toaster
@@ -232,7 +234,10 @@ private fun RecurringBody(
     val title = remember(titleField) { TitleEditor(titleField) }
     val uri = LocalUriHandler.current
     // The description follows no chips here, so a link's address is all it asks of these.
-    val descriptionLinks = remember(uri) { MarkdownLinks({}, {}, {}, { runCatching { uri.openUri(it) } }, {}) }
+    val context = LocalContext.current
+    val descriptionLinks = remember(uri, context, toaster) {
+        MarkdownLinks({}, {}, {}, { runCatching { uri.openUri(it) } }, {}, codeCopier(context) { toaster.show(it) })
+    }
     val descriptionField = rememberTextField(drafts, draftKey(TextPart.Description), rec.template.description, null, onFailure)
     val description = rememberDescriptionEditor(descriptionField)
     var property by remember(id) { mutableStateOf<DraftProperty?>(null) }

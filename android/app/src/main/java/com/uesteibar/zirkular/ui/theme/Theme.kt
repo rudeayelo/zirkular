@@ -22,7 +22,7 @@ fun ZkTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Un
         LocalZkColors provides colors,
         LocalZkType provides type,
         LocalIndication provides PressIndication(colors.hover),
-        LocalTextSelectionColors provides TextSelectionColors(colors.t3, colors.sel),
+        LocalTextSelectionColors provides TextSelectionColors(colors.t3, colors.line2),
         content = content,
     )
 }
