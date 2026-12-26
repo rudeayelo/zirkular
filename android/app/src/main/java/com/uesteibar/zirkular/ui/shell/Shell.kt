@@ -4,6 +4,7 @@ import com.uesteibar.zirkular.ui.components.SavedWhileOpen
 import com.uesteibar.zirkular.ui.inbox.InboxSegment
 import com.uesteibar.zirkular.ui.newissue.NEW_ISSUE_ORIGIN_SAVER
 import com.uesteibar.zirkular.ui.drafts.notSent
+import com.uesteibar.zirkular.ui.drafts.rememberAnswerDrafts
 import com.uesteibar.zirkular.ui.drafts.ANSWER_STILL_HERE
 import com.uesteibar.zirkular.ui.drafts.ANSWER_KEPT
 import com.uesteibar.zirkular.replica.replicaKey
@@ -11,7 +12,6 @@ import com.uesteibar.zirkular.replica.WriteResult
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.ViewCompat
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.runtime.saveable.Saver
 import com.uesteibar.zirkular.ui.recurring.recurrenceToast
 import com.uesteibar.zirkular.ui.newissue.DISCARDED_DRAFT
 import android.net.Uri
@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -233,14 +234,11 @@ fun Shell(
     // The section Search asked a settings page to show, until that page has shown it.
     var profileSection by remember { mutableStateOf<ProfileSection?>(null) }
     var showWorkspaceMembers by remember { mutableStateOf(false) }
-    val inboxUi = remember {
-        InboxUiState(onPersistScope, carry.drafts.decisions(session.replicaKey)).apply { segment = carry.segment }
-    }
-    // Answers being written come back after the process died.
-    rememberSaveable(saver = Saver(save = { inboxUi.savedDrafts().orEmpty() }, restore = { saved ->
-        inboxUi.apply { if (saved.isNotEmpty()) restoreDrafts(saved) }
-    })) { inboxUi }
-    // So does the page of the Inbox, so that its project list reopens over the one it was on.
+    val answerDrafts = rememberAnswerDrafts(session.replicaKey, carry.drafts)
+    val inboxUi = remember { InboxUiState(onPersistScope, answerDrafts).apply { segment = carry.segment } }
+    // An answer given or withdrawn, on this phone or elsewhere, does not come back as a draft.
+    LaunchedEffect(inboxUi) { replica.state.collect(inboxUi.drafts::settle) }
+    // The page of the Inbox comes back after the process died, so that its project list reopens over the one it was on.
     rememberSaveable(saver = Saver(save = { inboxUi.segment.name }, restore = { saved ->
         inboxUi.apply { segment = InboxSegment.valueOf(saved) }
     })) { inboxUi }

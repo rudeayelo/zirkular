@@ -3,12 +3,7 @@ package com.uesteibar.zirkular.ui.inbox
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.snapshots.SnapshotStateMap
-import com.uesteibar.zirkular.ui.drafts.MAX_SAVED_CHARS
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
+import com.uesteibar.zirkular.ui.drafts.AnswerDrafts
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.uesteibar.zirkular.api.Credentials
@@ -20,20 +15,18 @@ import kotlinx.coroutines.sync.withLock
 
 enum class InboxSegment { Decisions, Mentions }
 
-private val DRAFTS = MapSerializer(String.serializer(), DecisionDraft.serializer())
-
 /**
  * Shared UI state for the Inbox tab and `request/{id}` screens, held in `Shell` so switching tabs
  * or popping back from a request keeps segment selection, drafts and seen status intact.
  */
 @Stable
 class InboxUiState(
-    private val onPersistScope: (ScopePage, Set<String>) -> Unit = { _, _ -> },
+    private val onPersistScope: (ScopePage, Set<String>) -> Unit,
     /**
-     * Remembered drafts per request ID: they survive folding a line, leaving and returning, and a switch of
-     * workspace. A draft stays until the server has its answer.
+     * The answers being written, per request ID, on disk: they survive folding a line, leaving the page or the
+     * app, and a switch of workspace. A draft stays until the server has its answer.
      */
-    val drafts: SnapshotStateMap<String, DecisionDraft> = mutableStateMapOf(),
+    val drafts: AnswerDrafts,
 ) {
     /** The project ids picked on each page, as saved: some may not be in the data. */
     private var scopes by mutableStateOf(emptyMap<ScopePage, Set<String>>())
@@ -57,21 +50,6 @@ class InboxUiState(
     var seenRequestIds by mutableStateOf(emptySet<String>())
         private set
 
-    /** The drafts for the saved state; null when there is none, or too much to put there. */
-    fun savedDrafts(): String? {
-        if (drafts.isEmpty()) return null
-        return Json.encodeToString(DRAFTS, drafts.toMap()).takeIf { it.length <= MAX_SAVED_CHARS }
-    }
-
-    fun restoreDrafts(saved: String) {
-        Json.decodeFromString(DRAFTS, saved).forEach { (id, draft) -> drafts.getOrPut(id) { draft } }
-    }
-
-    /** The server has [sent]: it is no longer a draft, unless a newer one took its place. */
-    fun answerTaken(requestId: String, sent: DecisionDraft) {
-        if (drafts[requestId] == sent) drafts.remove(requestId)
-    }
-
     /** Mention context passed when opening an issue from the Mentions tab. */
     var activeMentionRow by mutableStateOf<InboxRow?>(null)
 
@@ -89,7 +67,6 @@ class InboxUiState(
         answeredOpen = false
         answeredPages = 0
         seenRequestIds = emptySet()
-        drafts.clear()
         activeMentionRow = null
     }
 }
