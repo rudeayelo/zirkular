@@ -227,7 +227,7 @@ export function Decisions() {
     if (selected?.kind === 'group') return // its detail takes the keys between requests
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(input|textarea|select)$/i.test(t.tagName) || viewerOpen()) return
+      if (e.metaKey || e.ctrlKey || e.altKey || /^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable || viewerOpen()) return
       const k = e.key.toLowerCase()
       const dir = k === 'j' || k === 'arrowdown' ? 1 : k === 'k' || k === 'arrowup' ? -1 : 0
       if (!dir || !all.length || e.repeat) return

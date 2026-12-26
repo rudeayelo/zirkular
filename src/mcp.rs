@@ -799,7 +799,7 @@ struct AnswerArg {
     #[serde(default)]
     #[schemars(with = "BTreeMap<String, BlockValue>")]
     values: serde_json::Map<String, Value>,
-    /// The human's own words, instead of values.
+    /// The human's own words, instead of values, in Markdown.
     words: Option<String>,
 }
 

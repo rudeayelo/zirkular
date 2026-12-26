@@ -443,6 +443,7 @@ private fun SingleRequestPage(
                             draft = draft,
                             enabled = canWrite && !sending,
                             agentShort = askerShort,
+                            replica = r,
                             credentials = creds,
                             api = api,
                             ticketCache = ticketCache,
@@ -465,6 +466,7 @@ private fun SingleRequestPage(
                             now = now,
                             canWrite = state.writeRefusedReason == null,
                             credentials = creds,
+                            links = mdLinks,
                             onReopen = {
                                 writeScope.launch {
                                     val res = writes.reopenRequest(request.id)
@@ -1067,6 +1069,7 @@ private fun BundleLineRow(
                         draft = draft,
                         enabled = canWrite && !sending,
                         agentShort = askerShort,
+                        replica = replica,
                         credentials = credentials,
                         api = api,
                         ticketCache = ticketCache,

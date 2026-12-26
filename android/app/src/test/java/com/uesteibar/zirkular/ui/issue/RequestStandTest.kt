@@ -100,4 +100,18 @@ class RequestStandTest {
         assertEquals("1 of 2 answered", bundleStand(listOf(open, done)))
         assertEquals("Answered", bundleStand(listOf(done, done)))
     }
+
+    @Test
+    fun `an answer recorded from elsewhere shows what was written as it was written, and where it came from`() {
+        fun elsewhere(values: String? = null, words: String? = null) = request(
+            AgentRequest.ANSWERED,
+            Answer(values = values?.let { Json.parseToJsonElement(it) as JsonObject }, words = words, via = Answer.VIA_ELSEWHERE, where = "Said in chat", at = 2, by = "a1"),
+            blocks = """[{"type":"free_text","id":"t"},{"type":"draft","id":"mail","text":"Hi"}]""",
+        )
+        assertEquals(EndedText(null, listOf("**Neither**\n\n- one"), null, "Said in chat"), endedText(elsewhere(words = "**Neither**\n\n- one")))
+        assertEquals(EndedText(null, listOf("Use *SQLite*"), null, "Said in chat"), endedText(elsewhere("""{"t":{"type":"free_text","text":"Use *SQLite*"}}""")))
+        val note = endedText(elsewhere("""{"mail":{"type":"draft","approved":true,"text":"Hi","note":"Send it *today*"}}"""))
+        assertEquals("Send it *today*", note.note)
+        assertEquals("Said in chat", note.where)
+    }
 }

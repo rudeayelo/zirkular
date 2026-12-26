@@ -1,5 +1,5 @@
 import type { AgentRequest } from '../replica/types'
-import { noteOfAnswer, summarize } from './decision/draft'
+import { noteOfAnswer, plainAnswer, summarize } from './decision/draft'
 
 /** Two requests open together on one issue make a group; one stays a plain row. */
 export const GROUP_MIN = 2
@@ -140,7 +140,7 @@ export function answerSummary(r: AgentRequest): string {
 export function answerNote(r: AgentRequest): string {
   const a = r.answer
   if (a?.via === 'elsewhere') return a.where ?? ''
-  return a ? firstLine(noteOfAnswer(a) ?? '') : ''
+  return a ? firstLine(plainAnswer(noteOfAnswer(a) ?? '')) : ''
 }
 
 /** Distinct askers of a group, in the order they first asked. */

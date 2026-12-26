@@ -292,10 +292,12 @@ pub enum BlockValue {
         label: String,
     },
     FreeText {
+        /// Markdown.
         text: String,
     },
     Approval {
         approved: bool,
+        /// Markdown.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
@@ -307,6 +309,7 @@ pub enum BlockValue {
         /// Filled in by Zirkular: whether the text differs from the draft.
         #[serde(default)]
         changed: bool,
+        /// Markdown.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
@@ -319,6 +322,7 @@ pub struct AnswerDraft {
     /// By answer block id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, BlockValue>,
+    /// The human's own words, in Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
 }

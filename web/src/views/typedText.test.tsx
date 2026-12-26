@@ -479,7 +479,8 @@ describe('one answer of several that fails to send', () => {
     useReplica((s) => s.view.requests)
     return <AgendaDetail g={{ kind: 'group', id: 'g1', issue_key: 'ACM-1', requests: rs() } as never} onAllSent={() => {}} onEdge={() => {}} />
   }
-  const openField = () => host.querySelector<HTMLTextAreaElement>('[aria-expanded="true"]')!.parentElement!.querySelector('textarea')!
+  const openField = () =>
+    host.querySelector('[aria-expanded="true"]')!.parentElement!.querySelector<HTMLElement & { editor: import('@tiptap/core').Editor }>('.ProseMirror')!.editor
 
   it.each([
     ['the card on the issue', Bundled],
@@ -489,14 +490,11 @@ describe('one answer of several that fails to send', () => {
     vi.spyOn(api, 'answer').mockReturnValue(new Promise((_, reject) => (fail = reject)))
     Element.prototype.scrollIntoView = () => {}
     await mount(<Screen />)
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(openField(), 'The first one')
-      openField().dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await act(async () => void openField().chain().selectAll().insertContent('The first one').run())
     const sendButton = [...host.querySelectorAll<HTMLButtonElement>('[aria-expanded="true"] ~ * button.primary, button.primary')].find((b) => b.textContent!.startsWith('Send'))!
     await act(async () => sendButton.click())
-    expect(openField().value).toBe('')
+    expect(openField().getText()).toBe('')
     await act(async () => fail(new TypeError('Failed to fetch')))
-    expect(openField().value).toBe('The first one')
+    expect(openField().getText()).toBe('The first one')
   })
 })

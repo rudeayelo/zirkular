@@ -1,12 +1,14 @@
 import type { ReactNode } from 'react'
 import { useReplica } from '../replica/store'
-import type { AgentRequest } from '../replica/types'
+import type { AgentRequest, Answer } from '../replica/types'
 import { Icon } from '../ui/icons'
 import { AvLink, Mention, NameLink } from '../ui/people'
+import { Rich } from '../ui/rich'
 import { usePhone } from '../ui/state'
 import { abs, rel, useNow } from '../ui/time'
 import { DecisionBody } from './decision/Detail'
-import { noteOfAnswer, summarize, verdictOf } from './decision/draft'
+import { answerBlocks } from './decision/blocks'
+import { blockSummary, noteOfAnswer, summarize, verdictOf } from './decision/draft'
 
 /** Where a request stands, as a chip: waiting, withdrawn, or what the answer decided. */
 export function StateChip({ r }: { r: AgentRequest }) {
@@ -24,26 +26,52 @@ export function StateChip({ r }: { r: AgentRequest }) {
   return chip('check', verdict ? 'Approved' : 'Answered')
 }
 
-/** The answer in a line, with the note under it. `time` closes the first line. */
+/** Words the human wrote, in full and formatted. */
+const Written = ({ text, sub }: { text: string; sub?: boolean }) => (
+  <div className={'said' + (sub ? ' sub' : '')}>
+    <Rich text={text} />
+  </div>
+)
+
+/** What was picked, in a line, then each text that was written, in full. */
+function Said({ r, a }: { r: AgentRequest; a: Answer }) {
+  if (a.words) return <Written text={a.words} />
+  const given = answerBlocks(r).flatMap((b) => {
+    const v = a.values?.[b.id]
+    return v ? [{ b, v }] : []
+  })
+  const picked = given.filter(({ v }) => v.type !== 'free_text')
+  const line = picked.map(({ b, v }) => blockSummary(b, v)).join(' · ')
+  return (
+    <>
+      {(line || !given.length) && <q>{line || summarize(r, a)}</q>}
+      {given.map(({ b, v }) => (v.type === 'free_text' ? <Written key={b.id} text={v.text} /> : null))}
+    </>
+  )
+}
+
+/** The answer, with the note under it, and where it came from when it was recorded from elsewhere. `time` closes the first line. */
 export function AnswerText({ r, time }: { r: AgentRequest; time?: ReactNode }) {
   const a = r.answer
   if (!a) return null
-  const said = summarize(r, a)
-  if (a.via === 'elsewhere')
-    return (
-      <>
-        <Mention id={a.by} /> recorded <Mention id={r.to} tight />’s answer: {said}
-        {time}
-        {a.where && <q className="sub">{a.where}</q>}
-      </>
-    )
+  const elsewhere = a.via === 'elsewhere'
   const note = a.words ? undefined : noteOfAnswer(a)
   return (
     <>
-      <Mention id={a.by} /> {a.words ? 'answered in their own words' : 'answered'}
+      <Mention id={a.by} />{' '}
+      {elsewhere ? (
+        <>
+          recorded <Mention id={r.to} tight />’s answer
+        </>
+      ) : a.words ? (
+        'answered in their own words'
+      ) : (
+        'answered'
+      )}
       {time}
-      <q>{said}</q>
-      {note && <q className="sub">{note}</q>}
+      <Said r={r} a={a} />
+      {note && <Written text={note} sub />}
+      {elsewhere && a.where && <q className="sub">{a.where}</q>}
     </>
   )
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentRequest, AnswerDraft, BlockValue } from '../../replica/types'
 import { keyGuard } from '../keyGuard'
+import type { Focusable } from './answerField'
 import { answerBlocks, approvalOf, keyTarget, ordered, sendsOnPick, type Keyed } from './blocks'
 import { blockers, payloadOf, recalledDraft, rememberDraft, useUnsentAnswers, type Draft } from './draft'
 
@@ -22,7 +23,8 @@ export type Flow = {
   pick: (n: number) => void
   /** Picks option n of this block, which then is the block the keys write into: what a click inside a control does. */
   pickIn: (b: Keyed, n: number) => void
-  wordsRef: React.RefObject<HTMLTextAreaElement | null>
+  /** The own words' field, once it is open. */
+  wordsRef: React.RefObject<Focusable | null>
   openWords: () => void
   wordsOpen: boolean
   /** Set once the answer went out: the pressed control shows it for the moment the request stays. `approved` for an approval. */
@@ -54,7 +56,7 @@ export function useFlow(r: AgentRequest, sendTo: (r: AgentRequest, body: AnswerD
     sendTo(req, body)
   }
   const [wordsOpen, setWordsOpen] = useState(false)
-  const wordsRef = useRef<HTMLTextAreaElement | null>(null)
+  const wordsRef = useRef<Focusable | null>(null)
 
   const set = useCallback((id: string, v: BlockValue | undefined) => setDraft((d) => ({ ...d, values: { ...d.values, [id]: v } })), [])
   const setWords = useCallback((words: string) => setDraft((d) => ({ ...d, words })), [])

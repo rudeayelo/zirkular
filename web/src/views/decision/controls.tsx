@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { AnswerField } from './answerField'
 import type { AnswerBlock, BlockValue } from '../../replica/types'
 import { useAutoGrow } from '../../ui/autogrow'
 import { Icon } from '../../ui/icons'
@@ -251,17 +252,13 @@ export function VariantsCtl({ b, flow, onOpen, layout = 'grid', keys = true }: {
 export function TextCtl({ b, flow }: { b: B<'free_text'>; flow: Flow }) {
   const v = flow.draft.values[b.id]
   const text = v?.type === 'free_text' ? v.text : ''
-  const ref = useRef<HTMLTextAreaElement>(null)
-  useAutoGrow(ref, text)
   return (
-    <textarea
-      ref={ref}
-      className="rq-field big"
-      rows={3}
-      placeholder={b.placeholder ?? 'Your answer…'}
+    <AnswerField
+      big
       value={text}
-      onChange={(e) => flow.set(b.id, { type: 'free_text', text: e.target.value })}
-      aria-label={b.label ?? 'Your answer'}
+      placeholder={b.placeholder ?? 'Your answer…'}
+      onChange={(t) => flow.set(b.id, { type: 'free_text', text: t })}
+      label={b.label ?? 'Your answer'}
     />
   )
 }
@@ -369,8 +366,6 @@ export function OwnWords({ flow, keys = true }: { flow: Flow; keys?: boolean }) 
   const approval = !!approvalOf(flow.r)
   const onlyText = answerBlocks(flow.r).every((b) => b.type === 'free_text')
   const agent = useMember(flow.r.from)
-  const ref = useRef<HTMLTextAreaElement | null>(null)
-  useAutoGrow(ref, flow.draft.words)
   if (onlyText) return null
   if (!flow.wordsOpen)
     return (
@@ -382,17 +377,12 @@ export function OwnWords({ flow, keys = true }: { flow: Flow; keys?: boolean }) 
     )
   return (
     <div className={'rq-words' + (flow.draft.words.trim() ? ' filled' : '')}>
-      <textarea
-        ref={(el) => {
-          ref.current = el
-          flow.wordsRef.current = el
-        }}
-        className="rq-field"
-        rows={2}
+      <AnswerField
+        focusRef={flow.wordsRef}
         placeholder={approval ? `A note for ${agent?.short ?? 'the agent'}…` : `Tell ${agent?.short ?? 'the agent'} in your own words…`}
         value={flow.draft.words}
-        onChange={(e) => flow.setWords(e.target.value)}
-        aria-label={approval ? 'Note' : 'Your own words'}
+        onChange={flow.setWords}
+        label={approval ? 'Note' : 'Your own words'}
       />
       <div className="rq-words-hint">
         {approval ? 'Goes with your decision.' : flow.draft.words.trim() ? 'Your words replace the choices above.' : 'Instead of the choices above, if none fits.'}

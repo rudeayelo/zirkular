@@ -11,14 +11,20 @@ import { answerBlocks } from './blocks'
 import { DiffView, DRAFT_ICON, DRAFT_LABEL } from './controls'
 import { changeCount } from './diff'
 import { blockSummary, mayReopen, summarize } from './draft'
+import { Rich } from '../../ui/rich'
 import { Img } from './media'
 
 const HISTORY_SUMMARY_MAX = 90
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
+/** Words the human wrote, read as the Markdown they are. */
 function Note({ text }: { text: string }) {
-  return <blockquote className="rq-note">{text}</blockquote>
+  return (
+    <blockquote className="rq-note">
+      <Rich text={text} />
+    </blockquote>
+  )
 }
 
 function Decided({ approved, children }: { approved: boolean; children: React.ReactNode }) {
@@ -71,6 +77,16 @@ function BlockAnswer({ b, v }: { b: AnswerBlock; v: BlockValue }) {
       </div>
     )
   }
+  if (v.type === 'free_text')
+    return (
+      <div className="rq-ans-block">
+        <div className="rq-ans-line">
+          <Icon name="check" size="sm" />
+          {b.label && <span className="rq-ans-k">{b.label}</span>}
+        </div>
+        <Note text={v.text} />
+      </div>
+    )
   return (
     <div className="rq-ans-block">
       <div className="rq-ans-line">
