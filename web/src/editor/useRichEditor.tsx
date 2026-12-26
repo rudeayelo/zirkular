@@ -1,4 +1,5 @@
 import type { AnyExtension, Node as TiptapNode } from '@tiptap/core'
+import { EditorState } from '@tiptap/pm/state'
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditor, type Editor, type ReactNodeViewProps } from '@tiptap/react'
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useReplica } from '../replica/store'
@@ -75,9 +76,19 @@ export const markdownOf = (editor: Editor) =>
     .replace(LEADING_BLANK_LINES, '')
     .trimEnd()
 
-export const setMarkdown = (editor: Editor, text: string) => {
+/**
+ * `undoable: false`: the text comes from elsewhere and starts a new history, so ⌘Z neither takes it
+ * back nor brings back what was there before.
+ */
+export const setMarkdown = (editor: Editor, text: string, { undoable = true }: { undoable?: boolean } = {}) => {
   sources.set(editor, text)
-  return editor.commands.setContent(read(text), { emitUpdate: false })
+  const done = editor.commands.setContent(read(text), { emitUpdate: false })
+  if (!undoable) {
+    // A new state on the same document and plugins: the history plugin starts empty.
+    const { doc, selection, plugins } = editor.state
+    editor.view.updateState(EditorState.create({ doc, selection, plugins }))
+  }
+  return done
 }
 
 /** Puts `text` before what is in the editor. The caret stays where it was. */
@@ -99,12 +110,14 @@ export type RichEditorOptions = {
   followLinks?: boolean
   /** Extensions that only this box has. Read once, when the editor is made. */
   extensions?: AnyExtension[]
+  /** `false`: typing `@` opens no menu of people and issues. Read once, when the editor is made. */
+  mentions?: boolean
 }
 
 const NO_EXTENSIONS: AnyExtension[] = []
 
 /** The one editor of the app: Markdown in, Markdown out, with `@` mentions of people and issues and a `/` menu. */
-export function useRichEditor({ content, label, placeholder, onSubmit, onFocus, onBlur, onChange, uploader, followLinks, extensions: more = NO_EXTENSIONS }: RichEditorOptions) {
+export function useRichEditor({ content, label, placeholder, onSubmit, onFocus, onBlur, onChange, uploader, followLinks, mentions = true, extensions: more = NO_EXTENSIONS }: RichEditorOptions) {
   const editorRef = useRef<Editor | null>(null)
   const latest = useRef({ onSubmit, onFocus, onBlur, onChange, uploader })
   latest.current = { onSubmit, onFocus, onBlur, onChange, uploader }
@@ -122,6 +135,7 @@ export function useRichEditor({ content, label, placeholder, onSubmit, onFocus, 
   )
 
   const [initial] = useState(() => ({ text: content, doc: read(content) }))
+  const [track] = useState(() => (ed: Editor) => trackTriggers(ed, { mentions }))
   // One set of handlers for the editor's life: they remember the press, and the page can render before the release.
   const [links] = useState(() =>
     followLinks ? { className: 'ed-prose ed-follow', handlers: linkClicks() } : { className: 'ed-prose', handlers: {} },
@@ -175,9 +189,9 @@ export function useRichEditor({ content, label, placeholder, onSubmit, onFocus, 
     onFocus: () => latest.current.onFocus?.(),
     onUpdate: ({ editor: ed }) => {
       latest.current.onChange?.(markdownOf(ed), ed)
-      trackTriggers(ed)
+      track(ed)
     },
-    onSelectionUpdate: ({ editor: ed }) => trackTriggers(ed),
+    onSelectionUpdate: ({ editor: ed }) => track(ed),
     onBlur: () => latest.current.onBlur?.(),
   })
   editorRef.current = editor

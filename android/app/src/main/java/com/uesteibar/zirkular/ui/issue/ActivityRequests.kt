@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.uesteibar.zirkular.replica.AgentRequest
 import com.uesteibar.zirkular.replica.Answer
+import com.uesteibar.zirkular.ui.components.Clamp
 import com.uesteibar.zirkular.ui.components.ZkDivider
 import com.uesteibar.zirkular.ui.components.ZkText
 import com.uesteibar.zirkular.ui.icons.ZkIcon
@@ -41,8 +43,7 @@ import com.uesteibar.zirkular.ui.inbox.answerSummary
 import com.uesteibar.zirkular.ui.inbox.answeredCount
 import com.uesteibar.zirkular.ui.inbox.askers
 import com.uesteibar.zirkular.ui.inbox.mentionPlainText
-import com.uesteibar.zirkular.ui.inbox.noteOfAnswer
-import com.uesteibar.zirkular.ui.inbox.summarize
+import com.uesteibar.zirkular.ui.markdown.Markdown
 import com.uesteibar.zirkular.ui.theme.Zk
 
 private const val RECOMMENDED = "Recommended: "
@@ -177,16 +178,9 @@ private fun Recommended(r: AgentRequest) {
 @Composable
 private fun Ended(r: AgentRequest, ctx: IssueContext, names: ChangeNames) {
     val c = Zk.colors
-    val answer = r.answer
-    val said = remember(r) { answer?.let { summarize(r, it) } ?: r.withdrawal?.reason }
-    val note = remember(r) {
-        when {
-            answer == null -> null
-            answer.via == Answer.VIA_ELSEWHERE -> answer.where
-            answer.words.isNullOrEmpty() -> noteOfAnswer(answer)
-            else -> null
-        }
-    }
+    val shown = remember(r) { endedText(r) }
+    val written = @Composable { text: String, style: TextStyle -> Markdown(text, ctx.r, ctx.credentials, ctx.nav.links, style = style) }
+    val noteStyle = Zk.type.secondary.copy(color = c.t2)
     Column(
         Modifier
             .fillMaxWidth()
@@ -195,9 +189,21 @@ private fun Ended(r: AgentRequest, ctx: IssueContext, names: ChangeNames) {
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        SentenceText(remember(r, names) { endParts(r, names) }, answer?.at ?: r.withdrawal?.at, ctx)
-        if (!said.isNullOrEmpty()) ZkText(said, style = activityBody, maxLines = ANSWER_LINES)
-        if (!note.isNullOrEmpty()) ZkText(note, style = Zk.type.secondary, color = c.t2, maxLines = ANSWER_LINES)
+        SentenceText(remember(r, names) { endParts(r, names) }, r.answer?.at ?: r.withdrawal?.at, ctx)
+        if (shown.written.isEmpty()) {
+            shown.line?.let { ZkText(it, style = activityBody, maxLines = ANSWER_LINES) }
+        } else {
+            Clamp(ANSWER_LINES, lineHeight = activityBody.lineHeight, surface = quietFill) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    shown.line?.let { ZkText(it, style = activityBody) }
+                    shown.written.forEach { written(it, activityBody) }
+                }
+            }
+        }
+        shown.note?.let { note ->
+            Clamp(ANSWER_LINES, lineHeight = noteStyle.lineHeight, surface = quietFill) { written(note, noteStyle) }
+        }
+        shown.where?.let { ZkText(it, style = noteStyle, maxLines = ANSWER_LINES) }
     }
 }
 

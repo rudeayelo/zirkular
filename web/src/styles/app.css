@@ -408,8 +408,13 @@ code{font:var(--fs-sm)/1 var(--mono);background:var(--hover);border-radius:4px;p
 .req-title{font-size:var(--fs-lg);font-weight:600;letter-spacing:-.005em;margin:2px 0 4px}
 .req-body{color:var(--t2)}
 .req-ans{display:flex;gap:10px;margin:2px 12px 12px;padding:9px 11px;border-radius:8px;background:var(--wash);border:1px solid var(--line);font-size:var(--fs-md);color:var(--t2)}
+.req-ans>div{min-width:0}
 .req-ans b{color:var(--t1);font-weight:500}
 .req-ans q{display:block;color:var(--t1);margin-top:2px;quotes:none}
+.said{color:var(--t1);margin-top:2px}
+.said p{margin:0 0 6px}
+.said > :last-child{margin-bottom:0}
+.said.sub{color:var(--t2);font-size:var(--fs-sm)}
 .req .ans{padding:0 12px 12px}
 .hint{font-size:var(--fs-sm);color:var(--t3);display:inline-flex;align-items:center;gap:5px;margin-right:auto}
 

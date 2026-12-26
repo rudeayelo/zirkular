@@ -6,6 +6,7 @@ import com.uesteibar.zirkular.api.AnswerDraft
 import com.uesteibar.zirkular.replica.AgentRequest
 import com.uesteibar.zirkular.replica.Answer
 import com.uesteibar.zirkular.ui.icons.ZkIcons
+import com.uesteibar.zirkular.ui.markdown.plainText
 import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
 import java.util.Locale
@@ -185,10 +186,16 @@ fun blockSummary(b: DecisionBlock.Answer, v: BlockValue): String = when {
     else -> ""
 }
 
-/** One-line summary of an answer (for list rows, receipts, history). */
+/** Written Markdown in plain words, line by line, for a line that shows the first of them or clips them. */
+fun plainAnswer(markdown: String): String =
+    markdown.split('\n').map { plainText(it) }.filter { it.isNotEmpty() }.joinToString("\n")
+
+/** One-line summary of an answer, in plain words (for list rows, receipts, history). */
 fun summarizeValues(r: AgentRequest, values: Map<String, BlockValue>, words: String?): String {
-    if (!words.isNullOrEmpty()) return words
-    return answerBlocks(r).mapNotNull { b -> values[b.id]?.let { blockSummary(b, it) } }.joinToString(" · ")
+    if (!words.isNullOrEmpty()) return plainAnswer(words)
+    return answerBlocks(r).mapNotNull { b ->
+        values[b.id]?.let { v -> if (v is BlockValue.FreeText) plainAnswer(v.text) else blockSummary(b, v) }
+    }.joinToString(" · ")
 }
 
 fun summarize(r: AgentRequest, a: Answer): String = summarizeValues(r, a.parsedValues(), a.words)

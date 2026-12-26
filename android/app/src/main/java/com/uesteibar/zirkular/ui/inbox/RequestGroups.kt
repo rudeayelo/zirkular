@@ -194,7 +194,7 @@ fun answerSummary(r: AgentRequest): String =
 fun answerNote(r: AgentRequest): String {
     val a = r.answer ?: return ""
     if (a.via == com.uesteibar.zirkular.replica.Answer.VIA_ELSEWHERE) return a.where.orEmpty()
-    return firstLine(noteOfAnswer(a).orEmpty())
+    return firstLine(plainAnswer(noteOfAnswer(a).orEmpty()))
 }
 
 /** Distinct askers of a group, in the order they first asked. */

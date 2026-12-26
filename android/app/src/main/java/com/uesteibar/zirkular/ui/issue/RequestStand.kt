@@ -7,7 +7,10 @@ import com.uesteibar.zirkular.ui.inbox.DecisionBlock
 import com.uesteibar.zirkular.ui.inbox.answerBlocks
 import com.uesteibar.zirkular.ui.inbox.answeredCount
 import com.uesteibar.zirkular.ui.inbox.askers
+import com.uesteibar.zirkular.ui.inbox.blockSummary
+import com.uesteibar.zirkular.ui.inbox.noteOfAnswer
 import com.uesteibar.zirkular.ui.inbox.parsedValues
+import com.uesteibar.zirkular.ui.inbox.summarize
 import com.uesteibar.zirkular.ui.inbox.viewBlocks
 
 /** Where a request stands, as its card says it. Same rules as the web's `StateChip`. */
@@ -74,6 +77,29 @@ fun askParts(rs: List<AgentRequest>, names: ChangeNames): List<Part> = buildList
     add(Part.Quiet(if (from.size > 1) " ask " else " asks "))
     rs.first().to.let { add(Part.Person(it, names.member(it))) }
     if (rs.size > 1) add(Part.Quiet("$DOT${rs.size}${NBSP}requests"))
+}
+
+/**
+ * What a request's card shows under who ended it. [line] is plain: what was picked, the withdrawal's
+ * reason, or the answer in a line when nothing was given. [written] and [note] are Markdown, as the
+ * human wrote them. [where] is where an answer recorded from elsewhere came from.
+ */
+data class EndedText(val line: String?, val written: List<String>, val note: String?, val where: String?)
+
+fun endedText(r: AgentRequest): EndedText {
+    val a = r.answer ?: return EndedText(r.withdrawal?.reason, emptyList(), null, null)
+    val where = a.where?.takeIf { a.via == Answer.VIA_ELSEWHERE && it.isNotEmpty() }
+    val words = a.words
+    if (!words.isNullOrEmpty()) return EndedText(null, listOf(words), null, where)
+    val values = a.parsedValues()
+    val given = answerBlocks(r).mapNotNull { b -> values[b.id]?.let { b to it } }
+    val line = given.filter { (_, v) -> v !is BlockValue.FreeText }.joinToString(" · ") { (b, v) -> blockSummary(b, v) }
+    return EndedText(
+        line = line.ifEmpty { if (given.isEmpty()) summarize(r, a) else null },
+        written = given.mapNotNull { (_, v) -> (v as? BlockValue.FreeText)?.text },
+        note = noteOfAnswer(a),
+        where = where,
+    )
 }
 
 /** Who ended a request and how; nothing while it waits. */

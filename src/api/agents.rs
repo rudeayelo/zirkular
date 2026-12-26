@@ -460,7 +460,8 @@ async fn requests(
     ))
 }
 
-/// A value per answer block id, or the human's own words.
+/// A value per answer block id, or the human's own words. Words, `free_text`
+/// and notes are Markdown.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answering {

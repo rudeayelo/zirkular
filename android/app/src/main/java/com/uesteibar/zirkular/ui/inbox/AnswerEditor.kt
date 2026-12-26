@@ -1,0 +1,89 @@
+package com.uesteibar.zirkular.ui.inbox
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.uesteibar.zirkular.api.Credentials
+import com.uesteibar.zirkular.replica.Replica
+import com.uesteibar.zirkular.ui.components.ZkText
+import com.uesteibar.zirkular.ui.editor.BlockKind
+import com.uesteibar.zirkular.ui.editor.EditorState
+import com.uesteibar.zirkular.ui.editor.RichEditor
+import com.uesteibar.zirkular.ui.markdown.Markdown
+import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
+import com.uesteibar.zirkular.ui.theme.Zk
+
+/** An answer's editor follows no chip or link: a tap there places the caret. */
+private val NO_LINKS = MarkdownLinks({}, {}, {}, {}, {}, {})
+
+/** The Markdown of what is written, or nothing: an emptied list would otherwise go as its bare marker. */
+fun writtenMarkdown(editor: EditorState): String =
+    if (editor.doc.blocks.any { it.table != null || (it.kind != BlockKind.Rule && it.text.isNotBlank()) }) editor.markdown else ""
+
+/**
+ * An answer written in the app's editor, inside the box of a field: Markdown in, Markdown out, with no `@` list
+ * and no pictures. [id] names the field: its editor, with its own undo, lives as long as it does. A [value] from
+ * elsewhere (Undo, an answer that did not go) replaces what the editor shows. While it is not [enabled], the text
+ * reads as it will be sent.
+ */
+@Composable
+internal fun AnswerEditorField(
+    id: String,
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    minHeight: Dp,
+    replica: Replica,
+    credentials: Credentials?,
+) {
+    val c = Zk.colors
+    val scope = rememberCoroutineScope()
+    val editor = remember(id) { EditorState(value, scope) }
+    val shown = remember(id) { arrayOf(value) }
+    SideEffect {
+        editor.onChange = {
+            shown[0] = writtenMarkdown(editor)
+            onChange(shown[0])
+        }
+    }
+    LaunchedEffect(editor, value) {
+        if (value == shown[0]) return@LaunchedEffect
+        shown[0] = value
+        editor.load(value)
+    }
+    val shape = RoundedCornerShape(16.dp)
+    val style = Zk.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, color = c.t1)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+            .clip(shape)
+            .background(c.wash)
+            .border(1.dp, c.line, shape)
+            .then(if (enabled) Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = editor::focusEnd) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+    ) {
+        when {
+            enabled -> RichEditor(editor, replica, credentials, NO_LINKS, followLinks = false, placeholder = placeholder, style = style)
+            value.isEmpty() -> ZkText(placeholder, style = style, color = c.t4, maxLines = 3)
+            else -> Markdown(value, replica, credentials, NO_LINKS, style = style)
+        }
+    }
+}

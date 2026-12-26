@@ -252,7 +252,7 @@ export function useGroupKeys(h: KeyHandlers) {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
       const t = e.target as HTMLElement
-      if (TYPING.test(t.tagName)) return
+      if (TYPING.test(t.tagName) || t.isContentEditable) return
       const k = e.key.toLowerCase()
       const move = k === 'arrowdown' || k === 'j' ? 1 : k === 'arrowup' || k === 'k' ? -1 : 0
       if (move) {

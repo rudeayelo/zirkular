@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -345,6 +346,7 @@ fun AnswerControlsColumn(
     draft: DecisionDraft,
     enabled: Boolean,
     agentShort: String,
+    replica: Replica,
     credentials: Credentials?,
     api: ZirkularApi,
     ticketCache: DemoTicketCache,
@@ -443,11 +445,15 @@ fun AnswerControlsColumn(
                             onSelect = { optId -> setBlockValue(block.id, BlockValue.Variants(optId)) },
                             onOpenMedia = onOpenOptionMedia,
                         )
-                        is DecisionBlock.FreeText -> FreeTextControl(
-                            block = block,
-                            text = (draft.values[block.id] as? BlockValue.FreeText)?.text.orEmpty(),
-                            enabled = enabled,
+                        is DecisionBlock.FreeText -> AnswerEditorField(
+                            id = "${request.id}/${block.id}",
+                            value = (draft.values[block.id] as? BlockValue.FreeText)?.text.orEmpty(),
                             onChange = { t -> setBlockValue(block.id, BlockValue.FreeText(t)) },
+                            placeholder = block.placeholder ?: "Your answer…",
+                            enabled = enabled,
+                            minHeight = 96.dp,
+                            replica = replica,
+                            credentials = credentials,
                         )
                         is DecisionBlock.Approval -> ApprovalCard(block)
                         is DecisionBlock.Draft -> DraftDocControl(
@@ -484,16 +490,19 @@ fun AnswerControlsColumn(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MultilineInput(
+                    AnswerEditorField(
+                        id = "${request.id}/words",
                         value = draft.words,
-                        onValueChange = { onDraftChange(draft.copy(words = it)) },
+                        onChange = { onDraftChange(draft.copy(words = it)) },
                         placeholder = if (decision != null) {
                             "A note for $agentShort…"
                         } else {
                             "Tell $agentShort in your own words…"
                         },
                         enabled = enabled,
-                        minHeightDp = 72,
+                        minHeight = 72.dp,
+                        replica = replica,
+                        credentials = credentials,
                     )
                     ZkText(
                         when {
@@ -1297,22 +1306,6 @@ private fun VariantCard(
 }
 
 @Composable
-private fun FreeTextControl(
-    block: DecisionBlock.FreeText,
-    text: String,
-    enabled: Boolean,
-    onChange: (String) -> Unit,
-) {
-    MultilineInput(
-        value = text,
-        onValueChange = onChange,
-        placeholder = block.placeholder ?: "Your answer…",
-        enabled = enabled,
-        minHeightDp = 96,
-    )
-}
-
-@Composable
 private fun ApprovalCard(block: DecisionBlock.Approval) {
     val c = Zk.colors
     val shape = RoundedCornerShape(16.dp)
@@ -1485,39 +1478,6 @@ fun DiffPiecesText(pieces: List<DiffPiece>, style: TextStyle, modifier: Modifier
         }
     }
     BasicText(annotated, modifier, style = style)
-}
-
-@Composable
-private fun MultilineInput(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    enabled: Boolean,
-    minHeightDp: Int,
-) {
-    val c = Zk.colors
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = minHeightDp.dp)
-            .clip(shape)
-            .background(c.wash)
-            .border(1.dp, c.line, shape)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-    ) {
-        if (value.isEmpty()) {
-            ZkText(placeholder, style = Zk.type.body.copy(fontSize = 15.sp), color = c.t4, maxLines = 3)
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            textStyle = Zk.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, color = c.t1),
-            cursorBrush = SolidColor(c.ink),
-            modifier = Modifier.fillMaxWidth().undoPastKeyboard().heightIn(min = (minHeightDp - 26).dp),
-        )
-    }
 }
 
 @Composable
@@ -1742,11 +1702,13 @@ fun AnsweredRequestView(
     now: Long,
     canWrite: Boolean,
     credentials: Credentials?,
+    links: MarkdownLinks,
     onReopen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Zk.colors
     val by = replica.members[answer.by]
+    val quote = @Composable { text: String -> AnswerQuote(text, replica, credentials, links) }
     val from = replica.members[request.from]
     val mine = answer.by == me
     val reopenAllowed = canWrite && mayReopen(answer, me, now)
@@ -1802,7 +1764,7 @@ fun AnsweredRequestView(
         // Answer blocks: only read, so they select
         SelectionContainer {
             if (!answer.words.isNullOrEmpty()) {
-                AnswerQuote(answer.words)
+                quote(answer.words)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     blocks.forEach { b ->
@@ -1826,12 +1788,16 @@ fun AnsweredRequestView(
                                 if (b !is DecisionBlock.Approval && b !is DecisionBlock.Draft && !b.label.isNullOrEmpty()) {
                                     ZkText(b.label!!, style = Zk.type.caption, color = c.t3)
                                 }
-                                ZkText(
-                                    blockSummary(b, v),
-                                    style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                    color = c.t1,
-                                    maxLines = 8,
-                                )
+                                if (v is BlockValue.FreeText) {
+                                    Markdown(v.text, replica, credentials, links, style = Zk.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, color = c.t1))
+                                } else {
+                                    ZkText(
+                                        blockSummary(b, v),
+                                        style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                        color = c.t1,
+                                        maxLines = 8,
+                                    )
+                                }
                             }
                         }
 
@@ -1882,7 +1848,7 @@ fun AnsweredRequestView(
                             is BlockValue.Draft -> v.note
                             else -> null
                         }
-                        if (!note.isNullOrEmpty()) AnswerQuote(note)
+                        if (!note.isNullOrEmpty()) quote(note)
                     }
                 }
             }
@@ -1961,12 +1927,18 @@ fun AnsweredRequestView(
     }
 }
 
+/** Words the human wrote, read as the Markdown they are, beside the bar of a quote. */
 @Composable
-private fun AnswerQuote(text: String) {
-    val c = Zk.colors
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.width(2.dp).heightIn(min = 24.dp).background(c.ink))
-        ZkText(text, Modifier.weight(1f), style = Zk.type.body.copy(fontSize = 14.sp), color = c.t2, maxLines = 12)
+private fun AnswerQuote(text: String, replica: Replica, credentials: Credentials?, links: MarkdownLinks) {
+    val ink = Zk.colors.ink
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .drawBehind { drawRect(ink, size = Size(2.dp.toPx(), size.height)) }
+            .padding(start = 14.dp),
+    ) {
+        Markdown(text, replica, credentials, links, style = Zk.type.body.copy(fontSize = 14.sp, color = Zk.colors.t2))
     }
 }
 

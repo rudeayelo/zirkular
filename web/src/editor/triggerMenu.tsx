@@ -73,10 +73,13 @@ export const closeTriggerMenu = () => {
   if (sig && OWN_SIGS.includes(sig)) closeMenu()
 }
 
-/** The `@` menu and the `/` menu follow the word at the caret: they open on the sign, filter as you type, close when the word ends. */
-export function trackTriggers(editor: Editor) {
+/**
+ * The `@` menu and the `/` menu follow the word at the caret: they open on the sign, filter as you type, close when the word ends.
+ * Without `mentions`, an `@` is only a letter.
+ */
+export function trackTriggers(editor: Editor, { mentions = true }: { mentions?: boolean } = {}) {
   const at = triggerBeforeCaret(editor)
-  if (!at) return closeTriggerMenu()
+  if (!at || (at.kind === 'mention' && !mentions)) return closeTriggerMenu()
   if (menuSig() !== SIG[at.kind]) {
     closeTriggerMenu()
     openFor(editor, at.kind)
