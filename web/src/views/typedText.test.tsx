@@ -108,6 +108,23 @@ describe('a comment that fails to send', () => {
   })
 })
 
+describe('a comment that ends in an empty list item', () => {
+  const list = (...items: string[]) =>
+    act(async () => void editor().commands.setContent({ type: 'bulletList', content: items.map((text) => ({ type: 'listItem', content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] }] })) }, { emitUpdate: true }))
+  const button = () => host.querySelector<HTMLButtonElement>('button[aria-label="Send"], button.send')!
+
+  it('goes without it, and with nothing else in it there is nothing to send', async () => {
+    const comment = vi.spyOn(api, 'comment').mockResolvedValue({ events: [] } as never)
+    await mount(<CommentBox issueKey="ACM-1" />)
+    await list('')
+    expect(button().disabled).toBe(true)
+    await list('one', 'two', '')
+    expect(button().disabled).toBe(false)
+    await send()
+    expect(comment.mock.calls.map(([, body]) => body)).toEqual(['- one\n- two'])
+  })
+})
+
 describe('a comment left half written', () => {
   const reply = { issueKey: 'ACM-1', id: 'c1', author: 'a1', text: 'Which day?' }
   const attach = () => act(async () => void host.querySelector<HTMLButtonElement>('button[aria-label="Attach file"]')!.click())

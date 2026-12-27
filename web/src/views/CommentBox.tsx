@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { altOf, takeOutFiles } from '../editor/fileUploads'
 import { COMMENT_PLACEHOLDER } from '../editor/placeholder'
 import { TableTools } from '../editor/TableTools'
-import { markdownOf, prependMarkdown, setMarkdown, useRichEditor } from '../editor/useRichEditor'
+import { markdownOf, prependMarkdown, sentMarkdown, setMarkdown, useRichEditor } from '../editor/useRichEditor'
 import { cancelUpload, discardHeld, holdFile, releaseFiles, uploadFile, useUploads } from '../replica/fileActions'
 import { fileHref, formatSize } from '../replica/files'
 import { Icon } from '../ui/icons'
@@ -60,9 +60,9 @@ export default function CommentBox({ issueKey }: { issueKey: string }) {
     content: '',
     label: 'Comment',
     placeholder: COMMENT_PLACEHOLDER,
-    onChange: (md) => {
+    onChange: (md, ed) => {
       bodyNow.current = md
-      setEmpty(!md)
+      setEmpty(!sentMarkdown(ed))
       write()
     },
     onSubmit: () => send(),
@@ -93,7 +93,7 @@ export default function CommentBox({ issueKey }: { issueKey: string }) {
       releaseFiles([...ids])
       changeHeld(heldNow.current.filter((h) => !ids.has(h.file.id)))
       takeOutFiles(editor, ids)
-      setEmpty(!bodyNow.current)
+      setEmpty(!sentMarkdown(editor))
       setGone(named.map((f) => f.name))
       write()
     }
@@ -105,7 +105,7 @@ export default function CommentBox({ issueKey }: { issueKey: string }) {
       if (!now.body) setMarkdown(editor, all.body)
       else if (all.body !== now.body) prependMarkdown(editor, back.body)
       bodyNow.current = markdownOf(editor)
-      setEmpty(!bodyNow.current)
+      setEmpty(!sentMarkdown(editor))
       if (all.reply && !replyNow.current) {
         quietReply.current = all.reply.id
         replyNow.current = all.reply
@@ -134,7 +134,7 @@ export default function CommentBox({ issueKey }: { issueKey: string }) {
 
   const send = () => {
     if (!editor || going.length) return
-    const body = markdownOf(editor)
+    const body = sentMarkdown(editor)
     if (!body) return
     // A picture still in the text goes with the comment; one taken out of the text is not wanted any more.
     const kept = held.filter((h) => !h.inline || body.includes(fileHref(h.file)))

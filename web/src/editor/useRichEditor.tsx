@@ -1,4 +1,4 @@
-import type { AnyExtension, Node as TiptapNode } from '@tiptap/core'
+import type { AnyExtension, JSONContent, Node as TiptapNode } from '@tiptap/core'
 import { EditorState } from '@tiptap/pm/state'
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditor, type Editor, type ReactNodeViewProps } from '@tiptap/react'
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
@@ -16,6 +16,7 @@ import { inlineOnly } from './paste'
 import { readMarkdown } from './readMarkdown'
 import { inCell, textPlace } from './tableEditing'
 import { closeTriggerMenu, trackTriggers } from './triggerMenu'
+import { withoutEmptyEnd } from './writeMarkdown'
 
 /** `@{id}` shows the same chip as everywhere else. */
 function MentionView({ node }: ReactNodeViewProps) {
@@ -71,10 +72,15 @@ const sources = new WeakMap<Editor, string>()
 const LEADING_BLANK_LINES = /^(?:[^\S\n]*\n)+/
 
 /** The indent of a first line is part of the text, so only empty lines are taken off the start. */
-export const markdownOf = (editor: Editor) =>
-  keepSource(sources.get(editor) ?? '', editor.getJSON(), { knownIssue: issueExists })
+const written = (editor: Editor, doc: JSONContent) =>
+  keepSource(sources.get(editor) ?? '', doc, { knownIssue: issueExists })
     .replace(LEADING_BLANK_LINES, '')
     .trimEnd()
+
+export const markdownOf = (editor: Editor) => written(editor, editor.getJSON())
+
+/** `markdownOf` for a text that is sent for good, without the empty list item the caret may be on. */
+export const sentMarkdown = (editor: Editor) => written(editor, withoutEmptyEnd(editor.getJSON()))
 
 /**
  * `undoable: false`: the text comes from elsewhere and starts a new history, so ⌘Z neither takes it
