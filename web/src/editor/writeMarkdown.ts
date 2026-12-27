@@ -3,7 +3,7 @@
  * escapes and no entities: the reader has neither. `keepSource.ts` puts the stored spelling back where nothing changed.
  */
 import type { JSONContent } from '@tiptap/core'
-import { type Align, EMPTY_ITEM, FENCE, NEST_INDENT, trimUrl } from '../ui/markdown'
+import { type Align, EMPTY_ITEM, endsTable, FENCE, MAX_CELLS, NEST_INDENT, tableAt, trimUrl } from '../ui/markdown'
 import { FILE_NODE, ISSUE_NODE, MENTION_NODE, TABLE_NODE } from './nodeNames'
 
 /** A line of the written text, and which top-level block it belongs to. `delimiter`: it is the one under a table's header. */
@@ -232,12 +232,43 @@ function siblings(nodes: JSONContent[], place: Place, apart: (prev: JSONContent 
   })
 }
 
+const isPiped = (line: string) => line.trimStart().startsWith(PIPE)
+/** A line under the table of `head` that is meant as its row: words with a pipe in them, under a table with pipes at its edges, are not. */
+const isRow = (line: string, head: string) => !endsTable(line) && isPiped(line) === isPiped(head)
+
+/**
+ * A table typed by hand is a paragraph for each line, since Enter starts one. These are the paragraphs that go right
+ * under the one before, or the empty line between them would take the table apart.
+ */
+function typedRows(nodes: JSONContent[]): Set<JSONContent> {
+  const rows = new Set<JSONContent>()
+  const tableOf = (lines: string[], at: number) => tableAt(lines, at, { cells: MAX_CELLS })
+  let above: string | undefined
+  /** The header of the table that `above` is a line of. */
+  let head: string | undefined
+  for (const node of nodes) {
+    const lines = node.type === 'paragraph' && writes(node) ? textLines(node.content) : []
+    const [first, ...more] = lines
+    if (first !== undefined && head !== undefined && isRow(first, head)) rows.add(node)
+    else if (first !== undefined && above !== undefined && tableOf([above, first], 0)) {
+      rows.add(node)
+      head = above
+    } else head = undefined
+    if (head !== undefined && !more.every((line) => isRow(line, head!))) head = undefined
+    // One with line breaks can hold a table of its own.
+    head ??= more.length ? lines.find((_, at) => tableOf(lines, at)?.end === lines.length - 1) : undefined
+    above = lines.at(-1)
+  }
+  return rows
+}
+
 export function writeLines(doc: JSONContent): Line[] {
   const nodes = (doc.content ?? []).filter(writes)
+  const rows = typedRows(doc.content ?? [])
   return nodes.flatMap((node, k) => {
     const delimiter = node.type === TABLE_NODE ? DELIMITER_LINE : -1
     const lines: Line[] = among(nodes, k, { last: true, final: true }).map((text, n) => (n === delimiter ? { text, block: k, delimiter: true } : { text, block: k }))
-    return k ? [{ text: '', block: k }, ...lines] : lines
+    return k && !rows.has(node) ? [{ text: '', block: k }, ...lines] : lines
   })
 }
 
