@@ -110,6 +110,11 @@ class MentionsLogicTest {
     }
 
     @Test
+    fun onlyTheMarksOfMarkdownAreTakenOff() {
+        assertEquals("snake_case 2 * 3 > 4, ~5 #1 # note", mentionPlainText("snake_case 2 * 3 > 4, ~5 #1\n```\n# note\n```", Replica()))
+    }
+
+    @Test
     fun aTableReadsAsTheWordsOfItsCells() {
         val body = "Projects:\n| Key | Owner |\n|:--|--:|\n| `ADA` | Ada |\n| x \\| y |  |"
         assertEquals("Projects: Key Owner ADA Ada x | y", mentionPlainText(body, Replica()))

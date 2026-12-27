@@ -186,6 +186,14 @@ class AnswerMarkdownTest {
     }
 
     @Test
+    fun `a sent answer is the words of its table or its code where it is a line`() {
+        assertEquals("Plan Price Pro 10", answerSummary(answered(CHOICE, words = "| Plan | Price |\n| --- | --- |\n| Pro | 10 |")))
+        assertEquals("# install first npm ci", answerSummary(answered(CHOICE, words = "```\n# install first\nnpm ci\n```")))
+        val words = answered(CHOICE, words = "First\nsecond\n\n- one\n  - **two**\n- [ ] three\n\n> four\n> five\n\n---\n\n- &nbsp;")
+        assertEquals("First\nsecond\none\ntwo\nthree\nfour\nfive", summarize(words, words.answer!!))
+    }
+
+    @Test
     fun `an answer written before it was Markdown keeps its words in its line`() {
         val old = answered(FREE_TEXT, values = """{"why":{"type":"free_text","text":"First a_b * c\nthen #12 at 1.5 < 2"}}""")
         assertEquals("First a_b * c\nthen #12 at 1.5 < 2", summarize(old, old.answer!!))

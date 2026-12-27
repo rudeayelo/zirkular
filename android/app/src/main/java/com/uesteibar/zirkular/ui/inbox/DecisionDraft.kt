@@ -6,7 +6,7 @@ import com.uesteibar.zirkular.api.AnswerDraft
 import com.uesteibar.zirkular.replica.AgentRequest
 import com.uesteibar.zirkular.replica.Answer
 import com.uesteibar.zirkular.ui.icons.ZkIcons
-import com.uesteibar.zirkular.ui.markdown.plainText
+import com.uesteibar.zirkular.ui.markdown.plainLines
 import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
 import java.util.Locale
@@ -186,9 +186,8 @@ fun blockSummary(b: DecisionBlock.Answer, v: BlockValue): String = when {
     else -> ""
 }
 
-/** Written Markdown in plain words, line by line, for a line that shows the first of them or clips them. */
-fun plainAnswer(markdown: String): String =
-    markdown.split('\n').map { plainText(it) }.filter { it.isNotEmpty() }.joinToString("\n")
+/** Written Markdown in plain words, for a line that shows the first of its lines or clips them. Answers have no mentions, so one keeps its id. */
+fun plainAnswer(markdown: String): String = plainLines(markdown)
 
 /** One-line summary of an answer, in plain words (for list rows, receipts, history). */
 fun summarizeValues(r: AgentRequest, values: Map<String, BlockValue>, words: String?): String {
