@@ -127,3 +127,52 @@ describe('text that was stored', () => {
     expect(saved()).toBe(`${STORED}\n\nmore`)
   })
 })
+
+const TYPED_TABLE = '| Plan | Price |\n| --- | --- |\n| Pro | 10 |'
+
+describe('a table typed by hand', () => {
+  it.each([
+    ['on its own', TYPED_TABLE, TYPED_TABLE],
+    ['between paragraphs', `Prices:\n${TYPED_TABLE}\nThat is all | for now`, `Prices:\n\n${TYPED_TABLE}\n\nThat is all | for now`],
+    ['with formatting in its cells', '| **Plan** | Price |\n| :-- | --: |\n| `a_b` | https://example.com |', '| **Plan** | Price |\n| :-- | --: |\n| `a_b` | https://example.com |'],
+    ['with no pipes at its edges', 'Plan | Price\n:-- | --:\nPro | 10', 'Plan | Price\n:-- | --:\nPro | 10'],
+    ['with only its header', '| Plan |\n| --- |', '| Plan |\n| --- |'],
+  ])('%s is written as one', (_, typed, written) => {
+    const { editor, saved } = editing()
+    type(editor, typed)
+    expect(saved()).toBe(written)
+    expect(readMarkdown(written).content!.map((node) => node.type)).toContain('table')
+  })
+
+  it('is the last line of a paragraph and what follows it', () => {
+    const { editor, saved } = editing()
+    type(editor, 'Prices:')
+    editor.commands.setHardBreak()
+    type(editor, TYPED_TABLE)
+    expect(saved()).toBe(`Prices:\n${TYPED_TABLE}`)
+  })
+
+  it.each([
+    ['lines with pipes and no line of dashes', '| a | b |\n| c | d |', '| a | b |\n\n| c | d |'],
+    ['rows that an empty line parts from their table', '| a |\n| - |\n\n| b |', '| a |\n| - |\n\n| b |'],
+    ['a line of dashes of another width', '| a | b |\n| - |', '| a | b |\n\n| - |'],
+  ])('is not made of %s', (_, typed, written) => {
+    const { editor, saved } = editing()
+    type(editor, typed)
+    expect(saved()).toBe(written)
+  })
+
+  it('goes on under a header that was stored as text', () => {
+    const { editor, saved } = editing('Prices:\n\n| Plan | Price |')
+    type(editor, '\n| --- | --- |\n| Pro | 10 |')
+    expect(saved()).toBe(`Prices:\n\n${TYPED_TABLE}`)
+  })
+
+  it('stays as it was stored, empty lines and all, when something else is written', () => {
+    const stored = '| Plan |\n\n| --- |\n\n| Pro |\n\nend'
+    const { editor, saved } = editing(stored)
+    expect(saved()).toBe(stored)
+    type(editor, 'ed')
+    expect(saved()).toBe(`${stored}ed`)
+  })
+})

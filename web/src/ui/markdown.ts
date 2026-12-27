@@ -196,7 +196,8 @@ function alignOf(cell: string): Align {
   return right ? 'right' : null
 }
 
-const endsTable = (line: string) => !line.includes('|') || line.trim().startsWith(FENCE) || BLOCK_STARTS.some((re) => re.test(line))
+/** Whether `line`, right under a table, is not one more row of it. */
+export const endsTable = (line: string) => !line.includes('|') || line.trim().startsWith(FENCE) || BLOCK_STARTS.some((re) => re.test(line))
 
 // A bigger table is left as text: padding its rows would build far more cells than were written. The tables
 // of one text share the cells, since a reader builds them all at once.
