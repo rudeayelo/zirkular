@@ -276,3 +276,18 @@ export const writeMarkdown = (doc: JSONContent): string =>
   writeLines(doc)
     .map((line) => line.text)
     .join('\n')
+
+const HOLDERS = new Set([...LIST_TYPES, 'listItem', 'taskItem', 'blockquote'])
+const isBlank = (node: JSONContent) => node.type === 'paragraph' && (node.content ?? []).every((n) => n.type === 'hardBreak' || (n.type === 'text' && !n.text!.trim()))
+
+/** The document without what it ends in that says nothing: the empty item that Enter leaves under a list is not part of what was written. */
+export function withoutEmptyEnd(doc: JSONContent): JSONContent {
+  const content = [...(doc.content ?? [])]
+  for (let last = content.pop(); last; last = content.pop()) {
+    const kept = HOLDERS.has(last.type!) ? withoutEmptyEnd(last) : last
+    if (isBlank(kept) || (HOLDERS.has(kept.type!) && !kept.content!.length)) continue
+    content.push(kept)
+    break
+  }
+  return { ...doc, content }
+}

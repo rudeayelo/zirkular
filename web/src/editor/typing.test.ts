@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { descriptionExtensions } from './extensions'
 import { keepSource } from './keepSource'
 import { readMarkdown } from './readMarkdown'
+import { withoutEmptyEnd } from './writeMarkdown'
 
 const open: Editor[] = []
 afterEach(() => {
@@ -174,5 +175,25 @@ describe('a table typed by hand', () => {
     expect(saved()).toBe(stored)
     type(editor, 'ed')
     expect(saved()).toBe(`${stored}ed`)
+  })
+})
+
+describe('a text that is sent', () => {
+  it.each([
+    ['an empty item at its end', '- one\ntwo\n', '- one\n- two'],
+    ['an empty task', '- [ ] one\n', '- [ ] one'],
+    ['a list that holds nothing', 'Yes.\n- ', 'Yes.'],
+  ])('leaves out %s', (_, typed, written) => {
+    const { editor } = editing()
+    type(editor, typed)
+    expect(keepSource('', withoutEmptyEnd(editor.getJSON()))).toBe(written)
+  })
+
+  it.each([
+    ['nested items', '- one\n  - &nbsp;', '- one'],
+    ['an item over a full one', '- one\n- &nbsp;\n  - two', '- one\n- &nbsp;\n  - two'],
+    ['an item between others', '- one\n- \n- two', '- one\n- \n- two'],
+  ])('reads %s from the end', (_, read, written) => {
+    expect(keepSource('', withoutEmptyEnd(readMarkdown(read)))).toBe(written)
   })
 })

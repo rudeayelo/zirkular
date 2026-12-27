@@ -161,6 +161,14 @@ describe('an answer written in the editor', () => {
     expect(sent[0]).toEqual({ values: { why: { type: 'free_text', text: 'Use **Postgres** for *now*\n\n- one\n- two\n\n`ok`' } } })
   })
 
+  it('is sent without the empty item the caret is left on', async () => {
+    await mount('text')
+    await focusEditor()
+    await type('- one\ntwo\n')
+    await press('Enter', { metaKey: true })
+    expect(sent).toEqual([{ values: { why: { type: 'free_text', text: '- one\n- two' } } }])
+  })
+
   it('opens no menu on @, and takes no request key while it has the caret', async () => {
     await mount('pick')
     await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true })))

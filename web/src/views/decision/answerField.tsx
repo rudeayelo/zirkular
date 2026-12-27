@@ -1,6 +1,6 @@
 import { EditorContent, type Editor } from '@tiptap/react'
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { markdownOf, setMarkdown, useRichEditor } from '../../editor/useRichEditor'
+import { sentMarkdown, setMarkdown, useRichEditor } from '../../editor/useRichEditor'
 
 /** What W puts the caret in. */
 export type Focusable = { focus: () => void }
@@ -14,7 +14,7 @@ export function writtenMarkdown(editor: Editor): string {
     if (words) return false
     if (node.isText ? node.text?.trim() : node.isInline && node.isLeaf && node.type.name !== LINE_BREAK) words = true
   })
-  return words ? markdownOf(editor) : ''
+  return words ? sentMarkdown(editor) : ''
 }
 
 /**
