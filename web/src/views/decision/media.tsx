@@ -249,7 +249,7 @@ export function Viewer({ items, index, onIndex, onClose, dock, chosen }: { items
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
-      if (/^(input|textarea)$/i.test(t.tagName)) return
+      if (/^(input|textarea)$/i.test(t.tagName) || t.isContentEditable) return
       const { index: i, onIndex: go, onClose: close, n } = ref.current
       if (e.key === 'Escape') {
         e.stopPropagation()
