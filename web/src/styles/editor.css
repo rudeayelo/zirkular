@@ -27,6 +27,7 @@
 /* A line to press under a table that ends the text. */
 :is(.ed-desc,.ed-comment) .ProseMirror:has(> .md-table:last-child){padding-bottom:1.65em}
 .tbl-tools{position:fixed;z-index:44;display:flex;flex-direction:column;gap:1px;padding:3px;background:#fff;border:1px solid var(--line2);border-radius:8px;box-shadow:0 8px 24px -6px rgba(24,24,27,.16);animation:edin .14s var(--ease)}
+.rq-viewer~.tbl-tools{z-index:80}
 .tbl-tools[hidden]{display:none}
 .tbl-tools[data-across]{flex-flow:row wrap;max-width:calc(100vw - 16px)}
 .tbl-tools button{height:24px;padding:0 8px;border:0;border-radius:5px;background:none;font:12.5px var(--font);color:var(--t2);text-align:left;white-space:nowrap;cursor:pointer}

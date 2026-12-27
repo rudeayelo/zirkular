@@ -1,5 +1,6 @@
 import { EditorContent, type Editor } from '@tiptap/react'
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { TableTools } from '../../editor/TableTools'
 import { sentMarkdown, setMarkdown, useRichEditor } from '../../editor/useRichEditor'
 
 /** What W puts the caret in. */
@@ -54,10 +55,16 @@ export function AnswerField({
     shown.current = value
     setMarkdown(editor, value, { undoable: false })
   }, [editor, value])
+  // On every render: two fields share the ref while the viewer is open, and the one that stays takes it back.
   useLayoutEffect(() => {
     if (!focusRef) return
     focusRef.current = editor ? { focus: () => editor.commands.focus('end') } : null
     return () => void (focusRef.current = null)
-  }, [editor, focusRef])
-  return <EditorContent editor={editor} className={'rq-field ed-comment ed-answer' + (big ? ' big' : '')} />
+  })
+  return (
+    <>
+      <EditorContent editor={editor} className={'rq-field ed-comment ed-answer' + (big ? ' big' : '')} />
+      <TableTools editor={editor} />
+    </>
+  )
 }
