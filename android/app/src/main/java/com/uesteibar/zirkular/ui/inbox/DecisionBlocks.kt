@@ -494,34 +494,56 @@ fun AnswerControlsColumn(
                     )
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AnswerEditorField(
-                        id = "${request.id}/words",
-                        value = draft.words,
-                        onChange = { onDraftChange(draft.copy(words = it)) },
-                        onWriting = onWriting,
-                        placeholder = if (decision != null) {
-                            "A note for $agentShort…"
-                        } else {
-                            "Tell $agentShort in your own words…"
-                        },
-                        enabled = enabled,
-                        minHeight = 72.dp,
-                        replica = replica,
-                        credentials = credentials,
-                    )
-                    ZkText(
-                        when {
-                            decision != null -> "Goes with your decision."
-                            hasWords -> "Your words replace the choices above."
-                            else -> "Instead of the choices above, if none fits."
-                        },
-                        style = Zk.type.caption,
-                        color = c.t3,
-                    )
-                }
+                OwnWordsField(
+                    id = "${request.id}/words",
+                    words = draft.words,
+                    asNote = decision != null,
+                    agentShort = agentShort,
+                    enabled = enabled,
+                    replica = replica,
+                    credentials = credentials,
+                    onChange = { onDraftChange(draft.copy(words = it)) },
+                    onWriting = onWriting,
+                )
             }
         }
+    }
+}
+
+/** The field for the human's own words, and what they do: go with a decision [asNote], or replace the choices. */
+@Composable
+private fun OwnWordsField(
+    id: String,
+    words: String,
+    asNote: Boolean,
+    agentShort: String,
+    enabled: Boolean,
+    replica: Replica,
+    credentials: Credentials?,
+    onChange: (String) -> Unit,
+    onWriting: (EditorState?) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AnswerEditorField(
+            id = id,
+            value = words,
+            onChange = onChange,
+            onWriting = onWriting,
+            placeholder = if (asNote) "A note for $agentShort…" else "Tell $agentShort in your own words…",
+            enabled = enabled,
+            minHeight = 72.dp,
+            replica = replica,
+            credentials = credentials,
+        )
+        ZkText(
+            when {
+                asNote -> "Goes with your decision."
+                words.isNotBlank() -> "Your words replace the choices above."
+                else -> "Instead of the choices above, if none fits."
+            },
+            style = Zk.type.caption,
+            color = Zk.colors.t3,
+        )
     }
 }
 
@@ -1775,37 +1797,7 @@ fun AnsweredRequestView(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     blocks.forEach { b ->
                         val v = values[b.id] ?: return@forEach
-                        val approved = when (v) {
-                            is BlockValue.Approval -> v.approved
-                            is BlockValue.Draft -> v.approved
-                            else -> true
-                        }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(c.wash)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            ZkIcon(if (approved) ZkIcons.Check else ZkIcons.X, Modifier.padding(top = 2.dp), tint = c.t1, size = 16.dp)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (b !is DecisionBlock.Approval && b !is DecisionBlock.Draft && !b.label.isNullOrEmpty()) {
-                                    ZkText(b.label!!, style = Zk.type.caption, color = c.t3)
-                                }
-                                if (v is BlockValue.FreeText) {
-                                    Markdown(v.text, replica, credentials, links, style = Zk.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, color = c.t1))
-                                } else {
-                                    ZkText(
-                                        blockSummary(b, v),
-                                        style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                        color = c.t1,
-                                        maxLines = 8,
-                                    )
-                                }
-                            }
-                        }
+                        BlockAnswerCard(b, v, replica, credentials, links)
 
                         if (b is DecisionBlock.Draft && v is BlockValue.Draft && v.approved) {
                             val finalText = v.text ?: b.text
@@ -1928,6 +1920,43 @@ fun AnsweredRequestView(
                 }
             } else {
                 ZkText("On its way…", Modifier.padding(top = 4.dp, start = 4.dp), style = Zk.type.secondary, color = c.t4)
+            }
+        }
+    }
+}
+
+/** What was decided for one block: words read as the Markdown they are, anything else in bold on a few lines. */
+@Composable
+private fun BlockAnswerCard(b: DecisionBlock.Answer, v: BlockValue, replica: Replica, credentials: Credentials?, links: MarkdownLinks) {
+    val c = Zk.colors
+    val approved = when (v) {
+        is BlockValue.Approval -> v.approved
+        is BlockValue.Draft -> v.approved
+        else -> true
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.wash)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ZkIcon(if (approved) ZkIcons.Check else ZkIcons.X, Modifier.padding(top = 2.dp), tint = c.t1, size = 16.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (b !is DecisionBlock.Approval && b !is DecisionBlock.Draft && !b.label.isNullOrEmpty()) {
+                ZkText(b.label!!, style = Zk.type.caption, color = c.t3)
+            }
+            if (v is BlockValue.FreeText) {
+                Markdown(v.text, replica, credentials, links, style = Zk.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, color = c.t1))
+            } else {
+                ZkText(
+                    blockSummary(b, v),
+                    style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                    color = c.t1,
+                    maxLines = 8,
+                )
             }
         }
     }
