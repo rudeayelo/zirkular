@@ -119,7 +119,7 @@ class CommentBox(scope: CoroutineScope, private val receipts: SentDrafts, privat
     val attaching = mutableStateListOf<AttachingFile>()
 
     /** The server refuses a comment with no text, whatever its files. */
-    val canSend: Boolean get() = !editor.isEmpty && !editor.isUploading && attaching.isEmpty()
+    val canSend: Boolean get() = editor.sentMarkdown.isNotBlank() && !editor.isUploading && attaching.isEmpty()
 
     /** Its page is gone for good. */
     var left = false
@@ -213,7 +213,7 @@ class CommentBox(scope: CoroutineScope, private val receipts: SentDrafts, privat
 
     /** Takes what the bar holds to send it, and leaves the bar empty. [sent] gets the result back. */
     fun sending(): SavedComment {
-        val bar = snapshot()
+        val bar = snapshot().copy(text = editor.sentMarkdown)
         val out = bar.copy(order = ++sends, send = bar.sendAs())
         sentAs = null
         going += out

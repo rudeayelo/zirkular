@@ -34,7 +34,7 @@ private val NO_LINKS = MarkdownLinks({}, {}, {}, {}, {}, {})
 
 /** The Markdown of what is written, or nothing: an emptied list would otherwise go as its bare marker. */
 fun writtenMarkdown(editor: EditorState): String =
-    if (editor.doc.blocks.any { it.table != null || (it.kind != BlockKind.Rule && it.text.isNotBlank()) }) editor.markdown else ""
+    if (editor.doc.blocks.any { it.table != null || (it.kind != BlockKind.Rule && it.text.isNotBlank()) }) editor.sentMarkdown else ""
 
 /**
  * An answer written in the app's editor, inside the box of a field: Markdown in, Markdown out, with no `@` list

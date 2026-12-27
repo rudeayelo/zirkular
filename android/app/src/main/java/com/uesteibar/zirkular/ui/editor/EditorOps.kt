@@ -102,7 +102,8 @@ object EditorOps {
         val with = listOfNotNull(head) + inside + listOfNotNull(tail)
         val next = doc.copy(blocks = replaced(doc, i, with).resetGap(first, end, i + with.size))
         fun EditorDoc.tables() = blocks.mapNotNull { b -> b.table?.cells?.map { cellLine(it.text) } }
-        if (EditorDoc.parse(next.toMarkdown()).tables() != next.tables()) return null
+        // Lines typed as a table are read as one too, beside those of the document.
+        if (!EditorDoc.parse(next.toMarkdown()).tables().containsAll(next.tables())) return null
         val cell = last.table?.cells?.last()
         return if (tail != null) Edit(next, end, 0) else Edit(next, end - 1, (cell ?: last).text.length, cell?.id)
     }

@@ -71,6 +71,9 @@ class EditorState(initial: String, private val scope: CoroutineScope) {
     val isFocused: Boolean get() = focusedId != null
     val isUploading: Boolean get() = uploads.isNotEmpty()
     val markdown: String get() = doc.toMarkdown()
+
+    /** [markdown] for a text that is sent for good, without the empty list item the caret may be on. */
+    val sentMarkdown: String get() = doc.withoutEmptyEnd().toMarkdown()
     val isEmpty: Boolean get() = doc.blocks.all { it.isBlankParagraph || (it.kind == BlockKind.Paragraph && it.text.isBlank()) }
 
     fun field(block: EditorBlock): TextFieldState =
