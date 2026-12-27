@@ -292,6 +292,13 @@ describe('an answer that was sent', () => {
     expect(answerSummary(r)).toBe('Neither: use duck_db')
   })
 
+  it('is the words of its table or its code where it is a line', () => {
+    const table = answered('text', { values: { why: { type: 'free_text', text: '| Plan | Price |\n| --- | --- |\n| Pro | 10 |' } } })
+    expect(answerSummary(table)).toBe('Plan Price Pro 10')
+    const code = answered('pick', { words: '```\n# install first\nnpm ci\n```' })
+    expect(answerSummary(code)).toBe('# install first npm ci')
+  })
+
   it('keeps the line breaks of an answer written before it was Markdown', async () => {
     const r = answered('text', { values: { why: { type: 'free_text', text: 'First line\nsecond line, a_b * c' } } })
     expect(await markup(<AnsweredView r={r} a={r.answer!} />)).toContain('First line<br>second line, a_b * c')

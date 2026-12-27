@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { plainText } from './plainText'
+import { plainLines, plainText } from './plainText'
 
 const names: Record<string, string> = { m_1: 'Tenex', p_1: 'Zirkular' }
 
@@ -18,5 +18,16 @@ describe('plainText of a table', () => {
   it('reads the words of the cells, without pipes or dashes', () => {
     const body = 'Projects:\n| Key | Owner |\n|:--|--:|\n| `ADA` | @{m_1} |\n| x \\| y |  |'
     expect(plainText(body, (id) => names[id])).toBe('Projects: Key Owner ADA @Tenex x | y')
+  })
+})
+
+describe('plainLines', () => {
+  it.each([
+    ['a table on one line, with the words of its cells', 'Prices:\n\n| Plan | Price |\n| --- | --- |\n| Pro | 10 |\n\nok', 'Prices:\nPlan Price Pro 10\nok'],
+    ['code on one line, with all its characters', '```sh\n# install first\n- x\n```', '# install first - x'],
+    ['each line of a paragraph and each item, nested ones too', 'First\nsecond\n\n- one\n  - **two**\n- [ ] three\n\n> four\n> five', 'First\nsecond\none\ntwo\nthree\nfour\nfive'],
+    ['nothing of a divider or an empty item', 'a\n\n---\n\n- &nbsp;\n- b', 'a\nb'],
+  ])('reads %s', (_, body, lines) => {
+    expect(plainLines(body, () => undefined)).toBe(lines)
   })
 })

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import type { AgentRequest, Answer, AnswerBlock, AnswerDraft, BlockValue, ChoiceOption } from '../../replica/types'
 import { useReplica } from '../../replica/store'
-import { plainText } from '../../ui/plainText'
+import { plainLines } from '../../ui/plainText'
 import { answerBlocks, approvalOf } from './blocks'
 import { changeCount } from './diff'
 
@@ -164,15 +164,11 @@ export function blockSummary(b: AnswerBlock, v: BlockValue): string {
   return ''
 }
 
-/** Written Markdown in plain words, line by line, for a line that shows the first of them or clips them. */
+/** Written Markdown in plain words, for a line that shows the first of its lines or clips them. */
 export function plainAnswer(markdown: string): string {
   const { members, projects } = useReplica.getState().view
   const nameOf = (id: string) => members[id]?.short ?? projects[id]?.name
-  return markdown
-    .split('\n')
-    .map((line) => plainText(line, nameOf))
-    .filter(Boolean)
-    .join('\n')
+  return plainLines(markdown, nameOf)
 }
 
 /** The answer in one line, in plain words: for the inbox, the toast and the issue history. */
