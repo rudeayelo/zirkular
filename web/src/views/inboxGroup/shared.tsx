@@ -11,6 +11,7 @@ import { showUndo } from '../../ui/toast'
 import { keyGuard } from '../keyGuard'
 import type { SentAnswer } from '../inboxReceipt'
 import { answeredCount, askers, type InboxEntry } from '../requestGroups'
+import { typing } from '../decision/flow'
 import { sendAnswer } from '../decision/send'
 import { appName } from '../decision/kind'
 import { AppLogo } from '../decision/parts'
@@ -227,7 +228,6 @@ export function useAnswers(rs: AgentRequest[]) {
   return { send, undo, undoable, accept, sentInVisit }
 }
 
-const TYPING = /^(input|textarea|select)$/i
 const CLICKABLE = /^(button|a)$/i
 /** A focused button or link keeps its Enter, except the row of the group being read: the list keeps focus after a click. */
 const ownsEnter = (t: HTMLElement) => CLICKABLE.test(t.tagName) && !t.matches('.ib-item.on')
@@ -252,7 +252,7 @@ export function useGroupKeys(h: KeyHandlers) {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
       const t = e.target as HTMLElement
-      if (TYPING.test(t.tagName) || t.isContentEditable) return
+      if (typing(t)) return
       const k = e.key.toLowerCase()
       const move = k === 'arrowdown' || k === 'j' ? 1 : k === 'arrowup' || k === 'k' ? -1 : 0
       if (move) {

@@ -36,31 +36,34 @@ function Decided({ approved, children }: { approved: boolean; children: React.Re
   )
 }
 
+/** What was decided about a draft, with its changes when it was approved with some. */
+function DraftAnswer({ b, v }: { b: Extract<AnswerBlock, { type: 'draft' }>; v: Extract<BlockValue, { type: 'draft' }> }) {
+  const after = v.text ?? b.text
+  const n = changeCount(b.text, after)
+  return (
+    <div className="rq-ans-block">
+      <Decided approved={v.approved}>{!v.approved ? 'Rejected' : n ? `Approved with ${plural(n, 'change')}` : 'Approved as written'}</Decided>
+      {v.approved && n > 0 && (
+        <div className="rq-doc diff">
+          <div className="rq-doc-head">
+            <Icon name={DRAFT_ICON(b)} size="sm" />
+            <span className="rq-doc-label">{DRAFT_LABEL(b)}</span>
+            <span className="sp" />
+            <span className="rq-legend">
+              <ins>added</ins> <del>removed</del>
+            </span>
+          </div>
+          <DiffView before={b.text} after={after} />
+        </div>
+      )}
+      {v.note && <Note text={v.note} />}
+    </div>
+  )
+}
+
 /** One block's answer, shown in full: the design picked, the draft with its changes. */
 function BlockAnswer({ b, v }: { b: AnswerBlock; v: BlockValue }) {
-  if (v.type === 'draft' && b.type === 'draft') {
-    const after = v.text ?? b.text
-    const n = changeCount(b.text, after)
-    return (
-      <div className="rq-ans-block">
-        <Decided approved={v.approved}>{!v.approved ? 'Rejected' : n ? `Approved with ${plural(n, 'change')}` : 'Approved as written'}</Decided>
-        {v.approved && n > 0 && (
-          <div className="rq-doc diff">
-            <div className="rq-doc-head">
-              <Icon name={DRAFT_ICON(b)} size="sm" />
-              <span className="rq-doc-label">{DRAFT_LABEL(b)}</span>
-              <span className="sp" />
-              <span className="rq-legend">
-                <ins>added</ins> <del>removed</del>
-              </span>
-            </div>
-            <DiffView before={b.text} after={after} />
-          </div>
-        )}
-        {v.note && <Note text={v.note} />}
-      </div>
-    )
-  }
+  if (v.type === 'draft' && b.type === 'draft') return <DraftAnswer b={b} v={v} />
   if (v.type === 'approval')
     return (
       <div className="rq-ans-block">

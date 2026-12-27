@@ -142,20 +142,9 @@ data class EditorDoc(val blocks: List<EditorBlock> = emptyList(), val trail: Str
         var head: String? = null
         for (b in blocks) {
             val lines = if (b.kind == BlockKind.Paragraph && b.text.isNotBlank()) b.text.lines() else emptyList()
-            val apart = b.gap != null && b.gap.count { it == '\n' } > 1
-            val first = lines.firstOrNull()?.takeUnless { apart }
-            val table = head
-            val header = above
-            head = when {
-                first == null -> null
-                table != null && isRow(first, table) -> table
-                header != null && tableAt(listOf(header, first), 0) != null -> header
-                else -> null
-            }
-            if (head != null) add(b.id)
-            head = head?.takeIf { lines.drop(1).all { line -> isRow(line, it) } }
-                // One with line breaks can hold a table of its own.
-                ?: lines.takeIf { it.size > 1 }?.let { all -> all.filterIndexed { at, _ -> tableAt(all, at)?.end == all.lastIndex }.firstOrNull() }
+            val joined = lines.firstOrNull()?.takeUnless { hasEmptyLine(b.gap.orEmpty()) }?.let { headOver(it, above, head) }
+            if (joined != null) add(b.id)
+            head = joined?.takeIf { lines.drop(1).all { line -> isRow(line, it) } } ?: headOfLastTable(lines)
             above = lines.lastOrNull()
         }
     }
@@ -167,7 +156,7 @@ data class EditorDoc(val blocks: List<EditorBlock> = emptyList(), val trail: Str
 
     /** Whether [text], one line under [above], would be read as a row of it, or the two as one table. */
     private fun joins(before: EditorBlock, above: String, gap: String, block: EditorBlock, text: String): Boolean {
-        if (gap.count { it == '\n' } > 1) return false
+        if (hasEmptyLine(gap)) return false
         val first = text.lineSequence().first()
         if (before.kind == BlockKind.Table) return !endsTable(first)
         // As written, the line above may belong to a list item: then it is no header, and nothing is added.
@@ -306,6 +295,16 @@ private fun isPiped(line: String) = line.trimStart().startsWith('|')
 
 /** A line under the table of [head] that is meant as its row: words with a pipe in them, under a table with pipes at its edges, are not. */
 private fun isRow(line: String, head: String): Boolean = !endsTable(line) && isPiped(line) == isPiped(head)
+
+private fun hasEmptyLine(gap: String) = gap.count { it == '\n' } > 1
+
+/** The header of the table [line] belongs to when it goes right under [above], a line of the table of [head] if there is one. */
+private fun headOver(line: String, above: String?, head: String?): String? =
+    head?.takeIf { isRow(line, it) } ?: above?.takeIf { tableAt(listOf(it, line), 0) != null }
+
+/** The header of the table that [lines], those of one paragraph with line breaks, end in. */
+private fun headOfLastTable(lines: List<String>): String? =
+    lines.filterIndexed { at, _ -> tableAt(lines, at)?.end == lines.lastIndex }.firstOrNull()
 
 /** The line without up to [width] of its leading whitespace. */
 private fun String.dropIndent(width: Int): String = drop(minOf(width, takeWhile { it.isWhitespace() }.length))

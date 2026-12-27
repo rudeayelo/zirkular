@@ -6,6 +6,7 @@ import { Icon } from '../../ui/icons'
 import { Rich } from '../../ui/rich'
 import { isMobile } from '../../ui/state'
 import { useDemoUrl } from './demoUrl'
+import { typing } from './flow'
 import type { Media } from './kind'
 import { FIT, panBy, toggleZoom, zoomAt, type Box, type View } from './zoom'
 
@@ -248,8 +249,7 @@ export function Viewer({ items, index, onIndex, onClose, dock, chosen }: { items
   useEffect(() => setTouch('try'), [index])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement
-      if (/^(input|textarea)$/i.test(t.tagName) || t.isContentEditable) return
+      if (typing(e.target)) return
       const { index: i, onIndex: go, onClose: close, n } = ref.current
       if (e.key === 'Escape') {
         e.stopPropagation()
