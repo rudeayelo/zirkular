@@ -116,15 +116,48 @@ data class EditorDoc(val blocks: List<EditorBlock> = emptyList(), val trail: Str
         var above = ""
         val written = blocks.filterNot { it.isBlankParagraph }
         val depths = depthsOf(written)
+        val rows = typedRows()
         written.forEachIndexed { i, b ->
             val text = b.source ?: b.canonical(if (b.kind == BlockKind.Numbered) numberOf(written, i, depths) else 1, needsMark(written, i, depths))
-            val gap = b.gap ?: before?.let { usualGap(it, b) }.orEmpty()
+            val gap = b.gap ?: before?.let { if (b.id in rows) LINE_GAP else usualGap(it, b) }.orEmpty()
             out.append(if (before != null && joins(before, above, gap, b, text)) BLOCK_GAP else gap)
             out.append(text)
             before = b
             above = text
         }
         return out.append(trail).toString()
+    }
+
+    /** The document without what it ends in that says nothing: the empty item that Enter leaves under a list is not part of what was written. */
+    internal fun withoutEmptyEnd(): EditorDoc =
+        copy(blocks = blocks.dropLastWhile { (it.kind == BlockKind.Paragraph || it.kind in RUN_KINDS) && it.text.isBlank() })
+
+    /**
+     * A table typed by hand is a paragraph for each line, since Enter starts one. These are the ids of the paragraphs that
+     * go right under the one before, or the empty line between them would take the table apart. The web's `typedRows`.
+     */
+    private fun typedRows(): Set<Long> = buildSet {
+        var above: String? = null
+        // The header of the table that `above` is a line of.
+        var head: String? = null
+        for (b in blocks) {
+            val lines = if (b.kind == BlockKind.Paragraph && b.text.isNotBlank()) b.text.lines() else emptyList()
+            val apart = b.gap != null && b.gap.count { it == '\n' } > 1
+            val first = lines.firstOrNull()?.takeUnless { apart }
+            val table = head
+            val header = above
+            head = when {
+                first == null -> null
+                table != null && isRow(first, table) -> table
+                header != null && tableAt(listOf(header, first), 0) != null -> header
+                else -> null
+            }
+            if (head != null) add(b.id)
+            head = head?.takeIf { lines.drop(1).all { line -> isRow(line, it) } }
+                // One with line breaks can hold a table of its own.
+                ?: lines.takeIf { it.size > 1 }?.let { all -> all.filterIndexed { at, _ -> tableAt(all, at)?.end == all.lastIndex }.firstOrNull() }
+            above = lines.lastOrNull()
+        }
     }
 
     /** The document with nothing kept as it was written: the same for two that say the same. */
@@ -268,6 +301,11 @@ data class EditorDoc(val blocks: List<EditorBlock> = emptyList(), val trail: Str
 
     private class Found(val from: Int, val to: Int, val block: EditorBlock)
 }
+
+private fun isPiped(line: String) = line.trimStart().startsWith('|')
+
+/** A line under the table of [head] that is meant as its row: words with a pipe in them, under a table with pipes at its edges, are not. */
+private fun isRow(line: String, head: String): Boolean = !endsTable(line) && isPiped(line) == isPiped(head)
 
 /** The line without up to [width] of its leading whitespace. */
 private fun String.dropIndent(width: Int): String = drop(minOf(width, takeWhile { it.isWhitespace() }.length))

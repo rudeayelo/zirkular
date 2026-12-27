@@ -5,9 +5,15 @@ package com.uesteibar.zirkular.ui.inbox
 import androidx.compose.ui.text.TextRange
 import com.uesteibar.zirkular.replica.AgentRequest
 import com.uesteibar.zirkular.replica.Answer
+import com.uesteibar.zirkular.replica.ReplicaKey
+import com.uesteibar.zirkular.ui.drafts.CommentBox
+import com.uesteibar.zirkular.ui.drafts.DraftStore
+import com.uesteibar.zirkular.ui.drafts.MapDisk
+import com.uesteibar.zirkular.ui.drafts.SentDrafts
 import com.uesteibar.zirkular.ui.editor.BlockInput
 import com.uesteibar.zirkular.ui.editor.EditorState
 import com.uesteibar.zirkular.ui.editor.LEAD
+import com.uesteibar.zirkular.ui.editor.typed
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -40,8 +46,9 @@ private fun answered(r: AgentRequest, values: String? = null, words: String? = n
     r.copy(answer = Answer(values = values?.let { Json.parseToJsonElement(it).jsonObject }, words = words, at = 2_000L, by = "ada"))
 
 /** An answer's editor with the caret in its one field, as a tap on the field leaves it. */
-private fun answerEditor(scope: TestScope): EditorState {
-    val editor = EditorState("", scope)
+private fun answerEditor(scope: TestScope): EditorState = tapped(EditorState("", scope))
+
+private fun tapped(editor: EditorState): EditorState {
     val block = editor.doc.blocks.single()
     editor.field(block)
     editor.focusChanged(block.id, true)
@@ -67,12 +74,20 @@ private fun TestScope.type(editor: EditorState, text: String, paste: Boolean = f
 /** What the screen does with a focus request: the field asked for takes the caret. */
 private fun settle(editor: EditorState) {
     val request = editor.focusRequest ?: return
-    val next = editor.doc.blocks.first { it.id == request.blockId }
+    val next = editor.doc.typed(request.blockId)!!
     editor.field(next)
     editor.focusedId?.takeIf { it != next.id }?.let { editor.focusChanged(it, false) }
     editor.focusChanged(next.id, true)
     editor.field(next).edit { selection = TextRange(LEAD.length + request.caret) }
     editor.clearFocusRequest(request)
+}
+
+/** What reaches the agent when [text] is typed as an answer, and as a comment. */
+private fun TestScope.typed(text: String): Pair<String, String> {
+    val answer = answerEditor(this).also { type(it, text) }
+    val comment = CommentBox(this, SentDrafts({ "" }, {}), DraftStore(MapDisk()).slot(ReplicaKey("https://zk.test", "ada", "acme"), "ZIR-1"))
+    type(tapped(comment.editor), text)
+    return writtenMarkdown(answer).trim() to comment.sending().text.trim()
 }
 
 /** What goes to the server for a free-text request answered with [text]. */
@@ -98,6 +113,50 @@ class AnswerMarkdownTest {
         val editor = answerEditor(this)
         type(editor, "Use **Postgres** for *now*\n- one\ntwo\n\n`ok`")
         assertEquals("Use **Postgres** for *now*\n\n- one\n- two\n\n`ok`", writtenMarkdown(editor))
+    }
+
+    @Test
+    fun `arithmetic, globs, names and files are sent as typed`() = runTest {
+        val text = "2 * 3 * 4, *args and **kwargs in __init__.py\nsee README.md and *.ts,*.tsx now"
+        val expected = text.replace("\n", "\n\n")
+        assertEquals(expected to expected, typed(text))
+    }
+
+    @Test
+    fun `a table typed by hand is sent as one`() = runTest {
+        val table = "| Plan | Price |\n| --- | --- |\n| Pro | 10 |"
+        assertEquals(table to table, typed(table))
+        val among = "Prices:\n\n$table\n\nThat is all | for now"
+        assertEquals(among to among, typed("Prices:\n$table\nThat is all | for now"))
+        val bare = "Plan | Price\n:-- | --:\nPro | 10"
+        assertEquals(bare to bare, typed(bare))
+    }
+
+    @Test
+    fun `a table is still pasted as one under a table typed by hand`() = runTest {
+        val typed = "| a |\n| - |\n| 1 |"
+        val pasted = "| b |\n| - |\n| 2 |"
+        val editor = answerEditor(this)
+        type(editor, "$typed\n\n")
+        type(editor, pasted, paste = true)
+        assertEquals(listOf("b", "2"), editor.doc.blocks.firstNotNullOf { it.table }.cells.map { it.text })
+        assertEquals("$typed\n\n$pasted", writtenMarkdown(editor))
+    }
+
+    @Test
+    fun `lines with pipes that make no table, and rows an empty line parts from it, stay apart`() = runTest {
+        val lines = "| a | b |\n\n| c | d |"
+        assertEquals(lines to lines, typed("| a | b |\n| c | d |"))
+        val parted = "| a |\n| - |\n\n| b |"
+        assertEquals(parted to parted, typed(parted))
+    }
+
+    @Test
+    fun `an empty item at the end of a list is not sent`() = runTest {
+        assertEquals("- one\n- two" to "- one\n- two", typed("- one\ntwo\n"))
+        assertEquals("- [ ] one" to "- [ ] one", typed("- [ ] one\n"))
+        assertEquals("> one" to "> one", typed("> one\n"))
+        assertEquals("Yes." to "Yes.", typed("Yes.\n- "))
     }
 
     @Test

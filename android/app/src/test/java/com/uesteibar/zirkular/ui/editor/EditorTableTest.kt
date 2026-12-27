@@ -163,4 +163,10 @@ class EditorTableTest {
         val dashes = "| - | - |\n| - | - |\n| 1 | 2 |"
         assertEquals("x | y\n\n$dashes", edited("above\n$dashes", "above", "x | y"))
     }
+
+    @Test
+    fun `lines stored with an empty line between them stay so when something else is written`() {
+        val stored = "| Plan |\n\n| --- |\n\n| Pro |\n\nend"
+        assertEquals("| Plan |\n\n| --- |\n\n| Pro |\n\nended", edited(stored, "end", "ended"))
+    }
 }
