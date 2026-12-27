@@ -62,13 +62,9 @@ fun EditorBar(
     modifier: Modifier = Modifier,
     visible: Boolean = editor?.isFocused == true,
 ) {
-    val offered = remember(toaster) { mutableListOf<String>() }
-    // Once the page is gone its text may change elsewhere, and an Undo would write the old one over it.
-    DisposableEffect(toaster) { onDispose { offered.forEach(toaster::dismiss) } }
+    val offerUndo = undoOffers(toaster)
     if (editor == null || !visible) return
-    val c = Zk.colors
-    Column(modifier.fillMaxWidth().background(c.bg)) {
-        Box(Modifier.fillMaxWidth().size(0.5.dp).background(c.line))
+    BarSurface(modifier) {
         val active = editor.trigger
         when (active?.trigger?.kind) {
             TriggerKind.Mention -> MentionList(editor, replica, active.trigger.query)
@@ -76,14 +72,38 @@ fun EditorBar(
             null -> Unit
         }
         if (editor.isInTable) {
-            TableRow(editor) { message, undo ->
-                val key = DELETED_TOAST + nextBlockId()
-                offered += key
-                toaster.showAction(message, UNDO, key, undo)
-            }
+            TableRow(editor, offerUndo)
         } else {
             FormatRow(editor, onPicture)
         }
+    }
+}
+
+/** Only the table's actions of [EditorBar], for an editor with no formatting row: they show while the caret is in a cell. */
+@Composable
+fun TableBar(editor: EditorState?, toaster: Toaster, modifier: Modifier = Modifier) {
+    val offerUndo = undoOffers(toaster)
+    if (editor?.isInTable == true) BarSurface(modifier) { TableRow(editor, offerUndo) }
+}
+
+@Composable
+private fun BarSurface(modifier: Modifier, content: @Composable () -> Unit) {
+    val c = Zk.colors
+    Column(modifier.fillMaxWidth().background(c.bg)) {
+        Box(Modifier.fillMaxWidth().size(0.5.dp).background(c.line))
+        content()
+    }
+}
+
+/** Offers Undo for a deleted row or column, until the page is gone: its text may change elsewhere then, and an Undo would write the old one over it. */
+@Composable
+private fun undoOffers(toaster: Toaster): (message: String, undo: () -> Unit) -> Unit {
+    val offered = remember(toaster) { mutableListOf<String>() }
+    DisposableEffect(toaster) { onDispose { offered.forEach(toaster::dismiss) } }
+    return { message, undo ->
+        val key = DELETED_TOAST + nextBlockId()
+        offered += key
+        toaster.showAction(message, UNDO, key, undo)
     }
 }
 

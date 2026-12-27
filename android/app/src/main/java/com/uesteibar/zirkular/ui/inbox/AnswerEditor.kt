@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -40,13 +41,14 @@ fun writtenMarkdown(editor: EditorState): String =
  * An answer written in the app's editor, inside the box of a field: Markdown in, Markdown out, with no `@` list
  * and no pictures. [id] names the field: its editor, with its own undo, lives as long as it does. A [value] from
  * elsewhere (Undo, an answer that did not go) replaces what the editor shows. While it is not [enabled], the text
- * reads as it will be sent.
+ * reads as it will be sent. [onWriting] gets the editor while it has the caret, for the page's table bar.
  */
 @Composable
 internal fun AnswerEditorField(
     id: String,
     value: String,
     onChange: (String) -> Unit,
+    onWriting: (EditorState?) -> Unit,
     placeholder: String,
     enabled: Boolean,
     minHeight: Dp,
@@ -62,6 +64,11 @@ internal fun AnswerEditorField(
             shown[0] = writtenMarkdown(editor)
             onChange(shown[0])
         }
+    }
+    val writing = editor.isFocused
+    DisposableEffect(editor, writing) {
+        if (writing) onWriting(editor)
+        onDispose { if (writing) onWriting(null) }
     }
     LaunchedEffect(editor, value) {
         if (value == shown[0]) return@LaunchedEffect

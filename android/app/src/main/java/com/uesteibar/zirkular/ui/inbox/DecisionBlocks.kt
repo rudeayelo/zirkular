@@ -80,11 +80,13 @@ import com.uesteibar.zirkular.ui.components.ZkSpinner
 import com.uesteibar.zirkular.ui.components.ZkText
 import com.uesteibar.zirkular.ui.components.toastsStayAbove
 import com.uesteibar.zirkular.ui.components.undoPastKeyboard
+import com.uesteibar.zirkular.ui.editor.EditorState
 import com.uesteibar.zirkular.ui.files.PictureState
 import com.uesteibar.zirkular.ui.files.rememberPicture
 import com.uesteibar.zirkular.ui.icons.ZkAvatar
 import com.uesteibar.zirkular.ui.icons.ZkIcon
 import com.uesteibar.zirkular.ui.icons.ZkIcons
+import com.uesteibar.zirkular.ui.issue.endedText
 import com.uesteibar.zirkular.ui.markdown.Markdown
 import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
 import com.uesteibar.zirkular.ui.theme.Zk
@@ -338,7 +340,8 @@ private fun DemoBlockCard(
 }
 
 /**
- * Answer controls for a pending request (all 8 answer block types + own words / note).
+ * Answer controls for a pending request (all 8 answer block types + own words / note). [onWriting] gets the editor
+ * that has the caret, or null once none has.
  */
 @Composable
 fun AnswerControlsColumn(
@@ -354,6 +357,7 @@ fun AnswerControlsColumn(
     onDraftChange: (DecisionDraft) -> Unit,
     onDirectPickChoice: (blockId: String, optionId: String) -> Unit,
     onOpenOptionMedia: (optionId: String) -> Unit,
+    onWriting: (EditorState?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Zk.colors
@@ -449,6 +453,7 @@ fun AnswerControlsColumn(
                             id = "${request.id}/${block.id}",
                             value = (draft.values[block.id] as? BlockValue.FreeText)?.text.orEmpty(),
                             onChange = { t -> setBlockValue(block.id, BlockValue.FreeText(t)) },
+                            onWriting = onWriting,
                             placeholder = block.placeholder ?: "Your answer…",
                             enabled = enabled,
                             minHeight = 96.dp,
@@ -494,6 +499,7 @@ fun AnswerControlsColumn(
                         id = "${request.id}/words",
                         value = draft.words,
                         onChange = { onDraftChange(draft.copy(words = it)) },
+                        onWriting = onWriting,
                         placeholder = if (decision != null) {
                             "A note for $agentShort…"
                         } else {
@@ -1940,6 +1946,17 @@ private fun AnswerQuote(text: String, replica: Replica, credentials: Credentials
     ) {
         Markdown(text, replica, credentials, links, style = Zk.type.body.copy(fontSize = 14.sp, color = Zk.colors.t2))
     }
+}
+
+/** What was answered to one request of a group, once its line is open. The web's `AnswerText`. */
+@Composable
+internal fun AnswerWritten(request: AgentRequest, replica: Replica, credentials: Credentials?, links: MarkdownLinks) {
+    val said = remember(request) { endedText(request) }
+    val style = Zk.type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, color = Zk.colors.t1)
+    said.line?.let { ZkText(it.ifEmpty { "Answered" }, style = style.copy(fontWeight = FontWeight.SemiBold), maxLines = Int.MAX_VALUE) }
+    said.written.forEach { Markdown(it, replica, credentials, links, style = style) }
+    said.note?.let { AnswerQuote(it, replica, credentials, links) }
+    said.where?.let { ZkText(it, style = Zk.type.secondary, color = Zk.colors.t2, maxLines = Int.MAX_VALUE) }
 }
 
 @Composable
