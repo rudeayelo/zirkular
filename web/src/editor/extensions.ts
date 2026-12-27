@@ -1,4 +1,4 @@
-import { Extension, InputRule, Node } from '@tiptap/core'
+import { Extension, InputRule, type Mark, markInputRule, markPasteRule, Node } from '@tiptap/core'
 import { Code } from '@tiptap/extension-code'
 import { CodeBlock } from '@tiptap/extension-code-block'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
@@ -7,7 +7,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { Placeholder } from '@tiptap/extensions'
 import StarterKit from '@tiptap/starter-kit'
 import { DESCRIPTION_PLACEHOLDER } from './placeholder'
-import { checklistMarker, typedLink, type TypedLink } from './links'
+import { checklistMarker, typedLink, type TypedLink, writtenAsAddress } from './links'
 import { FILE_NODE, FILE_UPLOAD_NODE, ISSUE_NODE, MENTION_NODE } from './nodeNames'
 import { inCell, TableEditing } from './tableEditing'
 import { tableNodes } from './tableNodes'
@@ -182,20 +182,44 @@ export const TypedLinks = Extension.create({
 
 const DIVIDER = 'horizontalRule'
 
+/**
+ * What typing or pasting makes bold or italic. A space inside the marks is arithmetic, `*args and **kwargs` or a list
+ * of globs, and so are a dot or a slash at the edge (`*.ts,*.tsx`, `**\/dist/**`). Underscores need words with a space
+ * between them: around one word they are a name, as in `__init__`.
+ */
+const EMPHASIS: Record<string, string[]> = {
+  bold: [String.raw`\*\*((?!\s)[^*]*[^*\s/])\*\*`, String.raw`__((?!\s)[^_]+\s[^_]*[^_\s])__`],
+  italic: [String.raw`\*((?![\s./])[^*]*[^*\s/])\*`, String.raw`_((?!\s)[^_]+\s[^_]*[^_\s])_`],
+}
+
+const withEmphasis = (mark: Mark, forms: string[]) =>
+  mark.extend({
+    addInputRules() {
+      return forms.map((form) => markInputRule({ find: new RegExp(`(?:^|\\s)${form}$`), type: this.type }))
+    },
+    addPasteRules() {
+      return forms.map((form) => markPasteRule({ find: new RegExp(`(?:^|\\s)${form}`, 'g'), type: this.type }))
+    },
+  })
+
 /** Typing `---` puts the divider beside the paragraph it was typed in, which would part the table a cell is in. */
+const withDividerOutOfCells = (divider: Node) => {
+  const outOfCells = (rule: InputRule) =>
+    new InputRule({ find: rule.find, undoable: rule.undoable, handler: (props) => (inCell(props.state.selection.$from) ? null : rule.handler(props)) })
+  return divider.extend({
+    addInputRules() {
+      return (this.parent?.() ?? []).map(outOfCells)
+    },
+  })
+}
+
 const Blocks = StarterKit.extend({
   addExtensions() {
-    const outOfCells = (rule: InputRule) =>
-      new InputRule({ find: rule.find, undoable: rule.undoable, handler: (props) => (inCell(props.state.selection.$from) ? null : rule.handler(props)) })
-    return (this.parent?.() ?? []).map((x) =>
-      x.name === DIVIDER
-        ? (x as Node).extend({
-            addInputRules() {
-              return (this.parent?.() ?? []).map(outOfCells)
-            },
-          })
-        : x,
-    )
+    return (this.parent?.() ?? []).map((x) => {
+      if (x.name === DIVIDER) return withDividerOutOfCells(x as Node)
+      const forms = EMPHASIS[x.name]
+      return forms ? withEmphasis(x as Mark, forms) : x
+    })
   },
 })
 
@@ -211,7 +235,7 @@ export const descriptionExtensions = ({ knownIssue = () => true, placeholder = D
     trailingNode: false,
     code: false,
     codeBlock: false,
-    link: { openOnClick: false, autolink: true, HTMLAttributes: { target: '_blank', rel: 'noreferrer noopener' } },
+    link: { openOnClick: false, autolink: true, shouldAutoLink: writtenAsAddress, HTMLAttributes: { target: '_blank', rel: 'noreferrer noopener' } },
   }),
   CodeMark,
   CodeBlockNode,

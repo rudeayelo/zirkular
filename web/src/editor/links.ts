@@ -10,6 +10,9 @@ export function typedLink(before: string): TypedLink | null {
   return { text: m[1]!, href: m[2]!, length: m[0].length }
 }
 
+/** Whether text says itself that it is a web address. `README.md` and `deploy.sh` are file names, whatever domains exist. */
+export const writtenAsAddress = (text: string) => /^(?:https?:\/\/|www\.)/i.test(text)
+
 /** A pasted text that is one web address and nothing else. */
 export const isBareUrl = (text: string) => /^https?:\/\/\S+$/i.test(text.trim())
 
