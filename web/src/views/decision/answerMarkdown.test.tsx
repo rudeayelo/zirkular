@@ -360,6 +360,51 @@ describe('an answer that was sent', () => {
     expect(await markup(<AnswerText r={r} />)).toContain('Send it <em>today</em>')
   })
 
+  describe('says what was decided for each block', () => {
+    const full = async (block: unknown, value: unknown) => {
+      const r = { ...answered('pick', { values: { b: value } as AnswerDraft['values'] }), blocks: [block] } as AgentRequest
+      const page = document.createElement('div')
+      page.innerHTML = await markup(<AnsweredView r={r} a={r.answer!} />)
+      return page.querySelector('.rq-ans-block')!
+    }
+
+    it('a draft: as written, with its changes, or rejected', async () => {
+      const draft = { type: 'draft', id: 'b', text: 'one two' }
+      expect((await full(draft, { type: 'draft', approved: true })).textContent).toBe('Approved as written')
+      const changed = await full(draft, { type: 'draft', approved: true, text: 'one three', note: 'Now' })
+      expect(changed.textContent).toContain('Approved with 1 change')
+      expect(changed.querySelector('.rq-doc ins')).not.toBeNull()
+      expect(changed.textContent).toContain('Now')
+      const rejected = await full(draft, { type: 'draft', approved: false, text: 'one three' })
+      expect(rejected.textContent!.trim()).toBe('Rejected')
+    })
+
+    it('an approval: either way, with its note', async () => {
+      const approval = { type: 'approval', id: 'b' }
+      expect((await full(approval, { type: 'approval', approved: true })).textContent).toBe('Approved')
+      expect((await full(approval, { type: 'approval', approved: false, note: 'Not yet' })).textContent!.trim()).toBe('RejectedNot yet')
+    })
+
+    it('a design: its name and its picture, or the name kept with the answer when the design is gone', async () => {
+      const variants = { type: 'variants', id: 'b', options: [{ id: '1', label: 'Dense', image: 'a_1' }, { id: '2', label: 'Airy', demo: 'a_2' }] }
+      const pictured = await full(variants, { type: 'variants', option: '1', label: 'Dense' })
+      expect(pictured.textContent).toBe('Dense')
+      expect(pictured.querySelector('.rq-ans-pic')).not.toBeNull()
+      const demo = await full(variants, { type: 'variants', option: '2', label: 'Airy' })
+      expect(demo.textContent).toBe('Airy')
+      expect(demo.querySelector('.rq-ans-pic')).toBeNull()
+      expect((await full(variants, { type: 'variants', option: '9', label: 'Gone' })).textContent).toBe('Gone')
+    })
+
+    it('words and choices: after the label of the block, when it has one', async () => {
+      const options = [{ id: 'pg', label: 'Postgres' }]
+      expect((await full({ type: 'choice', id: 'b', label: 'Engine', options }, { type: 'choice', option: 'pg', label: 'Postgres' })).textContent).toBe('EnginePostgres')
+      expect((await full({ type: 'choice', id: 'b', options }, { type: 'choice', option: 'pg', label: 'Postgres' })).textContent).toBe('Postgres')
+      expect((await full({ type: 'free_text', id: 'b', label: 'Why' }, { type: 'free_text', text: 'It is *small*' })).textContent).toBe('WhyIt is small')
+      expect((await full({ type: 'free_text', id: 'b' }, { type: 'free_text', text: 'Small' })).textContent).toBe('Small')
+    })
+  })
+
   it('reads formatted in full when it was recorded from elsewhere, and says where it came from', async () => {
     const elsewhere = (id: string, answer: AnswerDraft) => ({ ...answered(id, answer), answer: { ...answered(id, answer).answer!, via: 'elsewhere' as const, where: 'Said in *chat*' } })
     const words = await markup(<AnswerText r={elsewhere('pick', { words: '**Neither**:\n\n- one\n- two' })} />)

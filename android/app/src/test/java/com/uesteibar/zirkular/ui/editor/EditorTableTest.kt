@@ -169,4 +169,13 @@ class EditorTableTest {
         val stored = "| Plan |\n\n| --- |\n\n| Pro |\n\nend"
         assertEquals("| Plan |\n\n| --- |\n\n| Pro |\n\nended", edited(stored, "end", "ended"))
     }
+
+    @Test
+    fun `a row typed under a paragraph with line breaks goes right under it only when that one ends in a table`() {
+        fun written(vararg paragraphs: String) = EditorDoc(paragraphs.map { EditorBlock(BlockKind.Paragraph, it) }).toMarkdown()
+        assertEquals("| a |\n| - |\n| 1 |\n| 2 |\n| 3 |", written("| a |", "| - |", "| 1 |\n| 2 |", "| 3 |"))
+        assertEquals("words\n| a |\n| - |\n| 1 |", written("words\n| a |\n| - |", "| 1 |"))
+        assertEquals("| a |\n| - |\n| 1 |\nwords\n\n| 2 |", written("| a |", "| - |", "| 1 |\nwords", "| 2 |"))
+        assertEquals("words\n| 1 |\n\n| 2 |", written("words\n| 1 |", "| 2 |"))
+    }
 }
