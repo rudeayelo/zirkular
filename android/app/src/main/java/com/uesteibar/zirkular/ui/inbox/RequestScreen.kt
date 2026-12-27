@@ -88,8 +88,11 @@ import com.uesteibar.zirkular.ui.files.PictureViewer
 import com.uesteibar.zirkular.ui.icons.ZkAvatar
 import com.uesteibar.zirkular.ui.icons.ZkIcon
 import com.uesteibar.zirkular.ui.icons.ZkIcons
+import com.uesteibar.zirkular.ui.editor.EditorState
+import com.uesteibar.zirkular.ui.editor.TableBar
 import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
 import com.uesteibar.zirkular.ui.markdown.codeCopier
+import com.uesteibar.zirkular.ui.pickers.asToaster
 import com.uesteibar.zirkular.ui.theme.Zk
 import com.uesteibar.zirkular.ui.theme.ZkDimens
 import com.uesteibar.zirkular.ui.theme.zkFloating
@@ -318,6 +321,7 @@ private fun SingleRequestPage(
     // A decision field being written in owns the space above the keyboard: the action bar steps aside, and
     // comes back when the keyboard closes (which also ends the writing) or the focus leaves.
     var writing by remember(request.id) { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<EditorState?>(null) }
     val focusManager = LocalFocusManager.current
     OnKeyboardClosed(request.id) { if (writing) focusManager.clearFocus() }
 
@@ -454,6 +458,7 @@ private fun SingleRequestPage(
                                 deliver(next, directOption = optId)
                             },
                             onOpenOptionMedia = { optId -> openMediaKey("o:$optId", swipe = false) },
+                            onWriting = { editing = it },
                         )
                     }
                     request.answer != null -> {
@@ -486,6 +491,7 @@ private fun SingleRequestPage(
 
                 Spacer(Modifier.height(maxOf(110.dp, with(LocalDensity.current) { barHeight.toDp() })))
             }
+            TableBar(editing, toasts.asToaster())
         }
 
         // Floating action bar at bottom when pending for me
@@ -580,6 +586,7 @@ private fun BundleRequestPage(
         )
     }
     var sendingId by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<EditorState?>(null) }
     var openMedia by remember { mutableStateOf<OpenMedia?>(null) }
     var markdownPic by remember { mutableStateOf<com.uesteibar.zirkular.replica.IssueFile?>(null) }
 
@@ -848,6 +855,7 @@ private fun BundleRequestPage(
                         onSend = { answerLineRequest(lineReq, lineDraft) },
                         onDecide = { yes -> answerLineRequest(lineReq, lineDraft, approved = yes) },
                         onReopen = { reopenLine(lineReq) },
+                        onWriting = { editing = it },
                         onOpenMedia = { key, swipe ->
                             val raw = mediaOf(lineReq)
                             val items = if (swipe) {
@@ -880,6 +888,7 @@ private fun BundleRequestPage(
 
             Spacer(Modifier.height(48.dp))
         }
+        TableBar(editing, toasts.asToaster())
     }
 
     openMedia?.let { om ->
@@ -929,6 +938,7 @@ private fun BundleLineRow(
     onSend: () -> Unit,
     onDecide: (approved: Boolean) -> Unit,
     onReopen: () -> Unit,
+    onWriting: (EditorState?) -> Unit,
     onOpenMedia: (key: String, swipe: Boolean) -> Unit,
 ) {
     val c = Zk.colors
@@ -1054,12 +1064,7 @@ private fun BundleLineRow(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ZkText(
-                                summarize(request, a).ifEmpty { "Answered" },
-                                style = Zk.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                color = c.t1,
-                                maxLines = 6,
-                            )
+                            AnswerWritten(request, replica, credentials, mdLinks)
                             ZkText("$byShort answered ${relTimeLong(a.at, now)}", style = Zk.type.caption, color = c.t3)
                         }
                     }
@@ -1077,6 +1082,7 @@ private fun BundleLineRow(
                         onDraftChange = onDraftChange,
                         onDirectPickChoice = onDirectPickChoice,
                         onOpenOptionMedia = { optId -> onOpenMedia("o:$optId", false) },
+                        onWriting = onWriting,
                     )
                     InlineRequestActionBar(
                         request = request,
