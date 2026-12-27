@@ -247,27 +247,6 @@ internal class FoundTable(val start: Int, val lines: TableLines, val drawn: Bool
 /** The tables of a text that are in no list item and no quote, as the reader finds them. */
 internal fun tablesIn(input: List<String>): List<FoundTable> = buildList { parseWithin(Budget(), input, ::add) }
 
-/** [src] with each table turned into the words of its cells, for a text shown as one line. */
-fun withoutTables(src: String): String {
-    val input = src.lines()
-    val out = mutableListOf<String>()
-    var fenced = false
-    var k = 0
-    while (k < input.size) {
-        val line = input[k]
-        if (line.trim().startsWith(FENCE)) fenced = !fenced
-        val table = if (fenced || BLOCK_STARTS.any { it.containsMatchIn(line) }) null else tableAt(input, k)
-        if (table == null) {
-            out += line
-            k++
-        } else {
-            out += (listOf(table.head) + table.rows).map { it.joinToString(" ") }
-            k = table.end + 1
-        }
-    }
-    return out.joinToString("\n")
-}
-
 fun parseMarkdown(src: String): List<Block> = parseWithin(Budget(), src.replace(Regex("\r\n?"), "\n").split('\n'))
 
 private fun parseWithin(budget: Budget, input: List<String>, onTable: (FoundTable) -> Unit = {}): List<Block> {

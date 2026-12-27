@@ -1,11 +1,11 @@
 package com.uesteibar.zirkular.ui.inbox
 
-import com.uesteibar.zirkular.ui.markdown.withoutTables
 import com.uesteibar.zirkular.api.InboxMark
 import com.uesteibar.zirkular.api.InboxRow
 import com.uesteibar.zirkular.replica.Kind
 import com.uesteibar.zirkular.replica.LogEvent
 import com.uesteibar.zirkular.replica.Replica
+import com.uesteibar.zirkular.ui.markdown.plainText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -138,26 +138,7 @@ fun touchesInbox(e: LogEvent, me: String): Boolean {
     return e.kind in VISIBILITY_KINDS
 }
 
-private val MENTION_TOKEN = Regex("@\\{(\\w+)\\}")
-private val MD_LINK = Regex("\\[([^\\]]+)]\\([^)]+\\)")
-private val MD_IMAGE = Regex("!\\[([^\\]]*)]\\([^)]+\\)")
-private val MD_DECOR = Regex("[*_`~>#]")
-private val WHITESPACE = Regex("\\s+")
-
 /** Renders mention/comment Markdown as clean plain text for a two-line inbox row preview. */
-fun mentionPlainText(raw: String, replica: Replica): String {
-    val named = MENTION_TOKEN.replace(withoutTables(raw)) { m ->
-        val id = m.groupValues[1]
-        val member = replica.members[id]
-        val project = replica.projects[id]
-        when {
-            member != null -> "@${member.short}"
-            project != null -> project.name
-            else -> "@$id"
-        }
-    }
-    val noImages = MD_IMAGE.replace(named) { it.groupValues[1] }
-    val noLinks = MD_LINK.replace(noImages) { it.groupValues[1] }
-    val plain = MD_DECOR.replace(noLinks, "")
-    return WHITESPACE.replace(plain, " ").trim()
+fun mentionPlainText(raw: String, replica: Replica): String = plainText(raw) { id ->
+    replica.members[id]?.let { "@${it.short}" } ?: replica.projects[id]?.name ?: "@$id"
 }
