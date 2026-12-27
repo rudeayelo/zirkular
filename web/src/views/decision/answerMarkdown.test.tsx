@@ -49,6 +49,7 @@ const events = [
   { ...asking(6, 'solo', [{ type: 'free_text', id: 'why' }]), issue_key: 'ACM-2' },
   another(7, 'ACM-3'),
   { ...asking(8, 'other', [{ type: 'free_text', id: 'why' }]), issue_key: 'ACM-3' },
+  asking(9, 'look', [{ type: 'image', attachment: 'a_1', caption: 'One' }, { type: 'image', attachment: 'a_2', caption: 'Two' }, { type: 'choice', id: 'db', options: [{ id: 'pg', label: 'Postgres' }] }]),
 ]
 
 // jsdom has no `isContentEditable`, which the request's keys read to leave a field's typing alone.
@@ -195,6 +196,19 @@ describe('an answer written in the editor', () => {
     expect(sent).toEqual([{ values: { db: { type: 'choice', option: 'pg', label: 'Postgres' } } }])
   })
 
+  it('has the tools of a table while the caret is in a cell', async () => {
+    await mount('text')
+    await focusEditor()
+    await paste('| Plan | Price |\n| --- | --- |\n| Pro | 10 |')
+    const tool = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="toolbar"][aria-label="Table"] button')].find((b) => b.textContent === name)
+    await act(async () => void editor().commands.setTextSelection(3))
+    await act(async () => tool('Column right')!.click())
+    await act(async () => tool('Delete column')!.click())
+    await act(async () => tool('Row below')!.click())
+    await press('Enter', { metaKey: true })
+    expect(sent[0]).toEqual({ values: { why: { type: 'free_text', text: '| Plan | Price |\n| --- | --- |\n|  |  |\n| Pro | 10 |' } } })
+  })
+
   it('comes back formatted when it did not go', async () => {
     vi.mocked(api.answer).mockRejectedValue(new TypeError('Failed to fetch'))
     await mount('pick')
@@ -255,6 +269,41 @@ describe('the keys of the page around the editor', () => {
     await typeKeys('jkjk')
     expect(title()).toBe(before)
     expect(document.activeElement).toBe(field())
+  })
+
+  describe('with the viewer of what is asked about', () => {
+    const viewer = () => document.querySelector<HTMLElement>('.rq-viewer')
+    const docked = () => viewer()!.querySelector<View>('.ProseMirror')!
+    const openDock = async () => {
+      await mount('look')
+      await press('w')
+      await frames()
+      await press('Escape')
+      await press('f')
+      await press('w')
+      await frames()
+    }
+
+    it('are its own in the answer beside the picture: arrows move the caret and Escape leaves the field', async () => {
+      await openDock()
+      expect(document.activeElement).toBe(docked())
+      const label = viewer()!.getAttribute('aria-label')
+      await press('ArrowRight')
+      expect(viewer()!.getAttribute('aria-label')).toBe(label)
+      await press('Escape')
+      expect(viewer()).not.toBeNull()
+      expect(document.activeElement).not.toBe(docked())
+    })
+
+    it('W goes to the field of the page again once the viewer is closed', async () => {
+      await openDock()
+      await press('Escape')
+      await press('Escape')
+      expect(viewer()).toBeNull()
+      await press('w')
+      await frames()
+      expect(document.activeElement).toBe(field())
+    })
   })
 
   it('leave the line alone in a group: J and 1 are letters there, and Enter breaks the line', async () => {
