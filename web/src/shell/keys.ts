@@ -5,6 +5,7 @@ import { pauseOffered } from '../replica/select'
 import { useReplica } from '../replica/store'
 import { startEditing } from '../editor/editing'
 import { boardStep, type BoardMove } from '../views/board/boardNav'
+import { statusInView } from '../views/board/columnInView'
 import { copyPageLink } from '../ui/clipboard'
 import { QUIET_FOCUS_ATTR } from '../ui/layers'
 import { useMenu } from '../ui/menu'
@@ -145,7 +146,7 @@ export function useGlobalKeys() {
       }
       if (e.key === 'c') {
         e.preventDefault()
-        requestNewIssue()
+        requestNewIssue(statusInView())
         return
       }
       if (e.key === TOGGLE_SIDEBAR_KEY && !isMobile()) {

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Icon } from '../ui/icons'
 import { useUi } from '../ui/state'
+import { statusInView } from '../views/board/columnInView'
 import type { Status } from '../replica/types'
 import { OfflineSign } from './OfflineSign'
 
@@ -36,7 +37,7 @@ export const Sep = () => <span className="sep hide-m">›</span>
 /** The sidebar `+` creates issues on a desktop; this is the labeled way in on a phone, where there is no sidebar. */
 export function NewIssueButton({ iconOnly = false }: { /** On a phone, a bar that is already full keeps just the plus. */ iconOnly?: boolean }) {
   return (
-    <button className={'btn show-m' + (iconOnly ? ' icon-only-m' : '')} aria-label="New issue" data-act="new-issue" onClick={() => requestNewIssue()} title="New issue (C)">
+    <button className={'btn show-m' + (iconOnly ? ' icon-only-m' : '')} aria-label="New issue" data-act="new-issue" onClick={() => requestNewIssue(statusInView())} title="New issue (C)">
       <Icon name="plus" size="sm" />
       <span className="lbl">New issue</span>
     </button>

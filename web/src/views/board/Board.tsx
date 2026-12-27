@@ -89,7 +89,7 @@ export function Board({ projectId, scope, issues, by, hideEpic }: Props) {
               </button>
             </div>
           ) : (
-            <div key={s} className="kh">
+            <div key={s} className="kh" data-status={s}>
               <StatusIcon status={s} />
               <span>{STATUS_LABEL[s]}</span>
               <span className="n">{n}</span>
