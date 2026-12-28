@@ -452,7 +452,7 @@ private fun SingleRequestPage(
                                 val next = draft.copy(values = draft.values + (blockId to BlockValue.Choice(optId)))
                                 deliver(next, directOption = optId)
                             },
-                            onOpenOptionMedia = { optId -> openMediaKey("o:$optId", swipe = false) },
+                            onOpenOptionMedia = { openMediaKey(it.mediaKey, swipe = false) },
                             onWriting = { editing = it },
                         )
                     }
@@ -509,21 +509,15 @@ private fun SingleRequestPage(
     }
 
     openMedia?.let { om ->
-        val variantBlock = remember(om.forRequest.blocks) {
-            answerBlocks(om.forRequest).filterIsInstance<DecisionBlock.Variants>().firstOrNull()
-        }
-        val chosen = variantBlock?.let { (draft.values[it.id] as? BlockValue.Variants)?.option }
         MediaViewerDialog(
             items = om.items,
             initialIndex = om.index,
             credentials = creds,
             api = api,
             ticketCache = ticketCache,
-            chosenOptionId = chosen,
-            onPickOption = if (variantBlock != null && request.state == AgentRequest.PENDING && canWrite) {
-                { optId ->
-                    updateDraft(draft.copy(values = draft.values + (variantBlock.id to BlockValue.Variants(optId))))
-                }
+            draft = draft,
+            onPickOption = if (request.state == AgentRequest.PENDING && canWrite) {
+                { updateDraft(draft.picking(it)) }
             } else {
                 null
             },
@@ -882,22 +876,16 @@ private fun BundleRequestPage(
 
     openMedia?.let { om ->
         val req = om.forRequest
-        val variantBlock = remember(req.blocks) {
-            answerBlocks(req).filterIsInstance<DecisionBlock.Variants>().firstOrNull()
-        }
         val d = uiState.drafts[req.id] ?: initialDraft(req)
-        val chosen = variantBlock?.let { (d.values[it.id] as? BlockValue.Variants)?.option }
         MediaViewerDialog(
             items = om.items,
             initialIndex = om.index,
             credentials = creds,
             api = api,
             ticketCache = ticketCache,
-            chosenOptionId = chosen,
-            onPickOption = if (variantBlock != null && req.state == AgentRequest.PENDING && canWrite) {
-                { optId ->
-                    uiState.drafts[req.id] = d.copy(values = d.values + (variantBlock.id to BlockValue.Variants(optId)))
-                }
+            draft = d,
+            onPickOption = if (req.state == AgentRequest.PENDING && canWrite) {
+                { uiState.drafts[req.id] = d.picking(it) }
             } else {
                 null
             },
@@ -1070,7 +1058,7 @@ private fun BundleLineRow(
                         justSentOptionId = null,
                         onDraftChange = onDraftChange,
                         onDirectPickChoice = onDirectPickChoice,
-                        onOpenOptionMedia = { optId -> onOpenMedia("o:$optId", false) },
+                        onOpenOptionMedia = { onOpenMedia(it.mediaKey, false) },
                         onWriting = onWriting,
                     )
                     InlineRequestActionBar(
