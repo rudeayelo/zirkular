@@ -270,15 +270,12 @@ private fun SingleRequestPage(
 
     fun deliver(activeDraft: DecisionDraft, approved: Boolean? = null, directOption: String? = null) {
         if (!canWrite || sending) return
-        val apiDraft = toApiAnswerDraft(request, activeDraft, approved)
         val summary = answerLine(request, activeDraft, approved)
         sending = true
         if (directOption != null) justSentOptionId = directOption
 
         val sentAt = System.currentTimeMillis()
-        // The answer stays a draft until the server has it.
-        uiState.drafts[request.id] = activeDraft
-        val deferred = writeScope.async { writes.answerRequest(request.id, apiDraft, hold = true) }
+        val deferred = writeScope.async { uiState.drafts.send(writes, request, activeDraft, approved) }
 
         scope.launch {
             if (directOption != null) delay(DIRECT_PICK_HOLD_MS)
@@ -296,13 +293,11 @@ private fun SingleRequestPage(
         }
 
         writeScope.launch {
-            when (val res = deferred.await()) {
-                is WriteResult.Ok -> uiState.drafts.answerTaken(request.id, activeDraft)
-                is WriteResult.Refused -> {
-                    sending = false
-                    justSentOptionId = null
-                    onAnswerFailed(request.id, res)
-                }
+            val res = deferred.await()
+            if (res is WriteResult.Refused) {
+                sending = false
+                justSentOptionId = null
+                onAnswerFailed(request.id, res)
             }
         }
     }
@@ -629,21 +624,17 @@ private fun BundleRequestPage(
     fun answerLineRequest(req: AgentRequest, draft: DecisionDraft, approved: Boolean? = null) {
         if (!canWrite || sendingId != null) return
         sendingId = req.id
-        val apiDraft = toApiAnswerDraft(req, draft, approved)
-        uiState.drafts[req.id] = draft
-        val deferred = writeScope.async { writes.answerRequest(req.id, apiDraft, hold = true) }
+        val deferred = writeScope.async { uiState.drafts.send(writes, req, draft, approved) }
         sessionSent[req.id] = deferred
         sessionSentAt[req.id] = System.currentTimeMillis()
         sendingId = null
         finishBundleIfDone(listOf(req.id), req.id)
 
         writeScope.launch {
-            when (val res = deferred.await()) {
-                is WriteResult.Ok -> uiState.drafts.answerTaken(req.id, draft)
-                is WriteResult.Refused -> {
-                    sessionSent.remove(req.id)
-                    onAnswerFailed(req.id, res)
-                }
+            val res = deferred.await()
+            if (res is WriteResult.Refused) {
+                sessionSent.remove(req.id)
+                onAnswerFailed(req.id, res)
             }
         }
     }
@@ -667,12 +658,10 @@ private fun BundleRequestPage(
         writeScope.launch {
             var failed: Pair<String, WriteResult.Refused>? = null
             batch.forEach { (reqId, d) ->
-                when (val res = d.await()) {
-                    is WriteResult.Ok -> uiState.drafts.remove(reqId)
-                    is WriteResult.Refused -> {
-                        sessionSent.remove(reqId)
-                        if (failed == null) failed = reqId to res
-                    }
+                val res = d.await()
+                if (res is WriteResult.Refused) {
+                    sessionSent.remove(reqId)
+                    if (failed == null) failed = reqId to res
                 }
             }
             failed?.let { (reqId, res) -> onAnswerFailed(reqId, res) }
