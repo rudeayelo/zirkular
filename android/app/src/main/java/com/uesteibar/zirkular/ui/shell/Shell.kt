@@ -85,6 +85,14 @@ import com.uesteibar.zirkular.ui.projects.NewProjectSheet
 import com.uesteibar.zirkular.ui.projects.ProjectActions
 import com.uesteibar.zirkular.ui.components.ZkMenuDivider
 import com.uesteibar.zirkular.ui.push.PushCard
+import com.uesteibar.zirkular.ui.push.PushCardTurn
+import com.uesteibar.zirkular.ui.setup.KeptSteps
+import com.uesteibar.zirkular.ui.setup.SetUpActions
+import com.uesteibar.zirkular.ui.setup.SetUpEffects
+import com.uesteibar.zirkular.ui.setup.SetUpGo
+import com.uesteibar.zirkular.ui.setup.SetUpPage
+import com.uesteibar.zirkular.ui.setup.SetUpTools
+import com.uesteibar.zirkular.ui.setup.rememberFirstSteps
 import com.uesteibar.zirkular.ui.components.ZkMenuHeader
 import com.uesteibar.zirkular.ui.components.ZkMenuRow
 import com.uesteibar.zirkular.ui.components.ZkNavBar
@@ -198,6 +206,8 @@ fun Shell(
     workspaceActions: WorkspaceActions,
     api: ZirkularApi,
     pulse: PulseStore,
+    keptSteps: KeptSteps,
+    pushCard: PushCardTurn,
     whatsNew: WhatsNew,
     updates: AppUpdates,
     onRefreshSession: () -> Unit,
@@ -328,15 +338,7 @@ fun Shell(
         pendingRequestCount(replicaState.view.requests.values.toList(), session.member.id)
     }
     val hasUnreadMentions = mentionsState.unreadCount > 0
-    val pillTabs = remember(openDecisionCount, hasUnreadMentions) {
-        Place.tabs.map { tab ->
-            if (tab == Place.Inbox) {
-                ZkPillTab(tab.route, tab.label, tab.icon, badgeCount = openDecisionCount, badgeDot = hasUnreadMentions)
-            } else {
-                ZkPillTab(tab.route, tab.label, tab.icon)
-            }
-        }
-    }
+    val pillTabs = remember(openDecisionCount, hasUnreadMentions) { pillTabsWith(openDecisionCount, hasUnreadMentions) }
     LaunchedEffect(route) { ctxMenuState.dismissMenu() }
     // Leaving the workspace ends its "Draft discarded" offer.
     LaunchedEffect(session.replicaKey) {
@@ -355,9 +357,13 @@ fun Shell(
         }
     }
 
+    val member = replicaState.view.members[session.member.id] ?: session.member
     val person = Person(session.member.id, owner = session.workspace?.isOwned == true)
     val marks by savedGetStarted.collectAsStateWithLifecycle()
-    val getStarted = rememberGetStarted(replicaState, session.replicaKey, person, marks, onPersistGetStarted)
+    val firstSteps = rememberFirstSteps(replica, replicaState, session.replicaKey, person, marks, keptSteps, pushCard, onPersistGetStarted)
+    val setUpGo = remember(nav, inboxUi) { SetUpGo(nav, inboxUi) }
+    SetUpEffects(firstSteps, replicaState, entry, menuOpen, linked = openLink != null, setUpGo)
+    val getStarted = rememberGetStarted(replicaState, session.replicaKey, person, marks, onPersistGetStarted).takeIf { firstSteps.on == null }
     val projectActions = remember(writes, toastState, scope) { ProjectActions(writes, toastState, scope) }
     val gone = remember { booleanArrayOf(false) }
     DisposableEffect(Unit) {
@@ -488,7 +494,7 @@ fun Shell(
     LaunchedEffect(openLink) {
         when (val target = (openLink ?: return@LaunchedEffect).target) {
             is LinkTarget.Issue -> open(issueRoute(target.key))
-            is LinkTarget.Request -> open("request/${Uri.encode(target.id)}")
+            is LinkTarget.Request -> setUpGo.question(target.id)
             is LinkTarget.Project -> open(projectRoute(target.id))
             is LinkTarget.View -> open(viewRoute(target.project, target.id))
             is LinkTarget.Screen -> open(target.screen)
@@ -735,6 +741,19 @@ fun Shell(
                                     onToast = { showToast(it) },
                                     onDismiss = { nav.popBackStack() },
                                 )
+                                Place.GetStarted -> SetUpPage(
+                                    first = firstSteps,
+                                    tools = SetUpTools(
+                                        name = member.short,
+                                        actions = remember(writes) { SetUpActions(writes) { message -> toastState.show(message) } },
+                                        writeScope = scope,
+                                        makeCode = { api.createConnectCode(session.credentials) },
+                                        canWrite = replicaState.writeRefusedReason == null,
+                                        writeNote = replicaState.pageWriteNote,
+                                        onToast = { showToast(it) },
+                                    ),
+                                    go = setUpGo,
+                                )
                                 Place.Components -> ComponentsGallery()
                                 Place.SyncDebugPage -> SyncDebugScreen(
                                     replica = replica,
@@ -915,26 +934,28 @@ fun Shell(
             searchSelected = place == Place.Search,
             menuIcon = if (inSettings) ZkIcons.Settings else place.icon.takeIf { place.slot == Place.Slot.Menu },
             newElsewhere = others.isNotEmpty(),
-            getStarted = getStarted != null,
+            getStarted = hasStepsToTake(firstSteps, getStarted, place),
             update = update.file?.version,
         ) {
-            val member = replicaState.view.members[session.member.id] ?: session.member
             ZkMenuHeader(
                 title = member.name,
                 subtitle = session.workspace?.name,
                 leading = { ZkAvatar(member, size = 32.dp) },
             )
             UpdateRow(update) { menuOpen = false }
-            getStarted?.let { steps ->
-                GetStartedMenu(
-                    steps,
-                    onOpen = ::openStep,
-                    onHide = {
-                        menuOpen = false
-                        onPersistGetStarted(session.replicaKey, GetStartedMark.Hidden)
-                    },
-                )
-            }
+            StepsMenu(
+                firstSteps,
+                getStarted,
+                onPage = {
+                    menuOpen = false
+                    setUpGo.page()
+                },
+                onStep = ::openStep,
+                onHide = {
+                    menuOpen = false
+                    onPersistGetStarted(session.replicaKey, GetStartedMark.Hidden)
+                },
+            )
             WorkspaceMenu(
                 workspaces = session.workspaces,
                 open = session.workspace,
@@ -1078,13 +1099,23 @@ fun Shell(
     }
 }
 
+/** The tabs of the pill, the Inbox with what waits in it. */
+private fun pillTabsWith(openDecisions: Int, hasUnreadMentions: Boolean): List<ZkPillTab> = Place.tabs.map { tab ->
+    val waits = tab == Place.Inbox
+    ZkPillTab(tab.route, tab.label, tab.icon, badgeCount = if (waits) openDecisions else 0, badgeDot = waits && hasUnreadMentions)
+}
+
 @Composable
 private fun MenuRow(target: Place, current: Place, go: (Place) -> Unit) =
     ZkMenuRow(target.icon, target.label, onClick = { go(target) }, selected = target == current)
 
 /** Top-level places swap in place: one entry per place, each keeps its state when you come back. */
-internal fun NavHostController.goTo(place: Place) = navigate(place.route) {
-    popUpTo(graph.findStartDestination().id) { saveState = true }
-    launchSingleTop = true
-    restoreState = true
+internal fun NavHostController.goTo(place: Place) {
+    // The first steps are left, not kept over the tab they were opened on.
+    if (currentDestination?.route == Place.GetStarted.route) popBackStack()
+    navigate(place.route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
 }
