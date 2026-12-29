@@ -245,6 +245,7 @@ fun ProjectsScreen(
         ProjectManagementOverlays(
             state = mgmt,
             replica = view,
+            credentials = replica.activeSession()?.credentials,
             writeRefusedReason = writeRefused,
             actions = actions,
         )

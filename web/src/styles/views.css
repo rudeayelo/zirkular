@@ -52,11 +52,10 @@
 .epics-page .m-row.epic-row{grid-template-columns:28px minmax(0,1fr) auto 30px}
 .epic-words{min-width:0}
 .epic-words .m-name{display:block;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.epic-words .m-role{overflow-wrap:anywhere}
 .epic-row{position:relative}
 /* The whole row opens the epic; what can be pressed on its own stays over that. */
 .epic-open::after{content:"";position:absolute;inset:0}
-.epic-row > .epic-more,.epic-row input{position:relative;z-index:1}
+.epic-row > .epic-more,.epic-row :is(input,.ep-edit),.epic-desc :is(a,.md-table,.md-code){position:relative;z-index:1}
 .archived-row .m-name{text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .epics-h{margin:26px 0 10px;font-size:var(--fs-md);font-weight:600}
 .epics-none{display:grid;justify-items:center;gap:12px;padding:56px 20px;text-align:center;color:var(--t3)}
@@ -90,5 +89,5 @@
   .epic-track{display:none}
   .epic-more{width:36px;height:36px}
   .epics-page .m-row.epic-row{grid-template-columns:28px minmax(0,1fr) auto 36px;gap:10px;padding:10px 8px 10px 14px}
-  .epic-name-edit,.epic-desc-edit{font-size:16px}
+  .epic-name-edit,.epic-desc.ep-edit{font-size:16px}
 }

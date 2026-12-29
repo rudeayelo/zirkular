@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.uesteibar.zirkular.api.Credentials
 import com.uesteibar.zirkular.api.Member
 import com.uesteibar.zirkular.replica.Epic
 import com.uesteibar.zirkular.replica.Project
@@ -26,7 +27,6 @@ import com.uesteibar.zirkular.ui.icons.ZkIcons
 private const val MENU_DISABLED_ALPHA = 0.4f
 private const val PROJECT_NAME_MAX = 80
 private const val EPIC_NAME_MAX_LEN = 80
-private const val EPIC_DESC_MAX_LEN = 200
 
 /**
  * Shared overlay state for project & epic management actions (used on both [ProjectsScreen] and
@@ -175,6 +175,7 @@ fun EpicMenuPopover(
 fun ProjectManagementOverlays(
     state: ProjectManagementState,
     replica: Replica,
+    credentials: Credentials?,
     writeRefusedReason: String?,
     actions: ProjectActions,
     onProjectDeleted: (Project) -> Unit = {},
@@ -187,7 +188,6 @@ fun ProjectManagementOverlays(
         fieldLabel = "Project name",
         initialValue = renameProject?.name.orEmpty(),
         placeholder = "Project name",
-        required = true,
         maxLength = PROJECT_NAME_MAX,
         writeRefusedReason = writeRefusedReason,
         onSave = { next -> renameProject?.let { actions.renameProject(it, next) } },
@@ -219,6 +219,8 @@ fun ProjectManagementOverlays(
     NewEpicSheet(
         visible = epicProject != null,
         project = epicProject,
+        replica = replica,
+        credentials = credentials,
         writeRefusedReason = writeRefusedReason,
         actions = actions,
         onCreated = onEpicCreated,
@@ -232,7 +234,6 @@ fun ProjectManagementOverlays(
         fieldLabel = "Epic name",
         initialValue = renameEpic?.name.orEmpty(),
         placeholder = "Epic name",
-        required = true,
         maxLength = EPIC_NAME_MAX_LEN,
         writeRefusedReason = writeRefusedReason,
         onSave = { next -> renameEpic?.let { actions.renameEpic(it, next) } },
@@ -240,16 +241,12 @@ fun ProjectManagementOverlays(
     )
 
     val describeEpic = state.describingEpicId?.let { replica.epics[it] }
-    TextEditCardSheet(
-        visible = describeEpic != null,
-        title = "Epic description",
-        fieldLabel = "Description",
-        initialValue = describeEpic?.description.orEmpty(),
-        placeholder = "Description (optional)",
-        required = false,
-        maxLength = EPIC_DESC_MAX_LEN,
+    EpicDescriptionSheet(
+        epic = describeEpic,
+        replica = replica,
+        credentials = credentials,
         writeRefusedReason = writeRefusedReason,
-        onSave = { next -> describeEpic?.let { actions.describeEpic(it, next) } },
+        actions = actions,
         onDismiss = { state.describingEpicId = null },
     )
 

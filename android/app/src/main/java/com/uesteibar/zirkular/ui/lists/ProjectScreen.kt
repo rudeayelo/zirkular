@@ -88,6 +88,7 @@ fun ProjectScreen(projectId: String, viewId: String?, tools: ProjectTools, nav: 
             ProjectManagementOverlays(
                 state = mgmt,
                 replica = state.view,
+                credentials = tools.replica.activeSession()?.credentials,
                 writeRefusedReason = state.writeRefusedReason,
                 actions = tools.actions,
                 onProjectDeleted = { nav.projectDeleted() },

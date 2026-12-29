@@ -4,12 +4,14 @@ import { useShallow } from 'zustand/react/shallow'
 import { archivedEpics, projectEpics } from '../replica/select'
 import { useReplica } from '../replica/store'
 import type { Epic } from '../replica/types'
-import { EpicDescribe, EpicMenuButton, EpicProgress, EpicRename, toggleEpicArchived, useEditingEpic } from '../shell/EpicUi'
+import { EpicDescribe } from '../shell/EpicDescription'
+import { EpicMenuButton, EpicProgress, EpicRename, toggleEpicArchived, useEditingEpic } from '../shell/EpicUi'
 import { openNewEpic } from '../shell/epics'
 import { path } from '../shell/routes'
 import { Sep, Topbar } from '../shell/Topbar'
 import { Icon } from '../ui/icons'
 import { ProjectIcon } from '../ui/ProjectIcon'
+import { Rich } from '../ui/rich'
 import { NotFound } from './NotFound'
 import { showOnlyEpic } from './saved/page'
 
@@ -78,7 +80,15 @@ function EpicRow({ epic }: { epic: Epic }) {
             {epic.name}
           </Link>
         )}
-        {describing ? <EpicDescribe epic={epic} /> : epic.description && <div className="m-role">{epic.description}</div>}
+        {describing ? (
+          <EpicDescribe epic={epic} />
+        ) : (
+          epic.description && (
+            <div className="m-role epic-desc">
+              <Rich text={epic.description} />
+            </div>
+          )
+        )}
       </div>
       <EpicProgress epicId={epic.id} />
       <EpicMenuButton epic={epic} />

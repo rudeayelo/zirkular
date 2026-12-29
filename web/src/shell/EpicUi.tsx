@@ -10,19 +10,21 @@ import { Icon } from '../ui/icons'
 import { openMenu } from '../ui/menu'
 import { boundsFor, popoverLeft } from '../ui/place'
 import { isMobile } from '../ui/state'
-import { useAutoGrow } from '../ui/autogrow'
 import { useEscape } from '../ui/useEscape'
-import { showUndo } from '../ui/toast'
-import { deleteEpic, describeEpic, renameEpic, setEpicArchived } from '../replica/actions'
+import { showToast, showUndo } from '../ui/toast'
+import { deleteEpic, renameEpic, setEpicArchived } from '../replica/actions'
 import { epicProgress } from '../replica/select'
 import { workspaceLeft } from './workspace'
+import { EpicDescriptionEditor } from './EpicDescription'
 import {
   askDeleteEpic,
   closeDeleteEpic,
   closeNewEpic,
   createEpicFor,
+  descriptionRefusal,
   editEpicField,
   epicIssueCount,
+  onEscape,
   stopEditingEpic,
   useEpicUi,
   type EpicField,
@@ -36,15 +38,6 @@ const DELETE = 'delete'
 const ARCHIVE = 'archive'
 const POPOVER_WIDTH = 360
 const UNANCHORED_TOP = 120
-
-function onEscape(close: () => void) {
-  return (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return
-    e.preventDefault()
-    e.stopPropagation()
-    close()
-  }
-}
 
 /** The `…` menu of an epic, on the Epics page and on its group's header. */
 export function openEpicMenu(id: string, anchor: Element) {
@@ -101,30 +94,34 @@ function placeUnder(anchor: Element | null) {
   return { left: popoverLeft(r, POPOVER_WIDTH, boundsFor(r)), top: r.bottom + 6 }
 }
 
+/** Out of sight until its place is measured. A sheet has its own place. */
+function usePopoverPlace(anchor: Element | null, sheet: boolean) {
+  const [pos, setPos] = useState({ left: -9999, top: -9999 })
+  useLayoutEffect(() => {
+    if (!sheet) setPos(placeUnder(anchor))
+  }, [anchor, sheet])
+  return sheet ? undefined : pos
+}
+
 function NewEpic({ req }: { req: NonNullable<ReturnType<typeof useEpicUi.getState>['creating']> }) {
   const navigate = useNavigate()
   const project = useReplica((s) => s.view.projects[req.projectId])
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const nameIn = useRef<HTMLInputElement>(null)
-  const descIn = useRef<HTMLTextAreaElement>(null)
-  useAutoGrow(descIn, description)
   const sheet = isMobile()
   const [busy, setBusy] = useState(false)
   const ready = !!name.trim() && !busy
   /** What the create went out as, so that a second try of the same writes nothing (law 40). */
   const sent = useRef<SentAs>(undefined)
 
-  useLayoutEffect(() => {
-    if (!sheet) setPos(placeUnder(req.anchor))
-  }, [req.anchor, sheet])
+  const place = usePopoverPlace(req.anchor, sheet)
   useEffect(() => nameIn.current?.focus({ preventScroll: true }), [])
   useEffect(() => {
     if (sheet) return
     const onDown = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node) && !(e.target as Element).closest('.menu')) closeNewEpic()
+      if (!ref.current?.contains(e.target as Node) && !(e.target as Element).closest('.menu, .tbl-tools')) closeNewEpic()
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
@@ -132,6 +129,8 @@ function NewEpic({ req }: { req: NonNullable<ReturnType<typeof useEpicUi.getStat
 
   const create = async () => {
     if (!ready || busy) return
+    const refusal = descriptionRefusal(description)
+    if (refusal) return void showToast(refusal, 'x')
     setBusy(true)
     const left = workspaceLeft()
     sent.current = sendAs(sent.current, JSON.stringify([req.projectId, name.trim(), description.trim()]))
@@ -149,10 +148,10 @@ function NewEpic({ req }: { req: NonNullable<ReturnType<typeof useEpicUi.getStat
     }
   }
   const body = (
-    <div ref={ref} className={sheet ? 'modal modal-sm dialog-sheet' : 'epic-pop'} role="dialog" aria-modal={sheet || undefined} aria-label="New epic" style={sheet ? undefined : { left: pos?.left ?? -9999, top: pos?.top ?? -9999 }} onKeyDown={onEscape(closeNewEpic)}>
+    <div ref={ref} className={sheet ? 'modal modal-sm dialog-sheet' : 'epic-pop'} role="dialog" aria-modal={sheet || undefined} aria-label="New epic" style={place} onKeyDown={onEscape(closeNewEpic)}>
       <div className="modal-h">New epic{project ? <span className="ep-in-project"> in {project.name}</span> : null}</div>
       <input ref={nameIn} className="title-in" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={onEnter} placeholder="Epic name" aria-label="Name" autoComplete="off" maxLength={80} />
-      <textarea ref={descIn} className="ep-desc-in" rows={1} value={description} onChange={(e) => setDescription(e.target.value)} onKeyDown={onEnter} placeholder="Description (optional)" aria-label="Description" maxLength={200} />
+      <EpicDescriptionEditor content="" placeholder="Description (optional)" className="ep-desc-in" onChange={setDescription} onSubmit={() => void create()} />
       <div className="modal-f">
         <span style={{ flex: 1 }} />
         <button className="btn" onClick={closeNewEpic}>
@@ -220,8 +219,8 @@ function ConfirmDeleteEpic({ epic }: { epic: Epic }) {
   )
 }
 
-/** An input in the place of a text. Enter or leaving saves, Escape puts it back. */
-function InlineInput({ value, placeholder, label, className, required, onSave }: { value: string; placeholder: string; label: string; className: string; required?: boolean; onSave: (to: string) => void }) {
+/** The name as an input in place. Enter or leaving saves, Escape puts it back, and an empty one is not saved. */
+function NameInput({ value, onSave }: { value: string; onSave: (to: string) => void }) {
   const [text, setText] = useState(value)
   const ref = useRef<HTMLInputElement>(null)
   const settled = useRef(false)
@@ -232,7 +231,7 @@ function InlineInput({ value, placeholder, label, className, required, onSave }:
   const finish = (save: boolean) => {
     if (settled.current) return
     const to = text.trim()
-    if (save && required && !to) return
+    if (save && !to) return
     settled.current = true
     stopEditingEpic()
     if (save && to !== value) onSave(to)
@@ -240,12 +239,12 @@ function InlineInput({ value, placeholder, label, className, required, onSave }:
   return (
     <input
       ref={ref}
-      className={className + ' ep-edit'}
+      className="epic-name-edit ep-edit"
       value={text}
-      placeholder={placeholder}
-      aria-label={label}
+      placeholder="Epic name"
+      aria-label="Name"
       autoComplete="off"
-      maxLength={required ? 80 : 200}
+      maxLength={80}
       onChange={(e) => setText(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter') finish(true)
@@ -254,7 +253,7 @@ function InlineInput({ value, placeholder, label, className, required, onSave }:
           finish(false)
         }
       }}
-      onBlur={() => finish(!!text.trim() || !required)}
+      onBlur={() => finish(!!text.trim())}
     />
   )
 }
@@ -286,11 +285,4 @@ export const EpicMenuButton = ({ epic }: { epic: Epic }) => (
 export const useEditingEpic = (id: string, field: EpicField) => useEpicUi((s) => s.editing?.id === id && s.editing.field === field)
 
 /** The name of an epic as an input, where its name was. */
-export const EpicRename = ({ epic }: { epic: Epic }) => (
-  <InlineInput value={epic.name} placeholder="Epic name" label="Name" className="epic-name-edit" required onSave={(to) => void renameEpic(epic.id, to)} />
-)
-
-/** The description of an epic as an input, where the description was. */
-export const EpicDescribe = ({ epic }: { epic: Epic }) => (
-  <InlineInput value={epic.description} placeholder="Add a description…" label="Description" className="epic-desc-edit" onSave={(to) => void describeEpic(epic.id, to)} />
-)
+export const EpicRename = ({ epic }: { epic: Epic }) => <NameInput value={epic.name} onSave={(to) => void renameEpic(epic.id, to)} />
