@@ -2,19 +2,44 @@ import { api } from '../../api'
 import { createIssue, moveIssue, updateIssue } from '../../replica/actions'
 import { byRank, issuesOf } from '../../replica/select'
 import { receiveAnswer, useReplica } from '../../replica/store'
+import type { Status } from '../../replica/types'
 import { copyText } from '../../ui/clipboard'
+import { isMobile } from '../../ui/state'
 import { showToast } from '../../ui/toast'
 import { goTo } from '../navigator'
 import { suggestKey, validKey } from '../projectKey'
 import { path } from '../routes'
 import { endSteps, keep } from './device'
-import { startPage, type Opens, type SetUp, type Way } from './rules'
-import type { SetUpNow } from './useSetUp'
+import { first, startPage, type Opens, type SetUp, type Way } from './rules'
+import { setUpNow, type SetUpNow } from './useSetUp'
 import { finishSteps } from '../useGetStarted'
 
 const FALLBACK_KEYS = ['WORK', 'FIRST', 'MAIN']
 
-export const openBoard = (s: SetUp) => goTo(s.project ? path.project(s.project.id) : path.projects)
+/** A board that opens draws its columns a moment later. */
+const DRAWN_WITHIN_MS = 4_000
+
+function showColumn(status: Status, until: number) {
+  const column = document.querySelector(`.kcell[data-status="${status}"]`)
+  if (column) column.scrollIntoView({ inline: 'center', block: 'nearest' })
+  else if (Date.now() < until) requestAnimationFrame(() => showColumn(status, until))
+}
+
+export function openBoard(s: SetUp) {
+  goTo(s.project ? path.project(s.project.id) : path.projects)
+  // A phone shows one column: the one with the issue that is next.
+  if (isMobile() && s.project) requestAnimationFrame(() => showColumn(first(s)?.status ?? 'backlog', Date.now() + DRAWN_WITHIN_MS))
+}
+
+/** At the end, closing the page is the end of the steps, as with "Done". */
+const closed = (part: { shut: true; folded?: true }) => (setUpNow()?.where === 'end' ? closeSteps() : keep(part))
+/** Skip and Close, on a phone: as the Hide of a computer, so a window made wide has the card. */
+export const dismissPage = () => closed({ shut: true, folded: true })
+export const showPage = () => keep({ shut: false })
+/** On the way to something else, the page of a phone is behind them. A person without one gets no record. */
+export function leavePage() {
+  if (setUpNow()?.place === 'page') closed({ shut: true })
+}
 
 /** What a click on a row of the steps does. */
 export function openRow({ s }: SetUpNow, opens: Opens) {
