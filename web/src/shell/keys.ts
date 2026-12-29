@@ -34,6 +34,8 @@ const DIALOG = '[aria-modal="true"]:not(.palette)'
 const MOVE_KEYS: Partial<Record<string, BoardMove>> = { j: 'down', k: 'up', ArrowDown: 'down', ArrowUp: 'up', ArrowLeft: 'left', ArrowRight: 'right' }
 /** What answers Enter by itself. */
 const CONTROL = 'a[href], button, summary, [role="button"], [role="link"]'
+/** The app behind the first steps (Shell). Only the keys that change the workspace are still there. */
+const PICTURE = '.app[inert]'
 const LAYERS = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
 /** Moves the focus from the card that has it, and returns the card now focused. */
@@ -55,6 +57,21 @@ function moveOnBoard(board: Element, from: HTMLElement, move: BoardMove) {
   card?.focus({ preventScroll: true })
   card?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   return card
+}
+
+const isFinderChord = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k'
+
+/** The chords that work anywhere. While the app is a picture only the workspaces have theirs. True when `e` was one. */
+function takeChord(e: KeyboardEvent): boolean {
+  const place = chordPlace(e)
+  if (place !== null) {
+    if (!e.repeat && !document.querySelector(DIALOG)) openWorkspaceAt(place)
+  } else if (document.querySelector(PICTURE)) return false
+  else if (isFinderChord(e)) useUi.getState().setPalette(!useUi.getState().palette)
+  else if (!isCopyLinkChord(e)) return false
+  else if (!e.repeat) void copyPageLink()
+  e.preventDefault()
+  return true
 }
 
 /** Pages that handle their own keys, Esc included. */
@@ -97,23 +114,8 @@ export function useGlobalKeys() {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey
       const ui = useUi.getState()
-      if (mod && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        ui.setPalette(!ui.palette)
-        return
-      }
-      // Before the guards below: it works while typing, and with the palette, a menu or a dialog open.
-      if (isCopyLinkChord(e)) {
-        e.preventDefault()
-        if (!e.repeat) void copyPageLink()
-        return
-      }
-      const place = chordPlace(e)
-      if (place !== null) {
-        e.preventDefault()
-        if (!e.repeat && !document.querySelector(DIALOG)) openWorkspaceAt(place)
-        return
-      }
+      // Before the guards below: these work while typing, and with the palette, a menu or a dialog open.
+      if (takeChord(e) || document.querySelector(PICTURE)) return
       if (ui.palette || ui.connect || ui.newIssue || useMenu.getState().menu) return
       const project = projectAt(here.current)
       if (mod && e.key.toLowerCase() === 'b' && project && !(e.target as Element).closest(EDITOR)) {
