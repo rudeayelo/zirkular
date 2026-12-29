@@ -8,7 +8,8 @@ import { Topbar } from '../shell/Topbar'
 import { path } from '../shell/routes'
 import { Chevron, Icon } from '../ui/icons'
 import { useMember } from '../ui/people'
-import { isMobile, reducedMotion, usePhone, useUi } from '../ui/state'
+import { columnsClass, useOneColumn } from '../ui/room'
+import { reducedMotion, useUi } from '../ui/state'
 import { useNow } from '../ui/time'
 import { approvalOf } from './decision/blocks'
 import { Detail, Row } from './decision/Detail'
@@ -78,8 +79,8 @@ export function Decisions() {
   const arrived = useRef(false)
   const [pages, setPages] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
-  useKeptScroll(path.decisions(), listRef)
-  const phone = usePhone()
+  const { ref: folds, phone, narrow, single, measured } = useOneColumn()
+  useKeptScroll(path.decisions(), listRef, single && !!id)
   const now = useNow()
   const { recent, older } = useMemo(() => splitAnswered(answered, now), [answered, now])
   const visibleAnswered = useMemo(() => [...recent, ...older.slice(0, PAGE_SIZE * pages)], [recent, older, pages])
@@ -88,7 +89,7 @@ export function Decisions() {
   // An answer leaves the list with a short collapse; until then it stays where it was.
   const gone = leaving && !pending.some((e) => e.id === leaving) ? answered.find((e) => e.id === leaving) : undefined
   const shown = gone ? [...pending, gone] : pending
-  const selected = id ? entryFor(id, [...every.pending, ...every.answered], requests, me) : !isMobile() ? pending[0] : undefined
+  const selected = id ? entryFor(id, [...every.pending, ...every.answered], requests, me) : measured && !single ? pending[0] : undefined
   const selId = selected?.id
   /** A link, from a push say, to a request that sync has not delivered yet. */
   const awaited = !!id && !selected && !caughtUp
@@ -140,7 +141,7 @@ export function Decisions() {
     setClosed({ ...c, n: ++closes.current, to })
     if (reducedMotion()) keyGuard.focusMoved(Date.now())
     else setClosing(closingNow)
-    void navigate(to ? path.decisions(to) : phone ? path.decisions(c.entryId) : path.decisions(), { replace: true })
+    void navigate(to ? path.decisions(to) : single ? path.decisions(c.entryId) : path.decisions(), { replace: true })
     collapse(c.entryId, () => {})
   }
   const answerOne = (r: AgentRequest, body: AnswerDraft) => {
@@ -172,7 +173,7 @@ export function Decisions() {
   }
 
   // Where the receipt belongs: above the entry that opened next, or on the empty inbox after the last one.
-  const onReceiptPage = !!closed && (closed.to ? id === closed.to : phone ? id === closed.entryId : !id)
+  const onReceiptPage = !!closed && (closed.to ? id === closed.to : id === closed.entryId || (!single && !id))
   // Moving to another request takes the receipt away.
   useEffect(() => {
     if (!closed) return
@@ -183,8 +184,13 @@ export function Decisions() {
     }
   }, [closed, onReceiptPage])
 
+  const receiptGone = () => {
+    setClosed(null)
+    // After the last one a single column has nothing left to show but the list.
+    if (narrow && id && closed && !closed.to) void navigate(to(), { replace: true })
+  }
+
   // The answered request folds up into where the receipt goes, then the next one takes its place.
-  const folds = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!closing) return
     const finish = () => {
@@ -223,20 +229,8 @@ export function Decisions() {
     [pending, visibleAnswered, open, selId, navigate],
   )
 
-  useEffect(() => {
-    if (selected?.kind === 'group') return // its detail takes the keys between requests
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable || viewerOpen()) return
-      const k = e.key.toLowerCase()
-      const dir = k === 'j' || k === 'arrowdown' ? 1 : k === 'k' || k === 'arrowup' ? -1 : 0
-      if (!dir || !all.length || e.repeat) return
-      e.preventDefault()
-      step(dir)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [step, selected?.kind]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A group's detail takes these keys itself, between its requests.
+  useStepKeys(step, selected?.kind !== 'group' && all.length > 0)
 
   // What the detail column shows: the item that is folding away, the receipt over All clear, or the selected one.
   const receiptShown = !!closed && !closing && onReceiptPage
@@ -283,7 +277,7 @@ export function Decisions() {
         grp={view?.kind === 'group'}
         undoUntil={undoableUntil(closed.answers)}
         onUndo={undo}
-        onGone={() => setClosed(null)}
+        onGone={receiptGone}
       />
     ) : undefined
   const detail =
@@ -327,10 +321,11 @@ export function Decisions() {
         crumbs={crumbs}
         right={counter}
         back={id ? to() : undefined}
+        backInBar={narrow}
         root={!id}
       />
       <div className="content">
-        <div className={'inbox rq-inbox' + (id ? ' has-sel' : '')} ref={folds}>
+        <div className={columnsClass('inbox rq-inbox', !!id, narrow)} ref={folds}>
           <div className="ib-list rq-list" id="list" ref={listRef}>
             <SegmentBar segment="decisions" />
             {shown.length ? (
@@ -365,6 +360,29 @@ export function Decisions() {
       </div>
     </>
   )
+}
+
+const STEP_KEYS: Record<string, 1 | -1> = { j: 1, arrowdown: 1, k: -1, arrowup: -1 }
+
+/** Whether a key press is someone else's: a shortcut with a modifier, typing, or a key for the open viewer. */
+function keyTaken(e: KeyboardEvent) {
+  const t = e.target as HTMLElement
+  return e.metaKey || e.ctrlKey || e.altKey || /^(input|textarea|select)$/i.test(t.tagName) || t.isContentEditable || viewerOpen()
+}
+
+/** J and K, or the arrows, step through the list while `on`. */
+function useStepKeys(step: (dir: 1 | -1) => void, on: boolean) {
+  useEffect(() => {
+    if (!on) return
+    const onKey = (e: KeyboardEvent) => {
+      const dir = STEP_KEYS[e.key.toLowerCase()]
+      if (!dir || e.repeat || keyTaken(e)) return
+      e.preventDefault()
+      step(dir)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [step, on])
 }
 
 function Short({ id }: { id: string }) {
