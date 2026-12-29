@@ -8,8 +8,10 @@ import com.uesteibar.zirkular.api.Member
 import com.uesteibar.zirkular.replica.Issue
 import com.uesteibar.zirkular.replica.Project
 import com.uesteibar.zirkular.replica.Replica
+import com.uesteibar.zirkular.replica.SavedView
 import com.uesteibar.zirkular.replica.activeMembers
 import com.uesteibar.zirkular.replica.issuesOf
+import com.uesteibar.zirkular.replica.projectViews
 import com.uesteibar.zirkular.replica.projectsPersonalFirst
 import com.uesteibar.zirkular.ui.inbox.InboxSegment
 
@@ -71,11 +73,19 @@ data class SearchContext(
     val projectId: String? = null,
 )
 
+/** The project being read, or else that of the open issue; null when neither is there. */
+fun currentProjectId(replica: Replica, context: SearchContext): String? =
+    context.projectId?.takeIf { it in replica.projects }
+        ?: context.openIssueKey?.let { replica.issues[it]?.projectId }?.takeIf { it in replica.projects }
+
 /** What waits for the reader: the open decisions and the unread mentions of the workspace, counted as the Inbox counts them. */
 data class Waiting(val decisions: Int = 0, val mentions: Int = 0)
 
 /** A row of "Waiting for you": it opens the Inbox on its segment. */
 data class WaitingRow(val segment: InboxSegment, val label: String)
+
+/** A saved view as Search finds it: its row names the project too. */
+data class ViewRow(val view: SavedView, val project: Project)
 
 data class SearchOutput(
     val waiting: List<WaitingRow>,
@@ -84,6 +94,7 @@ data class SearchOutput(
     val issueActions: List<SearchCommand>,
     val issues: List<Issue>,
     val projects: List<Project>,
+    val views: List<ViewRow>,
     val members: List<Member>,
 ) {
     val isEmpty: Boolean
@@ -93,6 +104,7 @@ data class SearchOutput(
             issueActions.isEmpty() &&
             issues.isEmpty() &&
             projects.isEmpty() &&
+            views.isEmpty() &&
             members.isEmpty()
 }
 
@@ -158,6 +170,26 @@ private fun waitingRows(waiting: Waiting, q: String): List<WaitingRow> {
     return rows.filter { q.isEmpty() || it.label.lowercase().contains(q) }
 }
 
+private val WHITESPACE = Regex("\\s+")
+
+/**
+ * The saved views that have every word of the query in their name, their project's name or its key. None before something
+ * is typed. The views of the current project come first, then the others as the Projects group lists their projects.
+ */
+private fun viewRows(replica: Replica, meId: String, q: String, projectId: String?): List<ViewRow> {
+    val words = q.split(WHITESPACE).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList()
+    // A stable sort: the other projects keep their order.
+    return projectsPersonalFirst(replica, meId).sortedByDescending { it.id == projectId }.flatMap { project ->
+        projectViews(replica, project.id)
+            .filter { view ->
+                val fields = listOf(view.name, project.name, project.key).map { it.lowercase() }
+                words.all { word -> fields.any { word in it } }
+            }
+            .map { ViewRow(it, project) }
+    }
+}
+
 fun searchResults(
     replica: Replica,
     meId: String,
@@ -167,8 +199,7 @@ fun searchResults(
 ): SearchOutput {
     val q = query.trim().lowercase()
     val issueOpen = !context.openIssueKey.isNullOrEmpty() && context.openIssueKey in replica.issues
-    val effectiveProjectId = context.projectId?.takeIf { it in replica.projects }
-        ?: context.openIssueKey?.let { replica.issues[it]?.projectId }?.takeIf { it in replica.projects }
+    val effectiveProjectId = currentProjectId(replica, context)
 
     fun matches(cmd: SearchCommand): Boolean =
         q.isEmpty() || cmd.matchText.lowercase().contains(q) || cmd.label.lowercase().contains(q)
@@ -218,6 +249,7 @@ fun searchResults(
         issueActions = issueActions,
         issues = issues,
         projects = projects,
+        views = viewRows(replica, meId, q, effectiveProjectId),
         members = members,
     )
 }
