@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Tests for zk-auto against a fake board (local HTTP server), a fake `hermes` and a fake
-`systemctl` (executables that record their argv). Nothing here touches a real board, a real
-Hermes home or the real systemd user directory: every run gets its own HOME."""
+"""Tests for zk-auto against a fake board (local HTTP server), a fake `hermes` and a fake `systemctl`
+and `launchctl` (executables that record their argv). Nothing here touches a real board, a real Hermes
+home, the real systemd user directory or the real LaunchAgents: every run gets its own HOME. The tests
+of `install` say which system they are on, so those of Linux and of a Mac run on both."""
 
 import contextlib
 import datetime
+import fcntl
 import io
 import json
 import os
 import pathlib
+import plistlib
 import re
 import shutil
 import signal
+import socketserver
 import sqlite3
 import subprocess
 import sys
@@ -47,7 +51,7 @@ FIRST = "zirkular"  # the workspace of a ref that names none
 SESSION_PROMPT_WAIT = 60
 
 FAKE_HERMES = r'''#!__PYTHON__
-import json, os, re, sqlite3, sys, time
+import json, os, re, sqlite3, subprocess, sys, time
 
 ROOT = os.environ["FAKE_HERMES_ROOT"]
 HOME = os.path.join(ROOT, "home")
@@ -155,6 +159,9 @@ elif argv[:1] == ["chat"]:
     else:
         pin = con.execute("SELECT model FROM pins WHERE id = ?", (resumed,)).fetchone()
         model = pin[0] if pin else None
+    if os.environ.get("FAKE_HERMES_CHAT_LEAVES"):  # a server that keeps the output of this command open
+        left = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        open(os.environ["FAKE_HERMES_CHAT_LEAVES"], "w").write(str(left.pid))
     go, deadline = os.environ.get("FAKE_HERMES_CHAT_GO"), time.time() + 60
     while go and not os.path.exists(go) and time.time() < deadline:  # the turn stays open until the test says so
         time.sleep(0.05)
@@ -216,6 +223,62 @@ elif argv[:2] == ["--user", "disable"]:
 '''
 
 
+# As launchctl of macOS: `bootout` returns before the service is gone, and `bootstrap` refuses one that is
+# still there or that was disabled. $FAKE_LAUNCHD_NO_SESSION: nobody is logged in on the screen.
+FAKE_LAUNCHCTL = r'''#!__PYTHON__
+import json, os, plistlib, sys
+
+root = os.environ["FAKE_HERMES_ROOT"]
+argv = sys.argv[1:]
+with open(os.path.join(root, "launchctl.log"), "a") as f:
+    f.write(json.dumps(argv) + "\n")
+store = os.path.join(root, "launchd.json")
+services = json.load(open(store)) if os.path.exists(store) else {}
+domain = f"gui/{os.getuid()}"
+
+
+def leave(code, said=""):
+    json.dump(services, open(store, "w"))
+    print(said, file=sys.stderr)
+    sys.exit(code)
+
+
+if os.environ.get("FAKE_LAUNCHD_NO_SESSION"):
+    leave(125, "Domain does not support specified action")
+if argv == ["print", domain]:
+    leave(0)
+verb, target = argv[0], argv[1]
+label = target.removeprefix(domain + "/")
+state = services.get(label, "gone")
+if verb == "print":
+    if state == "leaving":
+        services[label] = "gone"
+    leave(113 if state in ("gone", "disabled") else 0)
+elif verb == "enable":
+    if state == "disabled":
+        services[label] = "gone"
+    leave(0)
+elif verb == "bootout":
+    if state != "loaded":
+        leave(3, "Boot-out failed: 3: No such process")
+    services[label] = "leaving"
+    leave(36, "Boot-out failed: 36: Operation now in progress")
+elif verb == "bootstrap" and target == domain:
+    label = plistlib.load(open(argv[2], "rb"))["Label"]
+    if services.get(label, "gone") != "gone":
+        leave(5, "Bootstrap failed: 5: Input/output error")
+    if os.environ.get("FAKE_LAUNCHD_REFUSES"):
+        leave(5, "Bootstrap failed: 5: Input/output error")
+    services[label] = "loaded"
+    leave(0)
+leave(64, "unknown command")
+'''
+
+# Run zk-auto as if on the system $1. What reads sys.platform at its import comes first.
+ON_PLATFORM = "import runpy, subprocess, sys, urllib.request; sys.platform = sys.argv[1]; " \
+              "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+
+
 def split_ref(ref):
     """("home", "T-1") of "home/T-1"; a bare key is in the first workspace."""
     slug, _, key = ref.rpartition("/")
@@ -231,6 +294,13 @@ def stored(ref):
 def named(key):
     """What zk-auto calls a session it makes for ``key`` of the first workspace: claim id, title, folder."""
     return f"{FIRST}/{key}"
+
+
+class BoardServer(ThreadingHTTPServer):
+    request_queue_size = 64  # many passes can call at the same moment
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)  # HTTPServer also looks its own name up: seconds on some Macs
 
 
 class FakeBoard:
@@ -288,7 +358,7 @@ class FakeBoard:
             def do_DELETE(self):
                 self.handle_any("DELETE")
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = BoardServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=lambda: self.server.serve_forever(poll_interval=0.02), daemon=True).start()
 
@@ -412,23 +482,23 @@ class CompleteRecordsTests(unittest.TestCase):
 
 def ended(pid):
     """Whether process ``pid`` is over: gone, or a zombie that nothing reaped yet."""
-    try:
-        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except (FileNotFoundError, ProcessLookupError):  # reaped before the open, or before the read
-        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True).stdout.strip()
+    return not state or state.startswith("Z")
 
 
 class ZkAutoCase(unittest.TestCase):
+    platform = "linux"  # what `install` and `uninstall` find themselves on, wherever the tests run
+
     def setUp(self):
         self.board = FakeBoard()
-        self.root = pathlib.Path(tempfile.mkdtemp(prefix="zk-auto-test-"))
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="zk-auto-test-")).resolve()
         self.bin = self.root / "bin"
         self.home = self.root / "home"
         self.fake_user_home = self.root / "user-home"
         self.folder = self.root / "zirkular-folder"
         for d in (self.bin, self.home, self.fake_user_home, self.folder):
             d.mkdir()
-        for name, source in (("hermes", FAKE_HERMES), ("systemctl", FAKE_SYSTEMCTL)):
+        for name, source in (("hermes", FAKE_HERMES), ("systemctl", FAKE_SYSTEMCTL), ("launchctl", FAKE_LAUNCHCTL)):
             (self.bin / name).write_text(source.replace("__PYTHON__", sys.executable))
             (self.bin / name).chmod(0o755)
         self.state_dir = self.home / "cache" / "zk-auto"
@@ -446,14 +516,15 @@ class ZkAutoCase(unittest.TestCase):
         for pid in self.spawned:  # a detached `_run` leads its own process group
             try:
                 os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # a Mac refuses it when all have ended
                 pass
         self.board.stop()
         shutil.rmtree(self.root, ignore_errors=True)
 
     # -- helpers --
     def zk(self, *args, env=None):
-        return subprocess.run([sys.executable, str(ZK_AUTO), *args], capture_output=True, text=True,
+        on = [] if args[0] not in ("install", "uninstall") else ["-c", ON_PLATFORM, self.platform]
+        return subprocess.run([sys.executable, *on, str(ZK_AUTO), *args], capture_output=True, text=True,
                               env={**self.env, **(env or {})}, timeout=60)
 
     def once(self, *extra, env=None):
@@ -519,10 +590,17 @@ class ZkAutoCase(unittest.TestCase):
         return {"member": ME, "session": f"hermes:{prefix}{key}", "label": label, "stale": hours_left <= 0,
                 "expires_at": int((time.time() + hours_left * 3600) * 1000)}
 
+    def run_lock(self, key):
+        """The lock file of the runs of ``key``: by workspace and key, whatever its session is called."""
+        return self.state_dir.joinpath(*split_ref(key)) / "run.lock"
+
     def live_run(self, key):
-        """A process that looks like zk-auto's detached `_run` for ``key``: a turn is live."""
-        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "zk-auto", "--state-dir",
-                              str(self.state_dir), "_run", key])
+        """A process that holds the lock of a detached `_run` for ``key``: a turn is live."""
+        lock = self.run_lock(key)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], pass_fds=[held.fileno()])
         self.sleepers.append(p)
         return p
 
@@ -1496,7 +1574,7 @@ class ArchiveTests(ZkAutoCase):
         run = self.once()
         self.assertFalse(self.archived("sess-5"), "the turn that answers was only just started")
         self.assertIn("mentioned you", self.wait_chats(1)[0]["prompt"])
-        self.assertTrue(wait_for(lambda: run_ended(run.pids[0])))
+        self.assertTrue(wait_for(lambda: ended(run.pids[0])))
         self.once()
         self.assertTrue(self.archived("sess-5"))
 
@@ -1512,7 +1590,7 @@ class ArchiveTests(ZkAutoCase):
         run = self.once()
         self.assertFalse(self.archived("sess-5"), "the turn that was woken was only just started")
         self.assertIn("edited the description", self.wait_chats(1)[0]["prompt"])
-        self.assertTrue(wait_for(lambda: run_ended(run.pids[0])))
+        self.assertTrue(wait_for(lambda: ended(run.pids[0])))
         self.once()
         self.assertTrue(self.archived("sess-5"))
 
@@ -1560,15 +1638,6 @@ class ArchiveTests(ZkAutoCase):
         self.assertIn(str(self.home), archive[-1]["argv"])
 
 
-
-def run_ended(pid):
-    """True once a detached `_run` has exited (a zombie nobody reaped counts as exited)."""
-    try:
-        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except OSError:
-        return True
-
-
 class UsageLimitTests(ZkAutoCase):
     """A turn that a usage limit ended keeps its claim; the profile waits, then the turn runs again.
     Time is not slept: a test ends the wait by moving `until` in limit.json into the past."""
@@ -1579,7 +1648,7 @@ class UsageLimitTests(ZkAutoCase):
 
     def settle(self, run):
         for pid in run.pids:
-            self.assertTrue(wait_for(lambda: run_ended(pid)), f"run {pid} did not end")
+            self.assertTrue(wait_for(lambda: ended(pid)), f"run {pid} did not end")
         return run
 
     def hit(self, key="ZIR-1", *extra, env=None, **issue):
@@ -1897,7 +1966,7 @@ class FailedStartTests(ZkAutoCase):
 
     def settle(self, run):
         for pid in run.pids:
-            self.assertTrue(wait_for(lambda: run_ended(pid)), f"run {pid} did not end")
+            self.assertTrue(wait_for(lambda: ended(pid)), f"run {pid} did not end")
         return run
 
     def turn(self, *extra, env=FAIL):
@@ -2536,6 +2605,230 @@ class InstallTests(ZkAutoCase):
         self.assertFalse(self.unit_dir().exists())
 
 
+class MacInstallTests(ZkAutoCase):
+    """`install` and `uninstall` on a Mac: a LaunchAgent for each profile."""
+
+    platform = "darwin"
+
+    def setUp(self):
+        super().setUp()
+        self.label = f"com.uesteibar.zk-auto.{PROFILE}"
+        self.domain = f"gui/{os.getuid()}"
+        self.plist = self.fake_user_home / "Library" / "LaunchAgents" / f"{self.label}.plist"
+        self.log = self.fake_user_home / "Library" / "Logs" / "zk-auto" / f"{PROFILE}.log"
+        self.router = self.root / "route & go.sh"
+        self.router.write_text("#!/bin/sh\necho '{}'\n")
+        self.router.chmod(0o755)
+
+    def install(self, *extra, env=None):
+        run = self.zk("install", "--profile", PROFILE, *extra, env=env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run
+
+    def agent(self):
+        return plistlib.loads(self.plist.read_bytes())
+
+    def launchctl_calls(self, *without):
+        return [c for c in complete_records(self.root / "launchctl.log") if c[0] not in without]
+
+    def loaded(self):
+        return [label for label, state in json.loads((self.root / "launchd.json").read_text()).items()
+                if state == "loaded"]
+
+    def test_install_writes_a_launch_agent_and_starts_it(self):
+        run = self.install()
+        agent = self.agent()
+        python, *command = agent.pop("ProgramArguments")
+        self.assertTrue(os.access(python, os.X_OK))
+        self.assertEqual(command, [str(ZK_AUTO), "--launchd", "watch", "--profile", PROFILE])
+        self.assertEqual(agent, {
+            "Label": self.label, "EnvironmentVariables": {"PATH": str(self.bin)},
+            "WorkingDirectory": str(self.fake_user_home), "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
+            "ThrottleInterval": 30, "AbandonProcessGroup": True,
+            "StandardOutPath": str(self.log), "StandardErrorPath": str(self.log)})
+        self.assertTrue(self.log.parent.is_dir())  # launchd does not make it
+        self.assertEqual(self.loaded(), [self.label])
+        self.assertIn(f"tail -F {self.log}", run.stdout)
+        self.assertIn(f"{ZK_AUTO} uninstall --profile {PROFILE}", run.stdout)
+        self.assertFalse((self.fake_user_home / ".config" / "systemd").exists())
+        self.assertFalse((self.root / "systemctl.log").exists())
+
+    def test_the_file_is_one_that_launchd_accepts_whatever_the_umask(self):
+        saved = os.umask(0o002)  # launchd refuses a file that the group can write
+        try:
+            self.install()
+        finally:
+            os.umask(saved)
+        self.assertEqual(self.plist.stat().st_mode & 0o777, 0o644)
+
+    def test_no_secret_goes_into_the_file_or_the_output(self):
+        run = self.install()
+        self.assertNotIn(TOKEN, self.plist.read_text() + run.stdout + run.stderr)
+        self.assertNotIn(self.board.url, self.plist.read_text())
+
+    def test_the_router_and_the_harness_go_into_the_file_and_a_shell_variable_does_not(self):
+        env = {"ZK_AUTO_ROUTER": "/shell/router", "ZK_AUTO_HARNESS_CMD": "/shell/adapter"}
+        self.install("--router", f"'{self.router}' --map 'a b'", "--harness", "hermes", env=env)
+        self.assertEqual(self.agent()["EnvironmentVariables"], {
+            "PATH": str(self.bin), "ZK_AUTO_HARNESS": "hermes", "ZK_AUTO_ROUTER": f"'{self.router}' --map 'a b'"})
+
+    def test_an_adapter_of_your_own_goes_into_the_file_by_its_full_path(self):
+        adapter = self.bin / "my-adapter"
+        shutil.copy2(HERMES_ADAPTER, adapter)
+        adapter.write_text(adapter.read_text().replace("/usr/bin/env python3", sys.executable, 1))
+        self.install("--harness-cmd", "my-adapter")
+        self.assertEqual(self.agent()["EnvironmentVariables"]["ZK_AUTO_HARNESS_CMD"], str(adapter))
+
+    def test_installing_again_restarts_it_with_the_new_options(self):
+        self.install("--router", f"'{self.router}'")
+        self.install()
+        self.assertNotIn("ZK_AUTO_ROUTER", self.agent()["EnvironmentVariables"])
+        self.assertEqual(self.loaded(), [self.label])
+        self.assertEqual([c[0] for c in self.launchctl_calls("print")],
+                         ["enable", "bootstrap", "bootout", "enable", "bootstrap"])
+
+    def test_install_starts_one_that_was_disabled(self):
+        (self.root / "launchd.json").write_text(json.dumps({self.label: "disabled"}))
+        self.install()
+        self.assertEqual(self.loaded(), [self.label])
+
+    def test_each_profile_has_its_own(self):
+        self.install()
+        other = self.zk("install", "--profile", "other", env={"FAKE_HERMES_PROFILE": "other"})
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertEqual(len(self.loaded()), 2)
+        self.zk("uninstall", "--profile", "other")
+        self.assertEqual(self.loaded(), [self.label])
+        self.assertEqual([f.name for f in self.plist.parent.iterdir()], [self.plist.name])
+
+    def test_uninstall_stops_it_and_removes_the_file_and_keeps_the_log(self):
+        self.install()
+        self.log.write_text("a line\n")
+        run = self.zk("uninstall", "--profile", PROFILE)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.loaded(), [])
+        self.assertFalse(self.plist.exists())
+        self.assertTrue(self.log.exists())
+        self.assertIn("sessions it started keep running", run.stdout)
+        again = self.zk("uninstall", "--profile", PROFILE)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn(f"nothing is installed for profile {PROFILE}", again.stdout)
+
+    def test_uninstall_removes_the_file_of_one_that_was_stopped_by_hand(self):
+        self.install()
+        (self.root / "launchd.json").write_text("{}")
+        self.assertEqual(self.zk("uninstall", "--profile", PROFILE).returncode, 0)
+        self.assertFalse(self.plist.exists())
+
+    def test_install_says_why_launchd_did_not_take_it(self):
+        run = self.zk("install", "--profile", PROFILE, env={"FAKE_LAUNCHD_REFUSES": "1"})
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Bootstrap failed: 5", run.stderr)
+
+    def test_install_refuses_the_same_things_as_on_linux(self):
+        for env, extra, why in (({"ZIRKULAR_TOKEN": ""}, (), "ZIRKULAR_TOKEN is not set"),
+                                ({"ZIRKULAR_TOKEN": "zkt_wrong"}, (), "rejected the token"),
+                                ({}, ("--router", "/no/such/router"), "not an executable file"),
+                                ({}, ("--url", "https://other.example"), "drop --url")):
+            with self.subTest(why=why):
+                run = self.zk("install", "--profile", PROFILE, *extra, env=env)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(why, run.stderr)
+                self.assertFalse(self.plist.exists())
+        self.assertEqual(self.launchctl_calls(), [])
+
+    def test_without_a_login_session_install_prints_the_foreground_command(self):
+        run = self.install("--harness", "hermes", env={"FAKE_LAUNCHD_NO_SESSION": "1"})
+        self.assertIn(f"{ZK_AUTO} watch --profile {PROFILE} --harness hermes", run.stdout)
+        self.assertFalse(self.plist.exists())
+
+    def test_without_launchctl_install_prints_the_foreground_command(self):
+        (self.bin / "launchctl").unlink()
+        self.assertIn(f"{ZK_AUTO} watch --profile {PROFILE}", self.install().stdout)
+        self.assertFalse(self.plist.exists())
+
+    # -- what launchd runs: the command and the environment of the file --
+    def start_agent(self, **env):
+        agent = self.agent()
+        watcher = subprocess.Popen(
+            agent["ProgramArguments"], cwd=agent["WorkingDirectory"], start_new_session=True, text=True,
+            env={**self.env, **agent["EnvironmentVariables"], "PYTHONDONTWRITEBYTECODE": "1", **env},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(watcher.stdout.close)
+        self.sleepers.append(watcher)
+        return watcher
+
+    def test_launchd_does_not_try_again_what_a_restart_cannot_fix(self):
+        self.install()
+        for env, why in (({"ZIRKULAR_TOKEN": ""}, "set ZIRKULAR_TOKEN"), ({"ZIRKULAR_TOKEN": "zkt_wrong"}, "401"),
+                         ({"FAKE_HERMES_PROFILE": "renamed"}, "no Hermes profile")):
+            with self.subTest(why=why):
+                watcher = self.start_agent(**env)
+                self.assertIn(why, watcher.communicate(timeout=60)[0])
+                self.assertEqual(watcher.returncode, 0)  # KeepAlive starts again what exits with another code
+
+    def test_launchd_starts_it_again_after_a_crash(self):
+        self.install()
+        self.state_dir.parent.mkdir(parents=True)
+        self.state_dir.write_text("in the way")
+        watcher = self.start_agent()
+        self.assertIn("Traceback", watcher.communicate(timeout=60)[0])
+        self.assertNotEqual(watcher.returncode, 0)
+
+    def test_stopping_the_watcher_leaves_its_session_and_the_next_one_sees_it(self):
+        self.install()
+        self.add_project("zirkular", "Zirkular", [self.folder])
+        self.board.add_issue("ZIR-1")
+        go = self.root / "go"
+        watcher = self.start_agent(FAKE_HERMES_CHAT_GO=str(go))
+        self.wait_chats(1)
+        os.killpg(watcher.pid, signal.SIGKILL)  # all that is in its process group
+        said = watcher.communicate(timeout=60)[0]
+        pid = int(re.search(r"\(pid (\d+)", said).group(1))
+        self.spawned.append(pid)
+        self.assertFalse(ended(pid))
+        self.assertRegex(self.zk("status", "--profile", PROFILE).stdout, rf"working +{named('ZIR-1')}")
+        go.touch()
+        self.assertTrue(wait_for(lambda: ended(pid)))
+
+
+class MacPythonTests(ZkAutoCase):
+    """/usr/bin/python3 of a Mac without the command line tools is a stub that opens a dialog."""
+
+    def setUp(self):
+        super().setUp()
+        self.ran, self.tools = self.root / "ran", self.root / "tools"
+        self.system = self.root / "system-python3"
+        self.system.write_text(f"#!/bin/sh\necho x >> {self.ran}\necho 'Python 3.9.6'\n")
+        self.system.chmod(0o755)
+
+    def python(self, xcode_select):
+        """The interpreter of the service on a Mac whose `xcode-select` is the shell script given."""
+        if xcode_select:
+            (self.bin / "xcode-select").write_text(f"#!/bin/sh\n{xcode_select}\n")
+            (self.bin / "xcode-select").chmod(0o755)
+        zk = mod_for_unit_tests()
+        with unittest.mock.patch.object(zk, "SYSTEM_PYTHON", str(self.system)), \
+                unittest.mock.patch.object(zk.sys, "platform", "darwin"), \
+                unittest.mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            return zk.unit_python()
+
+    def test_with_the_tools_the_service_runs_on_the_python_of_the_system(self):
+        (self.tools / "usr" / "bin").mkdir(parents=True)
+        (self.tools / "usr" / "bin" / "python3").touch()
+        self.assertEqual(self.python(f'[ "$1" = -p ] && echo {self.tools}'), str(self.system))
+
+    def test_without_them_it_takes_another_one_and_never_runs_the_stub(self):
+        for case, script in (("no tools", "echo 'xcode-select: error: unable to get active developer directory' >&2; exit 2"),
+                             ("a folder that is gone", f"echo {self.tools}"), ("no xcode-select", None)):
+            with self.subTest(case):
+                python = self.python(script)
+                self.assertNotEqual(python, str(self.system))
+                self.assertTrue(os.access(python, os.X_OK))
+                self.assertFalse(self.ran.exists())
+                (self.bin / "xcode-select").unlink(missing_ok=True)
+
+
 class HermesAdapterTests(ZkAutoCase):
     """What the bundled adapter answers when it is called on its own."""
 
@@ -2566,6 +2859,41 @@ class HermesAdapterTests(ZkAutoCase):
         self.assertEqual(self.answer("sessions", prefix="test ", key_re=r"[A-Z]+-\d+")["sessions"], [
             {"id": "s-2", "title": "test ZIR-2", "started": 1000, "cwd": str(self.folder),
              "background": True, "asking": False}])
+
+    def test_a_background_process_counts_while_it_lives_and_not_as_a_zombie(self):
+        zombie, gone = (subprocess.Popen(["/bin/sh", "-c", "exit 0"]) for _ in range(2))
+        gone.wait()
+        self.addCleanup(zombie.wait)
+        self.assertTrue(wait_for(lambda: ended(zombie.pid)))
+        rows = [("s-live", str(os.getpid()), True), ("s-quiet", os.getpid(), False), ("s-zombie", zombie.pid, True),
+                ("s-gone", gone.pid, True), ("s-none", None, True)]
+        for sid, *_ in rows:
+            self.seed_session(sid, sid)
+        (self.home / "processes.json").write_text(json.dumps(
+            [{"pid": pid, "notify_on_complete": notify, "parent_session_id": sid} for sid, pid, notify in rows]))
+        found = self.answer("sessions", prefix="", key_re="s-.*")["sessions"]
+        self.assertEqual([s["id"] for s in found if s["background"]], ["s-live"])
+
+    def test_without_ps_a_live_process_still_counts(self):
+        hermes = mod_for_unit_tests(HERMES_ADAPTER)
+        gone = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+        gone.wait()
+        for ps in ("raise OSError", "usage"):  # none at all, and one that does not know the options
+            answer = unittest.mock.Mock(side_effect=OSError) if ps == "raise OSError" else unittest.mock.Mock(
+                return_value=subprocess.CompletedProcess([], 1, "", "ps: unrecognized option: p"))
+            with self.subTest(ps=ps), unittest.mock.patch.object(hermes.subprocess, "run", answer):
+                self.assertEqual(hermes.running({os.getpid(), gone.pid}), {os.getpid()})
+
+    def test_the_turn_ends_with_hermes_and_not_with_what_it_leaves_running(self):
+        self.add_project("zirkular", "Zirkular", [self.folder])
+        left = self.root / "left"
+        self.env["FAKE_HERMES_CHAT_LEAVES"] = str(left)
+        run = self.ask("run", key="ZIR-1", title="ZIR-1", session=None, prompt="Go",
+                       project={"key": "ZIR", "name": "Zirkular"})
+        pid = int(left.read_text())
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {"outcome": "ended"})
+        self.assertFalse(ended(pid))
 
     def test_a_profile_that_never_ran_has_no_sessions(self):
         self.assertEqual(self.answer("sessions", titles=["ZIR-1"]), {"sessions": []})
@@ -3337,6 +3665,127 @@ class AdapterInstallTests(AdapterCase):
                       self.install("--harness-cmd", str(self.cmd)).stdout)
 
 
+class ProtectedFolderTests(AdapterCase):
+    """macOS lets a service write in some folders and not read there, so `install` makes none for them."""
+
+    platform = "darwin"
+
+    def setUp(self):
+        super().setUp()
+        self.user = self.fake_user_home
+        self.agents = self.user / "Library" / "LaunchAgents"
+        self.plist = self.agents / f"com.uesteibar.zk-auto.{PROFILE}.plist"
+
+    def install(self, *folders, env=None, tool=ZK_AUTO):
+        """`install` with an adapter whose sessions work in ``folders``; with none it does not say."""
+        said = f"'folders': {[str(f) for f in folders]!r}" if folders else ""
+        self.adapter(f"""
+_describe = describe
+
+
+def describe(call):
+    return {{**_describe(call), {said}}}
+""")
+        run = subprocess.run([sys.executable, "-c", ON_PLATFORM, self.platform, str(tool), "install", "--profile", PROFILE,
+                              "--harness-cmd", str(self.cmd)], capture_output=True, text=True, timeout=60,
+                             env={**self.env, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def loaded(self):
+        store = self.root / "launchd.json"
+        return "loaded" in json.loads(store.read_text()).values() if store.exists() else False
+
+    def refused(self, *folders, **more):
+        said = self.install(*folders, **more)
+        self.assertIn("No service installed", said)
+        self.assertFalse(self.plist.exists(), said)
+        self.assertFalse(self.loaded())
+        return said
+
+    def test_a_project_in_each_protected_place_gets_the_foreground_command(self):
+        for folder, place in ((self.user / "Documents" / "acme", "Documents"), (self.user / "Desktop", "Desktop"),
+                              (self.user / "Downloads" / "a" / "b", "Downloads"),
+                              (self.user / "Library/Mobile Documents/com~apple~CloudDocs/acme", "iCloud Drive"),
+                              ("/Volumes/Big Disk/acme", "another disk"),
+                              (self.user / "documents" / "acme", "Documents"), ("/volumes/usb/acme", "another disk")):
+            with self.subTest(folder=folder):
+                said = self.refused(self.user / "code" / "fine", folder)
+                self.assertIn(f"{folder}", said)
+                self.assertIn(place, said)
+                self.assertNotIn("fine", said)
+                self.assertIn(f"  {ZK_AUTO} watch --profile {PROFILE} --harness-cmd {self.cmd}\n", said)
+
+    def test_a_link_counts_by_where_it_leads(self):
+        real = self.user / "Documents" / "acme"
+        real.mkdir(parents=True)
+        (self.user / "acme").symlink_to(real)
+        said = self.refused(self.user / "acme")
+        self.assertIn(str(self.user / "acme"), said)
+        self.assertIn(str(real), said)
+        (self.user / "code").mkdir()
+        (self.user / "Documents" / "code").symlink_to(self.user / "code")
+        self.install(self.user / "Documents" / "code")
+        self.assertTrue(self.plist.exists())
+
+    def test_folders_next_to_one_and_the_home_itself_are_fine(self):
+        for folder in (self.user / "Documents-old", self.user / "code" / "Documents", self.user / "Library" / "acme",
+                       self.user, "/VolumesOld/acme"):
+            with self.subTest(folder=folder):
+                self.install(folder)
+                self.assertTrue(self.loaded())
+
+    def test_an_adapter_that_does_not_say_its_folders_gets_a_service(self):
+        self.install()
+        self.assertTrue(self.loaded())
+
+    def test_the_folders_must_be_full_paths(self):
+        for answer in ("['code/acme']", "'/acme'", "[1]"):
+            with self.subTest(answer=answer):
+                self.adapter(f"_describe = describe\n\n\ndef describe(call):\n    return {{**_describe(call), 'folders': {answer}}}\n")
+                run = self.zk("install", "--profile", PROFILE, "--harness-cmd", str(self.cmd))
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("folders must be", run.stderr)
+
+    def test_the_projects_of_harness_json_count(self):
+        folder = self.user / "Documents" / "acme"
+        folder.mkdir(parents=True)
+        self.home.mkdir(parents=True)
+        (self.home / "harness.json").write_text(json.dumps({"projects": {"ZIR": str(folder)}}))
+        (self.bin / "pi").write_text(FAKE_PI.replace("__PYTHON__", sys.executable))
+        (self.bin / "pi").chmod(0o755)
+        run = self.zk("install", "--profile", PROFILE, "--harness", "pi")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(str(folder), run.stdout)
+        self.assertFalse(self.plist.exists())
+
+    def test_zk_auto_itself_in_one_counts_and_the_command_can_be_pasted(self):
+        tool = self.user / "Library" / "Mobile Documents" / "zk-auto"
+        shutil.copytree(ZK_AUTO.parent, tool, ignore=shutil.ignore_patterns("__pycache__"))
+        said = self.refused(tool=tool / "zk-auto")
+        self.assertIn(str(tool), said)
+        self.assertIn(f"  '{tool / 'zk-auto'}' watch --profile {PROFILE}", said)
+
+    def test_the_service_of_an_earlier_install_is_removed(self):
+        self.install(self.user / "code")
+        self.assertTrue(self.loaded())
+        said = self.refused(self.user / "Documents" / "acme")
+        self.assertIn("stopped com.uesteibar.zk-auto", said)
+        self.assertIn(f"removed {self.plist}", said)
+        self.assertNotIn("removed", self.refused(self.user / "Documents" / "acme"))
+
+    def test_an_earlier_one_goes_also_when_nobody_is_logged_in_on_the_screen(self):
+        self.install(self.user / "code")
+        (self.root / "launchd.json").unlink()
+        self.refused(self.user / "Documents" / "acme", env={"FAKE_LAUNCHD_NO_SESSION": "1"})
+
+    def test_on_linux_none_of_this_changes_anything(self):
+        self.platform = "linux"
+        plain = self.install()
+        self.assertEqual(self.install(self.user / "Documents" / "acme", "/Volumes/Big Disk/acme"), plain)
+        self.assertIn(f"enabled and started zk-auto@{PROFILE}.service", plain)
+
+
 class NamedHarnessTests(ZkAutoCase):
     """`--harness NAME`: one of the bundled adapters, here Pi with a fake `pi`."""
 
@@ -3408,6 +3857,187 @@ class NamedHarnessTests(ZkAutoCase):
         (self.bin / "systemctl").unlink()
         run = self.zk("install", "--profile", PROFILE, "--harness", "pi")
         self.assertIn(f"watch --profile {PROFILE} --harness pi", run.stdout, run.stderr)
+
+
+class RunLockTests(AdapterCase):
+    """A session runs as long as its `_run` holds its lock, and no longer."""
+
+    def setUp(self):
+        super().setUp()
+        self.go = self.root / "go"
+        self.waits_for_go = f"""
+def turn(call, sid):
+    go = Path({str(self.go)!r})
+    while not go.exists() and go.parent.exists():  # the folder goes with the test
+        time.sleep(0.02)
+    return {{"outcome": "ended"}}
+"""
+
+    def status(self, *extra):
+        run = self.zk("status", "--profile", PROFILE, *extra)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def by_hand(self, ref, *extra):
+        """`_run` as a person starts it: with no lock to inherit."""
+        folder = self.state_dir / ref
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "prompt.md").write_text("Go")
+        run = subprocess.Popen([sys.executable, str(ZK_AUTO), "--profile", PROFILE, *extra, "_run", ref],
+                               env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(run.stdout.close)
+        self.sleepers.append(run)
+        return run
+
+    def passes(self, n):
+        """``n`` passes of as many processes, at the same moment."""
+        runs = [subprocess.Popen([sys.executable, str(ZK_AUTO), "once", "--profile", PROFILE], env=self.env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(n)]
+        said = [run.communicate(timeout=60)[0] for run in runs]
+        self.assertEqual([run.returncode for run in runs], [0] * n, said)
+        self.spawned += [int(pid) for text in said for pid in re.findall(r"\(pid (\d+)", text)]
+        return said
+
+    def test_passes_at_the_same_moment_start_an_issue_once(self):
+        self.board.add_issue("ZIR-1")  # its turn is over at once: a late pass must not start it again
+        self.passes(6)
+        self.assertEqual(len(self.spawned), 1)
+        self.turn_over(named("ZIR-1"))
+        self.assertEqual(len(self.calls("run")), 1)
+
+    def test_a_slow_pass_does_not_start_what_another_pass_started_and_finished(self):
+        looks, over = self.root / "looks", self.root / "over"
+        looks.mkdir()
+        # A pass asks for the sessions after it read the board. Two that get there together go on one after
+        # the other: the second when the turn of the first is over, and its run lock free.
+        self.adapter(f"""
+_sessions = sessions
+
+
+def sessions(call):
+    if "prefix" in call:
+        look = Path({str(looks)!r}) / str(time.time_ns())
+        look.touch()
+        end = time.time() + 2
+        while len(list(look.parent.iterdir())) < 2 and time.time() < end:
+            time.sleep(0.02)
+        while look != min(look.parent.iterdir()) and not Path({str(over)!r}).exists():
+            time.sleep(0.02)
+        time.sleep(0.5 if look != min(look.parent.iterdir()) else 0)
+    return _sessions(call)
+
+
+def turn(call, sid):
+    Path({str(over)!r}).touch()
+    return {{"outcome": "ended"}}
+""")
+        self.board.add_issue("ZIR-1")
+        self.passes(2)
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_passes_at_the_same_moment_deliver_a_wake_once(self):
+        self.held_issue("ZIR-1")
+        self.once()  # the first pass only records the end of the feed
+        self.board.add_event("ZIR-1", "comment.created", body="The grey ones")
+        self.passes(6)
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_a_pass_sees_a_session_as_soon_as_spawn_returns(self):
+        zk = mod_for_unit_tests()
+        silent = self.root / "silent"  # a `_run` that has not got to its first line yet
+        silent.write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+        silent.chmod(0o755)
+        args = zk.parse(["--profile", PROFILE, "--state-dir", str(self.state_dir), "once"])
+        self.state_dir.mkdir(parents=True)
+        issue = zk.Issue(FIRST, "ZIR-1", "ZIR-1", "toy:ZIR-1")  # a name from before workspaces
+        with unittest.mock.patch.object(zk.sys, "executable", str(silent)):
+            pid = zk.spawn(args, issue, "Go")
+            self.addCleanup(os.waitpid, pid, 0)
+            self.addCleanup(os.kill, pid, signal.SIGKILL)
+            self.assertEqual(zk.live_runs(args), {named("ZIR-1")})
+            self.assertIsNone(zk.spawn(args, issue, "Go"))
+
+    def test_a_killed_run_is_free_at_once_also_while_its_harness_goes_on(self):
+        self.adapter(self.waits_for_go)
+        self.board.add_issue("ZIR-1")
+        pid = self.once().pids[0]
+        self.assertTrue(wait_for(lambda: self.calls("run")))
+        self.assertRegex(self.status(), rf"working +{named('ZIR-1')}")
+        os.kill(pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: ended(pid)))
+        self.assertRegex(self.status(), rf"idle \(waits\) +{named('ZIR-1')}")
+        self.go.touch()
+
+    def test_what_the_harness_leaves_running_does_not_count_as_the_session(self):
+        left = self.root / "left"
+        for key, inherits in (("ZIR-1", "stdout=sys.stderr"), ("ZIR-2", "")):  # and one that keeps the adapter's stdout
+            with self.subTest(inherits=inherits):
+                self.adapter(f"""
+import subprocess
+
+
+def turn(call, sid):
+    child = subprocess.Popen(["/bin/sleep", "60"], close_fds=False, start_new_session=True, {inherits})
+    with open({str(left)!r}, "a") as f:
+        f.write(f"{{child.pid}}\\n")
+    return {{"outcome": "ended"}}
+""")
+                self.board.add_issue(key)
+                self.once()
+                self.assertTrue(wait_for(left.exists))
+                self.assertIn("outcome ended", self.turn_over(named(key)))
+                pid = int(left.read_text().splitlines()[-1])
+                self.addCleanup(os.kill, pid, signal.SIGKILL)
+                self.assertFalse(ended(pid))
+                self.assertRegex(self.status(), rf"idle \(waits\) +{named(key)}")
+
+    def test_a_lock_file_that_nobody_holds_means_nothing(self):
+        lock = self.run_lock("ZIR-1")
+        lock.parent.mkdir(parents=True)
+        lock.write_text(str(os.getpid()))
+        self.board.add_issue("ZIR-1")
+        self.assertEqual(len(self.once().pids), 1)
+
+    def test_a_run_of_another_state_folder_does_not_count(self):
+        self.held_issue("ZIR-1")
+        self.live_run("ZIR-1")
+        self.assertRegex(self.status(), rf"working +{named('ZIR-1')}")
+        self.assertRegex(self.status("--state-dir", str(self.root / "other")), rf"idle \(waits\) +{named('ZIR-1')}")
+
+    def test_a_run_started_by_hand_counts_and_a_second_one_is_refused(self):
+        self.adapter(self.waits_for_go)
+        self.held_issue("ZIR-1")
+        first = self.by_hand("ZIR-1")  # the bare key: an issue of the first workspace
+        self.assertTrue(wait_for(lambda: self.calls("run")))
+        self.assertRegex(self.status(), rf"working +{named('ZIR-1')}")
+        second = self.by_hand(named("ZIR-1"))
+        self.assertIn(f"a session of {named('ZIR-1')} runs already", second.communicate(timeout=60)[0])
+        self.assertEqual(second.returncode, 1)
+        self.go.touch()
+        self.assertEqual(first.wait(timeout=60), 0)
+        self.assertEqual(len(self.calls("run")), 1)
+        self.assertRegex(self.status(), rf"idle \(waits\) +{named('ZIR-1')}")
+
+    def test_looking_at_the_locks_never_stops_a_start(self):
+        zk = mod_for_unit_tests()
+        args = zk.parse(["--profile", PROFILE, "--state-dir", str(self.state_dir), "once"])
+        self.state_dir.mkdir(parents=True)
+        self.run_lock("ZIR-1").parent.mkdir(parents=True)
+        self.run_lock("ZIR-1").touch()
+        looks = [subprocess.Popen([sys.executable, "-c", (
+            "import importlib.util, sys, time\nfrom importlib.machinery import SourceFileLoader\n"
+            f"loader = SourceFileLoader('zk', {str(ZK_AUTO)!r})\n"
+            "zk = importlib.util.module_from_spec(importlib.util.spec_from_loader('zk', loader))\nloader.exec_module(zk)\n"
+            f"args = zk.parse(['--profile', 'p', '--state-dir', {str(self.state_dir)!r}, 'status'])\n"
+            "print('looking', flush=True)\nwhile True: zk.live_runs(args)")], stdout=subprocess.PIPE,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}) for _ in range(3)]
+        self.sleepers += looks
+        for look in looks:
+            self.addCleanup(look.stdout.close)
+            look.stdout.readline()
+        for _ in range(300):
+            with zk.run_lock(args, named("ZIR-1")) as lock:
+                self.assertTrue(lock)
 
 
 class BackgroundWorkTests(AdapterCase):
