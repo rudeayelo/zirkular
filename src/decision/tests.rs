@@ -76,6 +76,35 @@ fn a_draft_with_an_approval_is_refused_saying_the_draft_is_approved_itself() {
 }
 
 #[test]
+fn a_draft_needs_text_to_approve_and_short_meta_lines() {
+    assert!(refusal(json!([{"type": "draft", "text": "  "}]))
+        .contains("text is required: the draft to approve"));
+    let long = "x".repeat(MAX_TEXT_CHARS + 1);
+    assert!(
+        refusal(json!([{"type": "draft", "text": long}])).contains(&format!(
+            "text must have at most {MAX_TEXT_CHARS} characters"
+        ))
+    );
+    let lines: Vec<Value> = (0..=MAX_META)
+        .map(|n| json!({"label": format!("L{n}"), "value": "v"}))
+        .collect();
+    assert!(
+        refusal(json!([{"type": "draft", "text": "x", "meta": lines}])).contains(&format!(
+            "at most {MAX_META} meta lines; you sent {}",
+            MAX_META + 1
+        ))
+    );
+    assert!(refusal(
+        json!([{"type": "draft", "text": "x", "meta": [{"label": " ", "value": "v"}]}])
+    )
+    .contains("meta label is required"));
+    assert!(refusal(
+        json!([{"type": "draft", "text": "x", "meta": [{"label": "To", "value": ""}]}])
+    )
+    .contains("meta value is required"));
+}
+
+#[test]
 fn two_answer_blocks_cannot_share_an_id() {
     let twice = json!([{"type": "free_text", "id": "why"}, {"type": "number", "id": "why", "min": 1, "max": 2}]);
     assert!(refusal(twice).contains("\"why\""));
@@ -138,6 +167,20 @@ fn a_demo_variant_keeps_the_width_it_was_made_for() {
     let pictured = json!([{"type": "variants", "options": [
         {"label": "A", "image": "att_1", "frame": "phone"}, {"label": "B", "image": "att_2"}]}]);
     assert!(refusal(pictured).contains("frame"));
+}
+
+#[test]
+fn a_variant_option_needs_a_label_and_a_sound_id() {
+    assert_eq!(
+        refusal(json!([{"type": "variants", "id": "look", "options": [
+            {"label": " ", "image": "att_1"}, {"label": "B", "image": "att_2"}]}])),
+        "blocks[0] (variants \"look\") options[0]: label is required"
+    );
+    assert_eq!(
+        refusal(json!([{"type": "variants", "id": "look", "options": [
+            {"id": "bad id", "label": "A", "image": "att_1"}, {"label": "B", "image": "att_2"}]}])),
+        "blocks[0] (variants \"look\") options[0]: id \"bad id\" must be at most 40 letters, digits, _ or -"
+    );
 }
 
 #[test]
@@ -295,6 +338,60 @@ fn a_request_needs_at_least_one_required_answer_block() {
     assert!(checked(json!([
         {"type": "choice", "options": [{"label": "A"}, {"label": "B"}]},
         {"type": "free_text", "id": "note", "optional": true}
+    ]))
+    .is_ok());
+}
+
+#[test]
+fn a_free_text_that_says_optional_without_the_flag_is_refused_with_both_ways_out() {
+    assert_eq!(
+        refusal(json!([
+            {"type": "choice", "options": [{"label": "A"}, {"label": "B"}]},
+            {"type": "free_text", "id": "note", "label": "Anything else (optional)"}
+        ])),
+        "blocks[1] (free_text \"note\"): it says \"(optional)\" but the person must write in it before they can send. Add \"optional\": true, or take \"(optional)\" out if the answer is required"
+    );
+}
+
+#[test]
+fn the_optional_words_in_a_placeholder_or_any_letter_case_or_spanish_need_the_flag() {
+    let choice = json!({"type": "choice", "options": [{"label": "A"}, {"label": "B"}]});
+    for (free_text, word) in [
+        (
+            json!({"type": "free_text", "id": "note", "placeholder": "Anything else (optional)"}),
+            "(optional)",
+        ),
+        (
+            json!({"type": "free_text", "id": "note", "label": "Anything else (OPTIONAL)"}),
+            "(optional)",
+        ),
+        (
+            json!({"type": "free_text", "id": "note", "label": "Algo más (Opcional)"}),
+            "(opcional)",
+        ),
+    ] {
+        let refused = refusal(json!([choice.clone(), free_text]));
+        assert!(
+            refused.starts_with("blocks[1] (free_text \"note\")"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains(&format!("it says \"{word}\"")),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn the_flag_makes_an_optional_label_fine_and_optional_without_parentheses_is_not_matched() {
+    assert!(checked(json!([
+        {"type": "choice", "options": [{"label": "A"}, {"label": "B"}]},
+        {"type": "free_text", "id": "note", "label": "Anything else (optional)", "optional": true}
+    ]))
+    .is_ok());
+    assert!(checked(json!([
+        {"type": "choice", "options": [{"label": "A"}, {"label": "B"}]},
+        {"type": "free_text", "id": "features", "label": "Which optional features do you want?"}
     ]))
     .is_ok());
 }

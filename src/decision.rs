@@ -29,6 +29,8 @@ const MAX_DOMAIN_CHARS: usize = 253;
 /// How far a number may sit off its step and still count as on it.
 const STEP_TOLERANCE: f64 = 1e-9;
 const WWW: &str = "www.";
+/// Words that say a free_text may be left empty. Without `optional: true` the person must write in it to send.
+const OPTIONAL_WORDS: [&str; 2] = ["(optional)", "(opcional)"];
 
 /// The external app a request is about. Its icon is shown beside the request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -141,7 +143,7 @@ pub enum Block {
         label: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
-        /// The human may leave it empty: it then has no value in the answer. Say "(optional)" in the label so they know.
+        /// The human may leave it empty: it then has no value in the answer. Say "(optional)" in the label so they know, and set this flag with it: a "(optional)" label without it is refused.
         #[serde(default, skip_serializing_if = "is_false")]
         optional: bool,
     },
@@ -423,6 +425,29 @@ fn required_short(value: &str, field: &str, max: usize, at: &str) -> Result<Stri
         .ok_or_else(|| invalid(format!("{at}: {field} is required")))
 }
 
+/// The word that says a free_text may be left empty, when its label or placeholder has one.
+fn optional_word(label: Option<&str>, placeholder: Option<&str>) -> Option<&'static str> {
+    [label, placeholder].into_iter().flatten().find_map(|text| {
+        let text = text.to_lowercase();
+        OPTIONAL_WORDS.into_iter().find(|word| text.contains(*word))
+    })
+}
+
+/// A free_text that is not `optional` but says "(optional)": the person would have to write in it to send.
+fn refuse_optional_word(
+    at: &str,
+    optional: bool,
+    label: Option<&str>,
+    placeholder: Option<&str>,
+) -> Result<()> {
+    let Some(word) = optional_word(label, placeholder).filter(|_| !optional) else {
+        return Ok(());
+    };
+    Err(invalid(format!(
+        "{at}: it says \"{word}\" but the person must write in it before they can send. Add \"optional\": true, or take \"{word}\" out if the answer is required"
+    )))
+}
+
 fn id_field(id: &str, fallback: &str, at: &str) -> Result<String> {
     let id = id.trim();
     let id = if id.is_empty() { fallback } else { id };
@@ -551,6 +576,78 @@ fn one_recommended(count: usize, at: &str) -> Result<()> {
     Ok(())
 }
 
+fn checked_variant(n: usize, o: &VariantOption, at: &str) -> Result<VariantOption> {
+    let here = format!("{at} options[{n}]");
+    let image = o.image.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let demo = o.demo.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if image.is_some() == demo.is_some() {
+        return Err(invalid(format!(
+            "{here}: a variant needs an image or a demo attachment, one of them; for options without pictures use a choice block"
+        )));
+    }
+    if image.is_some() && o.frame.is_some() {
+        return Err(invalid(format!(
+            "{here}: frame is the width a demo was made for; an image variant has none"
+        )));
+    }
+    Ok(VariantOption {
+        id: id_field(&o.id, &(n + 1).to_string(), &here)?,
+        label: required_short(&o.label, "label", MAX_LABEL_CHARS, &here)?,
+        detail: short(&o.detail, "detail", MAX_DETAIL_CHARS, &here)?,
+        recommended: o.recommended,
+        image: image.map(str::to_string),
+        demo: demo.map(str::to_string),
+        frame: o.frame,
+    })
+}
+
+/// A range's recommended [low, high]: both on the scale, and low not above high.
+fn checked_band(scale: &Scale<'_>, band: &[Number; 2], at: &str) -> Result<()> {
+    let [lo, hi] = band;
+    if let Some(why) = scale.misfit(lo).or_else(|| scale.misfit(hi)) {
+        return Err(invalid(format!("{at}: suggested {why}")));
+    }
+    if float(lo) > float(hi) {
+        return Err(invalid(format!(
+            "{at}: suggested needs [low, high] with low <= high; you sent [{lo}, {hi}]"
+        )));
+    }
+    Ok(())
+}
+
+/// The draft to approve: not blank, and within the length a request takes.
+fn checked_draft_text(at: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(invalid(format!(
+            "{at}: text is required: the draft to approve"
+        )));
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(invalid(format!(
+            "{at}: text must have at most {MAX_TEXT_CHARS} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// The read-only lines above a draft: at most `MAX_META`, each with a label and a value.
+fn checked_meta(at: &str, meta: Vec<Meta>) -> Result<Vec<Meta>> {
+    if meta.len() > MAX_META {
+        return Err(invalid(format!(
+            "{at}: at most {MAX_META} meta lines; you sent {}",
+            meta.len()
+        )));
+    }
+    meta.iter()
+        .map(|m| {
+            Ok(Meta {
+                label: required_short(&m.label, "meta label", MAX_LABEL_CHARS, at)?,
+                value: required_short(&m.value, "meta value", MAX_LABEL_CHARS, at)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()
+}
+
 fn checked_block(i: usize, block: Block) -> Result<Block> {
     let at = place(i, &block);
     let at = at.as_str();
@@ -674,15 +771,8 @@ fn checked_block(i: usize, block: Block) -> Result<Block> {
                 step: step.as_ref(),
             };
             scale.check(at, "range")?;
-            if let Some([lo, hi]) = &suggested {
-                if let Some(why) = scale.misfit(lo).or_else(|| scale.misfit(hi)) {
-                    return Err(invalid(format!("{at}: suggested {why}")));
-                }
-                if float(lo) > float(hi) {
-                    return Err(invalid(format!(
-                        "{at}: suggested needs [low, high] with low <= high; you sent [{lo}, {hi}]"
-                    )));
-                }
+            if let Some(band) = &suggested {
+                checked_band(&scale, band, at)?;
             }
             Block::Range {
                 id: id_field(&id, fallback, at)?,
@@ -704,30 +794,7 @@ fn checked_block(i: usize, block: Block) -> Result<Block> {
             let options = options
                 .iter()
                 .enumerate()
-                .map(|(n, o)| {
-                    let here = format!("{at} options[{n}]");
-                    let image = o.image.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                    let demo = o.demo.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                    if image.is_some() == demo.is_some() {
-                        return Err(invalid(format!(
-                            "{here}: a variant needs an image or a demo attachment, one of them; for options without pictures use a choice block"
-                        )));
-                    }
-                    if image.is_some() && o.frame.is_some() {
-                        return Err(invalid(format!(
-                            "{here}: frame is the width a demo was made for; an image variant has none"
-                        )));
-                    }
-                    Ok(VariantOption {
-                        id: id_field(&o.id, &(n + 1).to_string(), &here)?,
-                        label: required_short(&o.label, "label", MAX_LABEL_CHARS, &here)?,
-                        detail: short(&o.detail, "detail", MAX_DETAIL_CHARS, &here)?,
-                        recommended: o.recommended,
-                        image: image.map(str::to_string),
-                        demo: demo.map(str::to_string),
-                        frame: o.frame,
-                    })
-                })
+                .map(|(n, o)| checked_variant(n, o, at))
                 .collect::<Result<Vec<_>>>()?;
             unique_option_ids(options.iter().map(|o| o.id.as_str()), at)?;
             one_recommended(options.iter().filter(|o| o.recommended).count(), at)?;
@@ -742,12 +809,15 @@ fn checked_block(i: usize, block: Block) -> Result<Block> {
             label,
             placeholder,
             optional,
-        } => Block::FreeText {
-            id: id_field(&id, fallback, at)?,
-            label: short(&label, "label", MAX_LABEL_CHARS, at)?,
-            placeholder: short(&placeholder, "placeholder", MAX_LABEL_CHARS, at)?,
-            optional,
-        },
+        } => {
+            refuse_optional_word(at, optional, label.as_deref(), placeholder.as_deref())?;
+            Block::FreeText {
+                id: id_field(&id, fallback, at)?,
+                label: short(&label, "label", MAX_LABEL_CHARS, at)?,
+                placeholder: short(&placeholder, "placeholder", MAX_LABEL_CHARS, at)?,
+                optional,
+            }
+        }
         Block::Approval { id, label } => Block::Approval {
             id: id_field(&id, fallback, at)?,
             label: short(&label, "label", MAX_LABEL_CHARS, at)?,
@@ -759,31 +829,8 @@ fn checked_block(i: usize, block: Block) -> Result<Block> {
             format,
             meta,
         } => {
-            if text.trim().is_empty() {
-                return Err(invalid(format!(
-                    "{at}: text is required: the draft to approve"
-                )));
-            }
-            if text.chars().count() > MAX_TEXT_CHARS {
-                return Err(invalid(format!(
-                    "{at}: text must have at most {MAX_TEXT_CHARS} characters"
-                )));
-            }
-            if meta.len() > MAX_META {
-                return Err(invalid(format!(
-                    "{at}: at most {MAX_META} meta lines; you sent {}",
-                    meta.len()
-                )));
-            }
-            let meta = meta
-                .iter()
-                .map(|m| {
-                    Ok(Meta {
-                        label: required_short(&m.label, "meta label", MAX_LABEL_CHARS, at)?,
-                        value: required_short(&m.value, "meta value", MAX_LABEL_CHARS, at)?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            checked_draft_text(at, &text)?;
+            let meta = checked_meta(at, meta)?;
             Block::Draft {
                 id: id_field(&id, fallback, at)?,
                 label: short(&label, "label", MAX_LABEL_CHARS, at)?,
