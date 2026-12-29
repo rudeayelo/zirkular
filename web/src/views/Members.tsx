@@ -19,6 +19,7 @@ import { AvatarPicker } from './AvatarPicker'
 import { Devices } from './Devices'
 import { NotFound } from './NotFound'
 import { NotificationsSection } from './Notifications'
+import { ShortcutsSection } from './ShortcutsSection'
 import { kindOf } from './decision/kind'
 
 function MemberRow({ m }: { m: MemberT }) {
@@ -189,6 +190,7 @@ export function Member() {
               <Devices />
             </ScrollSection>
           )}
+          <ShortcutsSection member={p.id} />
           {p.id === me && (
             <div className="danger-zone">
               <div>
