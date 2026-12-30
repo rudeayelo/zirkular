@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.uesteibar.zirkular.api.AnswerDraft
 import com.uesteibar.zirkular.api.ZirkularApi
 import com.uesteibar.zirkular.replica.AgentRequest
+import com.uesteibar.zirkular.replica.IssueFile
 import com.uesteibar.zirkular.replica.UNDO_WINDOW_MS
 import com.uesteibar.zirkular.replica.ReplicaStore
 import com.uesteibar.zirkular.replica.ReplicaWrites
@@ -88,8 +89,6 @@ import com.uesteibar.zirkular.ui.files.PictureViewer
 import com.uesteibar.zirkular.ui.icons.ZkAvatar
 import com.uesteibar.zirkular.ui.icons.ZkIcon
 import com.uesteibar.zirkular.ui.icons.ZkIcons
-import com.uesteibar.zirkular.ui.editor.EditorState
-import com.uesteibar.zirkular.ui.editor.TableBar
 import com.uesteibar.zirkular.ui.markdown.MarkdownLinks
 import com.uesteibar.zirkular.ui.markdown.codeCopier
 import com.uesteibar.zirkular.ui.pickers.asToaster
@@ -150,6 +149,8 @@ fun RequestScreen(
         }
     }
 
+    val pictures = rememberAnswerPictures(uiState.drafts, replica, state.key, writes, writeScope, onToast)
+
     when (entry) {
         null -> {
             Column(Modifier.fillMaxSize().background(Zk.colors.bg)) {
@@ -181,6 +182,7 @@ fun RequestScreen(
                 onOpenUrl = onOpenUrl,
                 onToast = onToast,
                 onAnswerFailed = onAnswerFailed,
+                pictures = pictures,
             )
         }
         is InboxEntry.Group -> {
@@ -203,10 +205,14 @@ fun RequestScreen(
                 onOpenUrl = onOpenUrl,
                 onToast = onToast,
                 onAnswerFailed = onAnswerFailed,
+                pictures = pictures,
             )
         }
     }
 }
+
+/** How the field of a block of a request takes pictures, or that of its own words when the block is null. */
+internal typealias PicturesOf = (request: AgentRequest, block: String?, open: (IssueFile) -> Unit) -> FieldPictures
 
 private data class OpenMedia(val items: List<MediaItem>, val index: Int, val forRequest: AgentRequest)
 
@@ -230,6 +236,7 @@ private fun SingleRequestPage(
     onOpenUrl: (String) -> Unit,
     onToast: (String) -> Unit,
     onAnswerFailed: (requestId: String, refused: WriteResult.Refused) -> Unit,
+    pictures: PicturesOf,
 ) {
     val c = Zk.colors
     val state by replica.state.collectAsStateWithLifecycle()
@@ -251,7 +258,7 @@ private fun SingleRequestPage(
     var sending by remember(request.id) { mutableStateOf(false) }
     var justSentOptionId by remember(request.id) { mutableStateOf<String?>(null) }
     var openMedia by remember { mutableStateOf<OpenMedia?>(null) }
-    var markdownPic by remember { mutableStateOf<com.uesteibar.zirkular.replica.IssueFile?>(null) }
+    var markdownPic by remember { mutableStateOf<IssueFile?>(null) }
 
     val mdLinks = remember(onOpenMember, onOpenProject, onOpenIssue, onOpenUrl, onToast, context) {
         MarkdownLinks(
@@ -264,12 +271,10 @@ private fun SingleRequestPage(
         )
     }
 
-    fun updateDraft(next: DecisionDraft) {
-        uiState.drafts[request.id] = next
-    }
+    fun updateDraft(change: (DecisionDraft) -> DecisionDraft) = uiState.drafts.change(request, change)
 
     fun deliver(activeDraft: DecisionDraft, approved: Boolean? = null, directOption: String? = null) {
-        if (!canWrite || sending) return
+        if (!canWrite || sending || uiState.drafts.isUploading(request.id)) return
         val summary = answerLine(request, activeDraft, approved)
         sending = true
         if (directOption != null) justSentOptionId = directOption
@@ -316,7 +321,7 @@ private fun SingleRequestPage(
     // A decision field being written in owns the space above the keyboard: the action bar steps aside, and
     // comes back when the keyboard closes (which also ends the writing) or the focus leaves.
     var writing by remember(request.id) { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<EditorState?>(null) }
+    var editing by remember { mutableStateOf<AnswerWriting?>(null) }
     val focusManager = LocalFocusManager.current
     OnKeyboardClosed(request.id) { if (writing) focusManager.clearFocus() }
 
@@ -454,6 +459,8 @@ private fun SingleRequestPage(
                             },
                             onOpenOptionMedia = { openMediaKey(it.mediaKey, swipe = false) },
                             onWriting = { editing = it },
+                            uploading = uiState.drafts.isUploading(request.id),
+                            pictures = { pictures(request, it, mdLinks.onPicture) },
                         )
                     }
                     request.answer != null -> {
@@ -486,7 +493,7 @@ private fun SingleRequestPage(
 
                 Spacer(Modifier.height(maxOf(110.dp, with(LocalDensity.current) { barHeight.toDp() })))
             }
-            TableBar(editing, toasts.asToaster())
+            AnswerBar(editing, r, canWrite, toasts.asToaster())
         }
 
         // Floating action bar at bottom when pending for me
@@ -501,6 +508,7 @@ private fun SingleRequestPage(
                 draft = draft,
                 canWrite = canWrite,
                 sending = sending,
+                uploading = uiState.drafts.isUploading(request.id),
                 onSend = { deliver(draft) },
                 onDecide = { yes -> deliver(draft, approved = yes) },
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
@@ -517,7 +525,7 @@ private fun SingleRequestPage(
             ticketCache = ticketCache,
             draft = draft,
             onPickOption = if (request.state == AgentRequest.PENDING && canWrite) {
-                { updateDraft(draft.picking(it)) }
+                { option -> updateDraft { it.picking(option) } }
             } else {
                 null
             },
@@ -548,6 +556,7 @@ private fun BundleRequestPage(
     onOpenUrl: (String) -> Unit,
     onToast: (String) -> Unit,
     onAnswerFailed: (requestId: String, refused: WriteResult.Refused) -> Unit,
+    pictures: PicturesOf,
 ) {
     val c = Zk.colors
     val state by replica.state.collectAsStateWithLifecycle()
@@ -563,7 +572,8 @@ private fun BundleRequestPage(
     val newestCreated = remember(rs) { rs.maxOfOrNull { it.createdAt } ?: 0L }
     val app = remember(rs) { sharedApp(rs) }
     val answered = answeredCount(rs)
-    val picks = remember(rs) { recommendedPicks(rs) }
+    // One whose picture is on its way is being answered in other words.
+    val picks = recommendedPicks(rs).filterNot { uiState.drafts.isUploading(it.request.id) }
 
     // Track answers sent during this bundle visit so Undo on the closing toast takes them all back
     val sessionSent = remember(group.id) { mutableStateMapOf<String, Deferred<WriteResult<AgentRequest>>>() }
@@ -575,9 +585,9 @@ private fun BundleRequestPage(
         )
     }
     var sendingId by remember { mutableStateOf<String?>(null) }
-    var editing by remember { mutableStateOf<EditorState?>(null) }
+    var editing by remember { mutableStateOf<AnswerWriting?>(null) }
     var openMedia by remember { mutableStateOf<OpenMedia?>(null) }
-    var markdownPic by remember { mutableStateOf<com.uesteibar.zirkular.replica.IssueFile?>(null) }
+    var markdownPic by remember { mutableStateOf<IssueFile?>(null) }
 
     val context = LocalContext.current
     val mdLinks = remember(onOpenMember, onOpenProject, onOpenIssue, onOpenUrl, onToast, context) {
@@ -616,7 +626,7 @@ private fun BundleRequestPage(
     }
 
     fun answerLineRequest(req: AgentRequest, draft: DecisionDraft, approved: Boolean? = null) {
-        if (!canWrite || sendingId != null) return
+        if (!canWrite || sendingId != null || uiState.drafts.isUploading(req.id)) return
         sendingId = req.id
         val deferred = writeScope.async { uiState.drafts.send(writes, req, draft, approved) }
         sessionSent[req.id] = deferred
@@ -825,12 +835,14 @@ private fun BundleRequestPage(
                         now = now,
                         canWrite = canWrite,
                         sending = sendingId == lineReq.id,
+                        uploading = uiState.drafts.isUploading(lineReq.id),
+                        pictures = pictures,
                         credentials = creds,
                         api = api,
                         ticketCache = ticketCache,
                         mdLinks = mdLinks,
                         onToggle = { activeId = if (expanded) null else lineReq.id },
-                        onDraftChange = { uiState.drafts[lineReq.id] = it },
+                        onDraftChange = { uiState.drafts.change(lineReq, it) },
                         onDirectPickChoice = { blockId, optId ->
                             val next = lineDraft.copy(values = lineDraft.values + (blockId to BlockValue.Choice(optId)))
                             answerLineRequest(lineReq, next)
@@ -871,7 +883,7 @@ private fun BundleRequestPage(
 
             Spacer(Modifier.height(48.dp))
         }
-        TableBar(editing, toasts.asToaster())
+        AnswerBar(editing, r, canWrite, toasts.asToaster())
     }
 
     openMedia?.let { om ->
@@ -885,7 +897,7 @@ private fun BundleRequestPage(
             ticketCache = ticketCache,
             draft = d,
             onPickOption = if (req.state == AgentRequest.PENDING && canWrite) {
-                { uiState.drafts[req.id] = d.picking(it) }
+                { option -> uiState.drafts.change(req) { it.picking(option) } }
             } else {
                 null
             },
@@ -905,17 +917,19 @@ private fun BundleLineRow(
     now: Long,
     canWrite: Boolean,
     sending: Boolean,
+    uploading: Boolean,
+    pictures: PicturesOf,
     credentials: com.uesteibar.zirkular.api.Credentials?,
     api: ZirkularApi,
     ticketCache: DemoTicketCache,
     mdLinks: MarkdownLinks,
     onToggle: () -> Unit,
-    onDraftChange: (DecisionDraft) -> Unit,
+    onDraftChange: ((DecisionDraft) -> DecisionDraft) -> Unit,
     onDirectPickChoice: (blockId: String, optionId: String) -> Unit,
     onSend: () -> Unit,
     onDecide: (approved: Boolean) -> Unit,
     onReopen: () -> Unit,
-    onWriting: (EditorState?) -> Unit,
+    onWriting: (AnswerWriting?) -> Unit,
     onOpenMedia: (key: String, swipe: Boolean) -> Unit,
 ) {
     val c = Zk.colors
@@ -1060,12 +1074,15 @@ private fun BundleLineRow(
                         onDirectPickChoice = onDirectPickChoice,
                         onOpenOptionMedia = { onOpenMedia(it.mediaKey, false) },
                         onWriting = onWriting,
+                        uploading = uploading,
+                        pictures = { pictures(request, it, mdLinks.onPicture) },
                     )
                     InlineRequestActionBar(
                         request = request,
                         draft = draft,
                         canWrite = canWrite,
                         sending = sending,
+                        uploading = uploading,
                         onSend = onSend,
                         onDecide = onDecide,
                     )

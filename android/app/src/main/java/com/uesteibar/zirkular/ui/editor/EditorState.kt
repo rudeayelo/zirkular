@@ -44,8 +44,9 @@ private class Paste(val before: Edit, val after: Edit, var undone: Boolean = fal
 /**
  * The text being edited: the blocks, the field of each, who has the caret and what is being typed.
  * [onChange] gets the Markdown whenever the writer changed it (never when it was only loaded).
+ * Without [mentions], an `@` is only a letter.
  */
-class EditorState(initial: String, private val scope: CoroutineScope) {
+class EditorState(initial: String, private val scope: CoroutineScope, val mentions: Boolean = true) {
     var doc by mutableStateOf(shown(EditorDoc.parse(initial)))
         private set
     var focusedId by mutableStateOf<Long?>(null)
@@ -182,7 +183,7 @@ class EditorState(initial: String, private val scope: CoroutineScope) {
         }
         val state = fields[id] ?: return
         trigger = if (focusedId == id && state.selection.collapsed) {
-            triggerIn(was.withText(text), caret)?.let { ActiveTrigger(id, it, caret) }
+            triggerIn(was.withText(text), caret)?.takeIf { mentions || it.kind != TriggerKind.Mention }?.let { ActiveTrigger(id, it, caret) }
         } else {
             null
         }
@@ -423,20 +424,23 @@ class EditorState(initial: String, private val scope: CoroutineScope) {
         onChange(now)
     }
 
-    /** A picture is being uploaded: a stand-in shows after the block that has the caret. */
-    fun beginUpload(name: String): Long {
+    /** A picture is being uploaded: a stand-in shows after the block [after], or the one that has the caret. */
+    fun beginUpload(name: String, after: Long? = null): Long {
         val token = ++tokens
         // A cell holds no picture block: it goes under the table.
-        val at = focusedCell?.let { doc.blocks[it.block].id } ?: focusedId ?: doc.blocks.lastOrNull()?.id
+        val at = after ?: focusedCell?.let { doc.blocks[it.block].id } ?: focusedId ?: doc.blocks.lastOrNull()?.id
         uploads += Upload(token, name, at)
         return token
     }
 
-    /** The upload is over: the picture goes in where the stand-in was, or nothing does when it failed. */
-    fun finishUpload(token: Long, file: IssueFile?) {
-        val upload = uploads.firstOrNull { it.token == token } ?: return
+    /**
+     * The upload is over: the picture goes in where the stand-in was, or nothing does when it failed. Returns the block
+     * it is in.
+     */
+    fun finishUpload(token: Long, file: IssueFile?): Long? {
+        val upload = uploads.firstOrNull { it.token == token } ?: return null
         uploads.remove(upload)
-        if (file == null || mediaKind(file) == null) return
+        if (file == null || mediaKind(file) == null) return null
         uploaded[file.id] = file
         val line = EditorBlock(BlockKind.Paragraph, fileMarkdown(file))
         val i = indexOf(upload.afterBlockId).let { if (it < 0) doc.blocks.lastIndex else it }
@@ -449,6 +453,7 @@ class EditorState(initial: String, private val scope: CoroutineScope) {
         doc = shown(doc.copy(blocks = blocks.mapIndexed { k, b -> if (b === line || k == i + 1) b.copy(gap = null) else b }))
         syncFields()
         commit()
+        return line.id
     }
 
     companion object {
