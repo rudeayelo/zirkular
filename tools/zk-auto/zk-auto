@@ -40,6 +40,9 @@ alone. These turns run outside --max-running, never beside a live turn of the sa
 --max-running counts sessions on a zk-auto turn plus sessions that own a live
 notifying background process; a session idle while it waits on a person costs
 nothing.
+To work on more things at once, raise --max-running (all projects together, default 2). Add --max-per-project
+only so that one project does not take every slot: with 4 and 1, an agent with one project runs 1 at a time.
+`install` keeps both for the service, `once` and `status`, in zk-auto-limits.json in the profile's home.
 
 Answers without a claim: a person answered a request of this agent on an issue that no zk-auto session
 holds. A chat may have asked and read the answer itself, so zk-auto waits 5 minutes. If the agent did
@@ -127,7 +130,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import namedtuple
+from collections import Counter, namedtuple
 from pathlib import Path
 
 URL_VAR = "ZIRKULAR_URL"
@@ -158,6 +161,9 @@ HARNESS_LOG = "harness.log"  # in an issue folder: what the adapter printed duri
 WEB_LINKS = ("https://", "http://", "mailto:")  # what the web app renders as a markdown link
 SERVICE_CMD_TIMEOUT = 60
 BOOTOUT_SECONDS = 40  # launchd gives a service 20 s to end before it kills it
+LIMITS_FILE = "zk-auto-limits.json"  # in the profile's home: the limits that `install` was given
+LIMITS = ("max_running", "max_per_project")
+DEFAULT_MAX_RUNNING = 2
 ROUTER_TIMEOUT = 10
 ROUTE_FIELDS = ("model", "provider", "reasoning")
 ROUTER_REASONING = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -1191,7 +1197,7 @@ def answer_mention(args, board, issue, entries):
     return True
 
 
-def judge_answer(args, board, info, entries, free, now):
+def judge_answer(args, board, info, entries, slots, now):
     """What becomes of the answers ``entries`` on an issue without a zk-auto claim: ("wake", why, those
     that nobody read), ("wait", why, []) or ("drop", why, []). ``info`` is the issue in the list of those
     assigned to this agent, or None. The board is asked only when all that is known says "wake"."""
@@ -1202,7 +1208,7 @@ def judge_answer(args, board, info, entries, free, now):
         return "drop", f"the issue is {'in ' + STATUS_LABELS[info['status']] if info else 'not assigned to this agent'}", []
     if info.get("paused_at"):
         return "wait", "waits: the issue is paused", []
-    if not free:
+    if slots.held_by(issue_ref(info["workspace"], info["key"])):
         return "wait", WAITS_FOR_SLOT, []
     me_id = board.me()["id"]
     page = board.call("GET", issue_path(Issue(info["workspace"], info["key"], "", ""))) or {}
@@ -1220,24 +1226,25 @@ def judge_answer(args, board, info, entries, free, now):
     return ("wake", None, unread) if unread else ("drop", "the agent did something there since", [])
 
 
-def judge_answers(args, board, issues, assigned, answers, blocked, free, dry, now):
+def judge_answers(args, board, issues, assigned, answers, blocked, slots, dry, now):
     """``judge_answer`` for each of ``answers``, unless ``blocked(ref)`` says why it must wait. What is
-    dropped leaves the pending list. Returns ({ref: (verdict, why, entries)}, the slots left)."""
+    dropped leaves the pending list. Returns {ref: (verdict, why, entries)}."""
     found = {}
     for ref, entries in sorted(answers.items()):
         why = blocked(ref)
         try:
             verdict = ("wait", f"waits: {why}", []) if why else judge_answer(
-                args, board, assigned.get(ref), entries, free, now)
+                args, board, assigned.get(ref), entries, slots, now)
         except ApiError as e:
             log(f"{ref}: could not read the issue of an answer; the next pass tries again: {e}")
             continue
         found[ref] = verdict
-        free -= verdict[0] == "wake"
+        if verdict[0] == "wake":
+            slots.take(ref)
         if verdict[0] == "drop" and not dry:
             drop_pending(args, issues[ref], lambda entry: entry in entries)
             log(f"{ref}: an answer without a claim is left alone: {verdict[1]}")
-    return found, free
+    return found
 
 
 def act_on_answer(args, board, issue, status, entries):
@@ -1379,7 +1386,7 @@ def look_at_stopped(args, board, issue, mark, seen, now):
     return Stop("tell" if mark.get("stage") else "wake", None, mark)
 
 
-def judge_stopped(args, board, issue, info, mark, seen, free, now):
+def judge_stopped(args, board, issue, info, mark, seen, slots, now):
     """What to do about the quiet session of ``issue``. The board is asked only once the wait is over, and
     not again on an unchanged issue where a person was told, or whose wake waits for a slot."""
     until = mark["quiet"] + STOPPED_WAIT
@@ -1388,29 +1395,30 @@ def judge_stopped(args, board, issue, info, mark, seen, free, now):
     if "looked" in mark and mark["looked"] == info.get("updated_at"):
         if mark.get("stage") == TOLD:
             return Stop(None, TOLD, mark)
-        if not mark.get("stage") and not free:
+        if not mark.get("stage") and slots.held_by(issue.ref):
             return Stop(None, WAITS_FOR_SLOT, mark)
     try:
         stop = look_at_stopped(args, board, issue, mark, seen, now)
     except ApiError as e:
         log(f"{issue.ref}: could not read whether it stopped half way; the next pass tries again: {e}")
         return Stop(None, "cannot read the issue", mark)
-    if stop.act == "wake" and not free:
+    if stop.act == "wake" and slots.held_by(issue.ref):
         return Stop(None, WAITS_FOR_SLOT, {**stop.mark, "looked": info.get("updated_at")})
     return stop
 
 
-def judge_all_stopped(args, board, issues, claimed, quiet, seen, free, dry, now):
-    """``judge_stopped`` for each of ``quiet``. Returns ({ref: Stop}, the slots left)."""
+def judge_all_stopped(args, board, issues, claimed, quiet, seen, slots, dry, now):
+    """``judge_stopped`` for each of ``quiet``. Returns {ref: Stop}."""
     stops = {}
     for ref, mark in quiet.items():
-        stop = stops[ref] = judge_stopped(args, board, issues[ref], claimed[ref], mark, seen, free, now)
-        free -= stop.act == "wake"
+        stop = stops[ref] = judge_stopped(args, board, issues[ref], claimed[ref], mark, seen, slots, now)
+        if stop.act == "wake":
+            slots.take(ref)
         if stop.mark != mark and not dry:
             write_stopped(args, issues[ref], stop.mark)
             if stop.mark.get("asks") not in (None, mark.get("asks")):
                 log(f"{ref}: quiet in progress, and its session asked something on {stop.mark['asks']}: left alone")
-    return stops, free
+    return stops
 
 
 def wake_stopped(args, board, issue, mark, seen):
@@ -2211,19 +2219,64 @@ def stopped_text(stop):
     return "stopped half way: " + ("would wake it" if stop.act else stop.why)
 
 
-def share_slots(refs, free, needs_none):
-    """Which of ``refs`` run now, in their order, with ``free`` slots: (those that run, those queued
-    for a slot, the slots left). One for which ``needs_none`` is true runs without taking one."""
+Limit = namedtuple("Limit", "name size")
+
+
+class Slots:
+    """The slots of one pass. A turn that takes one needs it free in the limit of all projects together
+    and in that of its own project: `<slug>/<PROJECT>`, because two workspaces may both have a ZIR."""
+
+    def __init__(self, args, busy):
+        self.total, self.per_project = args.max_running, args.max_per_project
+        self.taken = Counter(project_key(ref) for ref in busy)
+
+    def take(self, ref):
+        self.taken[project_key(ref)] += 1
+
+    def held_by(self, ref):
+        """The limit that keeps ``ref`` from a slot, or None. The one of its project when both do. Slots
+        are only taken during a pass, so for one that did not get a slot this stays the same."""
+        project = project_key(ref)
+        if self.per_project and self.taken[project] >= self.per_project:
+            return Limit(f"{project} project limit", self.per_project)
+        if sum(self.taken.values()) >= self.total:
+            return Limit("global limit" if self.per_project else "limit", self.total)
+        return None
+
+    def note(self, ref):
+        """Which limit holds ``ref``, for `status`. Nothing when there is only one limit."""
+        return f" ({self.held_by(ref).name})" if self.per_project else ""
+
+
+def share_slots(refs, slots, needs_none=lambda ref: False):
+    """Which of ``refs`` run now, in their order: (those that run, those queued for a slot). One whose
+    project is full leaves the slot to the next. One for which ``needs_none`` is true takes none."""
     run, queued = [], []
     for ref in refs:
         if needs_none(ref):
             run.append(ref)
-        elif free > 0:
-            run.append(ref)
-            free -= 1
-        else:
+        elif slots.held_by(ref):
             queued.append(ref)
-    return run, queued, free
+        else:
+            run.append(ref)
+            slots.take(ref)
+    return run, queued
+
+
+def per_project_text(before, limit):
+    """`at most 1 per project` with ``before`` in front, or nothing without that limit."""
+    return f"{before}at most {limit} per project" if limit else ""
+
+
+def log_queued(args, slots, queued):
+    """One line for each limit that holds some of ``queued`` ([(words, ref)]), when that changed."""
+    held = {}
+    for words, ref in sorted(queued):
+        held.setdefault(slots.held_by(ref), []).append(words)
+    if held != getattr(args, "_queued", {}):
+        for limit, waits in held.items():
+            log(f"waiting for a free slot ({limit.name} {limit.size}): {', '.join(waits)}")
+    args._queued = held
 
 
 def pass_alone(args, board, harness):
@@ -2235,7 +2288,8 @@ def pass_alone(args, board, harness):
 
 def one_pass(args, board, harness, dry=False):
     """Run again the turns that hit a usage limit, wake idle sessions that got events, then start new
-    issues, within --max-running live sessions. Wake-ups go first: a person is waiting on those.
+    issues, within --max-running live sessions, and --max-per-project of each project. Wake-ups go first:
+    a person is waiting on those.
     While the profile waits on a usage limit, none of that happens."""
     reap()
     now = time.time()
@@ -2291,17 +2345,16 @@ def one_pass(args, board, harness, dry=False):
     failed = settle_failed(args, board, first, live, dry, now)
     waiting = [ref for ref in waiting if ref not in retries and ref not in failed]  # a saved turn runs first
     waiting.sort(key=asking)  # one that cannot start leaves its slot to the next
-    free = 0 if hold else max(0, args.max_running - len(busy))
+    slots = Slots(args, busy)
     # A saved turn that held a claim takes a slot like a wake; one that only answers a mention takes none.
     ready = sorted(k for k, (_, state) in retries.items() if state == "ready" and k not in live and not asking(k))
-    again, queued_again, free = share_slots([] if hold else ready, free,
-                                            lambda ref: ref in busy or not (
-                                                retries[ref][0].get("claimed") or retries[ref][0].get("answer")))
+    again, queued_again = share_slots([] if hold else ready, slots, lambda ref: ref in busy or not (
+        retries[ref][0].get("claimed") or retries[ref][0].get("answer")))
     # A session is woken unless its own zk-auto run is still on a turn (then the events wait for it).
     # One that only watches workers already holds a slot; the gateway queues the prompt if a turn runs.
     to_wake = [k for k in sorted(claimed) if k in pending and k not in live and not asking(k) and k not in retries
                and k not in lapsed]  # it would be told it holds the claim: its events wait
-    woken, queued_wakes, free = share_slots([] if hold else to_wake, free, lambda ref: ref in busy)
+    woken, queued_wakes = share_slots([] if hold else to_wake, slots, lambda ref: ref in busy)
 
     def turn_waits(ref, starts):
         """Why a turn that acts on a mention or an answer cannot start yet, or None. ``starts``: the
@@ -2319,42 +2372,52 @@ def one_pass(args, board, harness, dry=False):
                 and not any(ref in due for due in (pending, retries, failed, lapsed)))
 
     mine = {issue_ref(i["workspace"], i["key"]): i for i in assigned}
-    verdicts, free = judge_answers(args, board, issues, mine, answers, answer_waits, free, dry, now)
+    verdicts = judge_answers(args, board, issues, mine, answers, answer_waits, slots, dry, now)
     quiet = quiet_sessions(args, issues, claimed, live, idle, seen, dry, now)
-    stops, free = judge_all_stopped(args, board, issues, claimed, quiet, seen, free, dry, now)
+    stops = judge_all_stopped(args, board, issues, claimed, quiet, seen, slots, dry, now)
     to_act = [ref for ref, (verdict, _, _) in verdicts.items() if verdict == "wake"]
     to_resume = [ref for ref, stop in stops.items() if stop.act == "wake"]
-    # A mention is answered outside the slot limit, but never beside a live turn of that issue, and
+    starts, queued_starts = share_slots([] if hold else waiting, slots)
+    # A mention is answered outside the slot limits, but never beside a live turn of that issue, and
     # never on an issue that starts now (its pending mention then goes out as a wake).
-    starting = {ref for ref in waiting[:free] if ref not in live}
+    starting = {ref for ref in starts if ref not in live}
     to_answer = [k for k in sorted(mentions) if not turn_waits(k, starting)]
     if not harness.parallel_safe:  # one shared folder: a mention answer waits until nothing else runs
         to_answer = to_answer[:1] if not (live or busy or starting or woken or again or to_act or to_resume) else []
+
+    def queued(ref):
+        return f"queued ({slots.held_by(ref).name})"
+
+    def with_limit(ref, text):
+        """``text``, and which limit holds ``ref`` when it says that it waits for a slot."""
+        return text + slots.note(ref) if text.endswith(WAITS_FOR_SLOT) else text
+
     if dry:
         print(f"board {board.url} · project {args.project or 'all'} · "
-              f"busy {len(busy)}/{args.max_running} · zk-auto claims {len(claimed)}")
+              f"busy {len(busy)}/{args.max_running}{per_project_text(' · ', args.max_per_project)} · "
+              f"zk-auto claims {len(claimed)}")
         print_limits(args, limit if hold else None, now)
         for ref, (retry, state) in sorted(retries.items()):
             blocked = f"waits: {asks}" if asking(ref) else "waits: its zk-auto turn runs"
             print(f"  retry {ref}: " + retry_text(
-                retry, state, hold, ref in again, "queued (limit)" if ref in queued_again else blocked))
+                retry, state, hold, ref in again, queued(ref) if ref in queued_again else blocked))
             if instead(ref):
                 print(f"    {instead(ref)}")
         for ref, why in sorted(dropped.items()):
             print(f"  would drop retry {ref}: {why}")
         for ref in sorted(claimed):
             state = ("working" if ref in live else f"waits: {asks}" if asking(ref)
-                     else "watching its workers" if ref in watch else stopped_text(stops.get(ref)))
+                     else "watching its workers" if ref in watch else with_limit(ref, stopped_text(stops.get(ref))))
             events = f", {len(pending[ref])} event(s) pending" if ref in pending else ""
             print_issue(state + events, ref, claimed[ref])
         held_back = [ref for ref in queue if ref in failed and ref not in retries]
         for ref in held_back:
             print_issue(f"held: failed, next try after {clock(failed[ref]['until'], now)}", ref, queue[ref])
             print(f"  {'':<40} last failure: {failed[ref].get('reason')}")
-        for n, ref in enumerate(waiting):
+        for ref in waiting:
             place = (issues[ref].workspace, project_key(issues[ref].key))
-            print_issue(f"waits: {asks}" if asking(ref) else "would start" if n < free
-                        else "held (usage limit)" if hold else "queued (limit)", ref, queue[ref])
+            print_issue(f"waits: {asks}" if asking(ref) else "would start" if ref in starts
+                        else "held (usage limit)" if hold else queued(ref), ref, queue[ref])
             print(f"  {'':<40} {describe_target(harness, place, names)}")
             route = {}
             if args.router:
@@ -2364,7 +2427,8 @@ def one_pass(args, board, harness, dry=False):
             if note:
                 print(f"  {'':<40} {note}")
         for ref in to_wake:
-            print_wake("would wake" if ref in woken else "held wake (usage limit)" if hold else "queued wake",
+            print_wake("would wake" if ref in woken else "held wake (usage limit)" if hold
+                       else "queued wake" + slots.note(ref),
                        ref, instead(ref), pending[ref])
         for ref in sorted(mentions):
             if ref in to_answer:
@@ -2375,7 +2439,8 @@ def one_pass(args, board, harness, dry=False):
             if instead(ref):
                 print(f"    {instead(ref)}")
         for ref, (verdict, why, _) in verdicts.items():
-            print(f"  an answer without a claim {ref} (by {authors(answers[ref])}): {ANSWER_TEXT[verdict]}{why or ''}")
+            print(f"  an answer without a claim {ref} (by {authors(answers[ref])}): "
+                  + with_limit(ref, ANSWER_TEXT[verdict] + (why or "")))
         for ref in to_act + to_resume:
             if instead(ref):
                 print(f"    {ref} {instead(ref)}")
@@ -2393,19 +2458,17 @@ def one_pass(args, board, harness, dry=False):
     started += sum(act_on_answer(args, board, issues[ref], mine[ref]["status"], verdicts[ref][2]) for ref in to_act)
     started += act_on_stopped(args, board, issues, claimed, stops, seen)
     forget_stopped(args, claimed, live | set(to_act), first, now)
-    for ref in waiting[:free]:
+    for ref in starts:
         if ref in starting and not asking(ref):  # else a turn that answers a mention still runs there
             started += start(args, board, issues[ref], queue[ref], names)
     for ref in to_answer:
         started += answer_mention(args, board, issues[ref], mentions[ref])
     archive_done(args, board, harness, sessions, live | {*again, *woken, *to_answer, *to_act})  # just started
     queued_wakes += [ref for ref, stop in stops.items() if stop.why == WAITS_FOR_SLOT]
-    queued = [] if hold else sorted([f"wake {k}" for k in queued_wakes] + [f"retry {k}" for k in queued_again]
-                                    + [f"answer {k}" for k, v in verdicts.items() if v[1] == WAITS_FOR_SLOT]
-                                    + [ref for ref in waiting[free:] if not asking(ref)])
-    if queued and queued != getattr(args, "_queued", None):
-        log(f"waiting for a free slot (limit {args.max_running}): {', '.join(queued)}")
-    args._queued = queued
+    log_queued(args, slots, [(f"wake {ref}", ref) for ref in queued_wakes]
+               + [(f"retry {ref}", ref) for ref in queued_again]
+               + [(f"answer {ref}", ref) for ref, verdict in verdicts.items() if verdict[1] == WAITS_FOR_SLOT]
+               + [(ref, ref) for ref in queued_starts if not asking(ref)])
     return started
 
 
@@ -2447,6 +2510,41 @@ def describe_target(harness, place, names):
 
 
 # ---- install ---------------------------------------------------------------
+
+def given_limits(args):
+    """The limits on the command line, by the name of their option."""
+    return {name: value for name in LIMITS if (value := getattr(args, name)) is not None}
+
+
+def limits_in_force(args, home):
+    """The two limits: a flag beats what `install` wrote in ``home``, and that beats the default."""
+    path, saved = home / LIMITS_FILE, {}
+    if path.exists():
+        saved = read_json(path, None)
+        if (not isinstance(saved, dict) or any(name not in LIMITS or type(n) is not int for name, n in saved.items())
+                or saved.get("max_per_project", 1) < 1):
+            raise HarnessError(f"{path} does not hold the limits as `install` writes them, for example "
+                               '{"max_running": 4, "max_per_project": 1}: run `install` again with the limits you '
+                               "want, or remove the file")
+    return {"max_running": DEFAULT_MAX_RUNNING, "max_per_project": None, **saved, **given_limits(args)}
+
+
+def save_limits(args, harness):
+    """Keep the limits given to `install`, and nothing of an earlier one. A file, not a variable of the
+    service: `status` run by hand must show the limits that the service has."""
+    path, given = harness.home / LIMITS_FILE, given_limits(args)
+    if given:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, given)
+        print(f"wrote {path}")
+    else:
+        path.unlink(missing_ok=True)
+    limits = limits_in_force(args, harness.home)
+    n, more = limits["max_running"], per_project_text(", ", limits["max_per_project"])
+    if not harness.parallel_safe:
+        n, more = min(n, 1), f" ({harness.name} runs one at a time)"
+    print(f"limits: at most {n} session{'s' * (n != 1)} at once{more}")
+
 
 def config_dir():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -2696,10 +2794,12 @@ def uninstall_agent(args):
 def foreground_hint(args):
     extra = "".join(f" {flag} {shlex.quote(command)}" for flag, command in (
         ("--harness", args.harness), ("--harness-cmd", args.harness_cmd), ("--router", args.router)) if command)
+    extra += "".join(f" --{name.replace('_', '-')} {limit}" for name, limit in given_limits(args).items())
     script = os.path.abspath(__file__)
     if on_a_mac():  # the folder of iCloud Drive has a space in its name
         script = shlex.quote(script)
-    return f"{script} watch --profile {args.profile}{extra}"
+    return (f"{script} watch --profile {args.profile}{extra}\n"
+            "Stop one that runs already first: it keeps the code and the limits it started with.")
 
 
 def dropin_path(profile, name):
@@ -2778,6 +2878,7 @@ def check_profile(args):
 
 def install(args):
     harness = check_profile(args)
+    save_limits(args, harness)
     unreadable = unreadable_by_a_service(harness.folders) if on_a_mac() else []
     if unreadable:
         return refuse_agent(args, unreadable)
@@ -2801,7 +2902,9 @@ def install_unit(args):
     set_dropin(args.profile, ROUTER_DROPIN, ROUTER_ENV, args.router, "router",
                "new sessions use the profile's model")
     unit = f"zk-auto@{args.profile}.service"
-    for step in (("daemon-reload",), ("enable", "--now", unit)):
+    # `enable --now` leaves a watcher that runs as it is, on the old code and options. The restart does not
+    # end the sessions: KillMode=process.
+    for step in (("daemon-reload",), ("enable", unit), ("restart", unit)):
         run = systemctl(*step)
         if run.returncode != 0:
             raise HarnessError(f"`systemctl --user {' '.join(step)}` exited {run.returncode}: {run.stderr.strip()[:200]}")
@@ -2838,6 +2941,14 @@ def uninstall(args):
 
 # ---- entry -----------------------------------------------------------------
 
+def project_limit(text):
+    """The value of --max-per-project."""
+    if not re.fullmatch(r"0*[1-9][0-9]*", text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a limit: write 1 or more, for example 1 for one session "
+                                         "at a time in each project. For no limit per project, leave the option out")
+    return int(text)
+
+
 def parse(argv):
     p = argparse.ArgumentParser(prog="zk-auto", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -2854,8 +2965,13 @@ def parse(argv):
         add("--project", default=None, help="only this Zirkular project key (default: every project the agent sees)")
         add("--status", action="append", choices=["backlog", "todo", "in_progress", "waiting", "in_review"], default=None,
             help="status to pick up; repeat for several (default: todo)")
-        add("--max-running", type=int, default=2,
-            help="most live sessions at once; idle sessions do not count (default 2)")
+        add("--max-running", type=int, default=None,
+            help="most live sessions at once, all projects together; idle sessions do not count (default: what "
+                 f"`install` was given, else {DEFAULT_MAX_RUNNING}). "
+                 "Raise it to work on more things at once")
+        add("--max-per-project", type=project_limit, default=None,
+            help="most live sessions at once in each project, inside --max-running. Only so that one project "
+                 "does not take every slot: it never makes more run (default: what `install` was given, else no limit)")
         add("--interval", type=int, default=120, help="watch: seconds between passes (default 120)")
         add("--label", default="zk-auto", help="claim label that marks zk-auto sessions")
         add("--model", default=None, help="model for new sessions (default: the profile's)")
@@ -2916,9 +3032,11 @@ def run_command(args):
         harness = Harness(args.profile, args.harness_cmd, args.harness)
         harness.describe()
         args.claim_prefix, args.background_wakes = harness.claim_prefix, harness.background_wakes
-        if not harness.parallel_safe and args.max_running > 1 and args.command != "_run":
-            log(f"{harness.name} runs one session at a time: --max-running {args.max_running} becomes 1")
-            args.max_running = 1
+        if args.command != "_run":
+            vars(args).update(limits_in_force(args, harness.home))
+            if not harness.parallel_safe and args.max_running > 1:
+                log(f"{harness.name} runs one session at a time: --max-running {args.max_running} becomes 1")
+                args.max_running = 1
         url = args.url or read_setting(URL_VAR, harness.env_file)
         token = read_setting(args.token_var, harness.env_file)
         if not url:
@@ -2939,7 +3057,8 @@ def run_command(args):
         else:
             signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
             log(f"watching {board.url} project {args.project or 'all'} every {args.interval}s "
-                f"(statuses {','.join(args.status)}, limit {args.max_running}, profile {args.profile})")
+                f"(statuses {','.join(args.status)}, limit {args.max_running}"
+                f"{per_project_text(', ', args.max_per_project)}, profile {args.profile})")
             while True:
                 try:
                     pass_alone(args, board, harness)

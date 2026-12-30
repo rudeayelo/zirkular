@@ -2501,7 +2501,9 @@ class InstallTests(ZkAutoCase):
         self.assertIn("Restart=on-failure", unit)
         self.assertIn(f"{ZK_AUTO} watch --profile %i", unit)
         self.assertNotIn(TOKEN, unit)
-        self.assertIn(["--user", "enable", "--now", f"zk-auto@{PROFILE}.service"], self.systemctl_calls())
+        unit = f"zk-auto@{PROFILE}.service"  # a restart, because `enable --now` leaves one that runs as it is
+        self.assertEqual(self.systemctl_calls()[-3:],
+                         [["--user", "daemon-reload"], ["--user", "enable", unit], ["--user", "restart", unit]])
         self.assertIn(f"journalctl --user -u zk-auto@{PROFILE}.service -f", run.stdout)
         self.assertNotIn(TOKEN, run.stdout + run.stderr)
 
@@ -4654,6 +4656,214 @@ def turn(call, sid):
         self.assertIn(f"{name}: would wake it", self.status())
         self.board.add_event("ZIR-1", "comment.created", actor=ME, body="Read it")
         self.assertIn(f"{name}: left alone: ", self.status())
+
+
+class ProjectLimitTests(NobodyWaitsCase):
+    """`--max-per-project`: no project takes every slot. The limit of all projects together still holds."""
+
+    FOUR = ("--max-running", "4", "--max-per-project", "1")
+
+    def claimed(self):
+        """The issues zk-auto started. The claims of ``held_issue`` have a name without a workspace."""
+        return [c["path"].split("/")[3] for c in self.first_claims() if "/" in c["body"]["session"]]
+
+    def test_a_full_project_waits_and_its_slot_goes_to_the_next_issue_of_another(self):
+        for rank, key in enumerate(("ZIR-1", "ZIR-2", "BLD-1", "BLD-2")):
+            self.board.add_issue(key, rank=f"a{rank}")
+        said = self.status(*self.FOUR)
+        self.assertIn("busy 0/4 · at most 1 per project", said)
+        self.assertRegex(said, rf"would start +{named('ZIR-1')} ")
+        self.assertRegex(said, rf"queued \(zirkular/ZIR project limit\) +{named('ZIR-2')} ")
+        self.assertRegex(said, rf"would start +{named('BLD-1')} ")
+        run = self.once(*self.FOUR)
+        self.assertEqual(self.claimed(), ["ZIR-1", "BLD-1"])
+        self.assertIn(f"waiting for a free slot (zirkular/ZIR project limit 1): {named('ZIR-2')}\n", run.stdout)
+        self.assertIn(f"waiting for a free slot (zirkular/BLD project limit 1): {named('BLD-2')}\n", run.stdout)
+
+    def test_the_same_key_in_two_workspaces_is_two_projects(self):
+        self.board.workspaces = [FIRST, "home"]
+        self.board.projects = [{"key": "ZIR", "name": "Zirkular", "workspace": slug} for slug in (FIRST, "home")]
+        for ref in ("zirkular/ZIR-1", "zirkular/ZIR-2", "home/ZIR-1"):
+            self.board.add_issue(ref)
+        run = self.once(*self.FOUR)
+        self.assertEqual({(c["workspace"], c["path"].split("/")[3]) for c in self.first_claims()},
+                         {(FIRST, "ZIR-1"), ("home", "ZIR-1")})
+        self.assertIn("(zirkular/ZIR project limit 1): zirkular/ZIR-2\n", run.stdout)
+
+    def test_both_limits_hold_and_status_and_the_log_name_the_one_that_does(self):
+        self.held_issue("ZIR-1", background=True)  # takes a slot, in its project too
+        for rank, key in enumerate(("BLD-1", "BLD-2", "ZIR-2", "OPS-1")):
+            self.board.add_issue(key, rank=f"a{rank}")
+        two = ("--max-running", "2", "--max-per-project", "1")
+        run = self.once(*two)
+        self.assertEqual(self.claimed(), ["BLD-1"])
+        # BLD and all projects together are full for BLD-2: the limit of its project is the one it is told.
+        for line in (f"(zirkular/BLD project limit 1): {named('BLD-2')}\n",
+                     f"(zirkular/ZIR project limit 1): {named('ZIR-2')}\n", f"(global limit 2): {named('OPS-1')}\n"):
+            self.assertIn("waiting for a free slot " + line, run.stdout)
+        self.settle(run)
+        self.toy_session(named("BLD-1"), background=True, started=time.time() + 60)  # the newest counts
+        said = self.status(*two)
+        self.assertIn("busy 2/2 · at most 1 per project", said)
+        self.assertRegex(said, rf"queued \(global limit\) +{named('OPS-1')} ")
+        self.assertRegex(said, rf"queued \(zirkular/BLD project limit\) +{named('BLD-2')} ")
+
+    def test_wakes_answers_and_sessions_that_stopped_wait_for_their_project(self):
+        self.held_issue("ZIR-9", background=True)
+        self.held_issue("ZIR-1")
+        self.once()  # the first pass only records the end of the feed
+        self.board.add_event("ZIR-1", "comment.created", body="Use the second quote")
+        self.board.add_issue("ZIR-2", status="in_progress")
+        self.board.ask("ZIR-2", "r_1")
+        self.board.answer("ZIR-2", "r_1")
+        self.held_issue("ZIR-3")
+        self.board.issues["ZIR-3"]["claim"]["expires_at"] = (time.time() + 80000) * 1000
+        (self.state_dir / "ZIR-3").mkdir(parents=True)
+        (self.state_dir / "ZIR-3" / "stopped.json").write_text(json.dumps(
+            {"workspace": FIRST, "ended": time.time() - 900, "quiet": None}))
+        self.assertEqual(self.once(*self.FOUR).pids, [])
+        self.five_minutes()
+        self.shift(self.state_dir / "ZIR-3" / "stopped.json", "quiet")
+        run = self.once(*self.FOUR)
+        self.assertEqual(run.pids, [])
+        self.assertIn(f"(zirkular/ZIR project limit 1): answer {named('ZIR-2')}, wake {named('ZIR-1')}, "
+                      f"wake {named('ZIR-3')}\n", run.stdout)
+        said = self.status(*self.FOUR)
+        held = "(zirkular/ZIR project limit)"
+        self.assertIn(f"queued wake {held} {named('ZIR-1')}:", said)
+        self.assertIn(f"an answer without a claim {named('ZIR-2')} (by Alex): waits for a free slot {held}", said)
+        self.assertIn(f"stopped half way: waits for a free slot {held}", said)
+        self.assertEqual(len(self.once("--max-running", "4").pids), 3)  # the project's limit alone held them
+
+    def test_a_saved_turn_waits_for_its_project_and_goes_before_a_wake_and_a_start(self):
+        self.adapter("""
+def turn(call, sid):
+    return {"outcome": "usage_limit"}
+""")
+        self.once()
+        self.board.add_issue("ZIR-1")
+        self.settle(self.once())
+        self.adapter()
+        self.shift(self.state_dir / "limit.json", "until", 3600)
+        self.held_issue("ZIR-9", background=True)
+        self.board.add_issue("BLD-1")
+        run = self.settle(self.once(*self.FOUR))
+        self.assertEqual(self.claimed(), ["ZIR-1", "BLD-1"])  # the saved turn does not hold another project
+        self.assertIn(f"(zirkular/ZIR project limit 1): retry {named('ZIR-1')}\n", run.stdout)
+        self.assertIn(f"retry {named('ZIR-1')}: queued (zirkular/ZIR project limit)", self.status(*self.FOUR))
+        self.held_issue("ZIR-9")  # its background work ended, and somebody writes there
+        self.board.add_event("ZIR-9", "comment.created", body="Hi")
+        self.board.add_issue("ZIR-2")
+        self.assertEqual(len(self.settle(self.once(*self.FOUR)).pids), 1)
+        self.assertEqual(self.calls("run")[-1]["key"], "ZIR-1")
+        self.assertEqual(len(self.settle(self.once(*self.FOUR)).pids), 1)
+        self.assertEqual(self.calls("run")[-1]["key"], "ZIR-9")
+
+    def test_a_mention_stays_outside_both_limits(self):
+        self.once()
+        self.held_issue("ZIR-9", background=True)  # the only slot, of its project and of all together
+        self.board.add_issue("ZIR-1", status="in_progress")
+        self.board.add_event("ZIR-1", "comment.created", id="c_1", body="@m_agent a question", mentions=[ME])
+        self.settle(self.once("--max-running", "1", "--max-per-project", "1"))
+        self.assertEqual([c["key"] for c in self.calls("run")], ["ZIR-1"])
+
+    def test_status_says_that_an_issue_in_todo_waits_for_its_project_while_a_mention_turn_runs_on_it(self):
+        self.held_issue("ZIR-9", background=True)
+        self.board.add_issue("ZIR-1")
+        self.live_run("ZIR-1")  # it answers a mention: there is no claim
+        self.assertRegex(self.status(*self.FOUR), rf"queued \(zirkular/ZIR project limit\) +{named('ZIR-1')} ")
+
+    def test_on_a_serial_harness_nothing_starts_beside_a_mention_turn_on_an_issue_in_todo(self):
+        self.adapter("_describe = describe\n\n\ndef describe(call):\n"
+                     "    return {**_describe(call), 'parallel_safe': False}\n")
+        self.board.add_issue("ZIR-1")
+        self.board.add_issue("BLD-1", rank="b")
+        self.live_run("ZIR-1")
+        self.assertEqual(self.once(*self.FOUR).pids, [])
+
+    def test_a_limit_below_one_says_what_to_write(self):
+        run = self.zk("install", "--profile", PROFILE, "--max-per-project", "0")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("write 1 or more", run.stderr)
+
+
+class LimitsFileTests(AdapterCase):
+    """`install` keeps the limits for the service, and for who runs `status` by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.limits = self.home / "zk-auto-limits.json"
+
+    def install(self, *extra):
+        run = self.zk("install", "--profile", PROFILE, "--harness-cmd", str(self.cmd), *extra)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def busy(self, *extra):
+        run = self.zk("status", "--profile", PROFILE, *extra)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return re.search(r"busy (.*) · zk-auto claims", run.stdout).group(1)
+
+    def test_every_command_reads_what_install_was_given_and_a_flag_beats_it(self):
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform):
+                self.platform = platform
+                self.assertIn("limits: at most 4 sessions at once, at most 1 per project",
+                              self.install("--max-running", "4", "--max-per-project", "1"))
+                self.assertEqual(self.busy(), "0/4 · at most 1 per project")
+                self.assertEqual(self.busy("--max-running", "3"), "0/3 · at most 1 per project")
+                self.assertEqual(self.busy("--max-per-project", "2"), "0/4 · at most 2 per project")
+                self.assertIn("limits: at most 2 sessions at once, at most 3 per project",
+                              self.install("--max-per-project", "3"))  # exactly what it was given
+                self.assertEqual(self.busy(), "0/2 · at most 3 per project")
+                self.assertRegex(self.install(), r"limits: at most 2 sessions at once\n")
+                self.assertFalse(self.limits.exists())
+                self.assertEqual(self.busy(), "0/2")
+
+    def test_a_pass_keeps_to_the_limits_of_install(self):
+        self.install("--max-running", "4", "--max-per-project", "1")
+        for key in ("ZIR-1", "ZIR-2", "BLD-1"):
+            self.board.add_issue(key)
+        self.once()
+        self.assertTrue(wait_for(lambda: all(map(ended, self.spawned))), "a turn still runs")
+        self.assertEqual({c["key"] for c in self.calls("run")}, {"ZIR-1", "BLD-1"})
+
+    def test_the_watcher_says_its_limits_when_it_starts(self):
+        self.install("--max-running", "4", "--max-per-project", "1")
+        said = self.root / "watch.log"
+        with said.open("w") as out:
+            self.sleepers.append(subprocess.Popen([sys.executable, str(ZK_AUTO), "watch", "--profile", PROFILE],
+                                                  env=self.env, stdout=out, stderr=subprocess.STDOUT))
+        self.assertTrue(wait_for(lambda: "\n" in said.read_text(), timeout=20), "the watcher says nothing")
+        self.assertIn("limit 4, at most 1 per project, profile", said.read_text())
+
+    def test_the_foreground_command_carries_them_and_status_shows_them(self):
+        for platform, service in (("linux", "systemctl"), ("darwin", "launchctl")):
+            with self.subTest(platform):
+                self.platform = platform
+                (self.bin / service).unlink()
+                said = self.install("--max-running", "4", "--max-per-project", "1")
+                self.assertIn(f"watch --profile {PROFILE} --harness-cmd {self.cmd} --max-running 4 --max-per-project 1\n",
+                              said)
+                self.assertEqual(self.busy(), "0/4 · at most 1 per project")
+                self.assertNotIn("--max-", self.install())
+                self.assertEqual(self.busy(), "0/2")
+
+    def test_install_says_when_the_harness_runs_one_session_whatever_the_limit(self):
+        self.adapter("_describe = describe\n\n\ndef describe(call):\n"
+                     "    return {**_describe(call), 'parallel_safe': False}\n")
+        self.assertIn("limits: at most 1 session at once (Toy runs one at a time)",
+                      self.install("--max-running", "4", "--max-per-project", "1"))
+        self.assertIn("limits: at most 0 sessions at once (Toy runs one at a time)", self.install("--max-running", "0"))
+        self.assertEqual(self.busy(), "0/0")
+
+    def test_a_file_that_was_broken_by_hand_says_how_to_repair_it(self):
+        self.install("--max-running", "4")
+        self.limits.write_text('{"max_running": "4"}')
+        run = self.zk("status", "--profile", PROFILE)
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertIn(str(self.limits), run.stderr)
+        self.assertIn("run `install` again", run.stderr)
 
 
 if __name__ == "__main__":

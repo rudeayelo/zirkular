@@ -23,7 +23,7 @@ ZIRKULAR_TOKEN=<token>
 {"projects": {"ACME": "/full/path/of/the/folder"}}
 ```
 
-They run one session at a time, because the sessions of a project share its folder. `"parallel": true` changes that.
+They run one session at a time, because the sessions of a project share its folder. `"parallel": true` changes that; with `--max-per-project 1` the work on two issues of one project still does not run together (an answer to a mention can).
 `"args": ["..."]` adds arguments to every turn. [The adapter notes](adapters/README.md) say more about each one.
 
 ### Hermes
@@ -131,7 +131,10 @@ On a host with neither `systemctl --user` nor `launchctl`, install prints the co
 Each issue is claimed first (session `hermes:SLUG/KEY`, where `SLUG` is the workspace; label `zk-auto`, 24 h; another harness has its own prefix), then a detached run starts the session titled `SLUG/KEY`. If another watcher claimed it first, it is skipped. Once the harness names its session, zk-auto renews the claim with the link to it, which the issue panel shows as an "Open" link. Later renewals omit it and the server keeps it.
 While a session waits on a person it keeps its claim and costs no slot. A comment, an answered request, a pause or a status change on that issue resumes the session with a digest. Events that arrive during a turn wait for it to end.
 A pass renews such a claim once it has less than half of its 24 h left (each renewal is an event on the issue), and takes back one that lapsed, so an answer days later still wakes the session. That holds for every issue that is in no `--status` and not Done, Canceled or in Backlog, paused ones too. In a `--status` (Todo) a lapsed claim starts the issue again. A renewal that fails is logged; if the claim had lapsed, the events wait.
-`--max-running N` (default 2) counts sessions on a turn plus sessions with a live background process that will notify them.
+`--max-running N` (default 2) counts sessions on a turn plus sessions with a live background process that will notify them, in all projects together.
+**To work on more things at once**, raise it: `zk-auto install --profile NAME --max-running 4`. Add `--max-per-project N` only so that one project does not take every slot: `--max-running 4 --max-per-project 1` is 4 in total and 1 in each project, so with one project just 1 runs. A session needs a free slot in both; while a project is full, the next issue of another one starts. `status` and the log say which limit holds an issue.
+`status` and `once` run by hand need the same `--harness` or `--harness-cmd` as `install`: without it they look at Hermes.
+`install` keeps the limits it was given in `zk-auto-limits.json` in the profile's home, for the service, `once` and `status`; a flag beats the file. Installing again without them goes back to the default. `uninstall` leaves the file.
 An issue in Done has its session archived once it is quiet.
 A session that [stopped half way](#nobody-waits) is woken once, then a person is told. An answer on an issue without a claim [reaches the agent too](#nobody-waits).
 If a turn fails, zk-auto releases the claim and waits before it starts that issue again (see [Failed turns](#failed-turns)).
@@ -144,7 +147,7 @@ Project know-how comes from the project's own folder (an `AGENTS.md`) and the ag
 
 - It starts when you log in, and again 30 seconds after a crash. It does not try again when the token or the profile is missing or wrong: correct it, then run `install` again.
 - Follow the logs with `tail -F ~/Library/Logs/zk-auto/NAME.log`. Nothing shortens that file: empty it when it gets long.
-- `--router`, `--harness` and `--harness-cmd` work as on Linux. They go into that file, with the `PATH` of the shell you ran `install` in. The token does not: it stays in the profile's `.env`.
+- `--router`, `--harness`, `--harness-cmd` and the limits work as on Linux. The first three go into that file, with the `PATH` of the shell you ran `install` in. The token does not: it stays in the profile's `.env`.
 - Run `install` again to change an option, or after an update of zk-auto. It restarts the watcher, and running sessions go on.
 - `zk-auto uninstall --profile NAME` stops the watcher and removes the file. Running sessions go on, and the log stays.
 - Run `install` while you are logged in on the Mac's own screen. Over SSH with nobody logged in there, it prints the command to run in the foreground.
@@ -171,7 +174,7 @@ A session counts as running as long as its detached `zk-auto _run` holds the loc
 
 ## Failed turns
 
-A turn fails when the harness is not logged in, the model is wrong, the folder is missing, and so on. Then zk-auto releases the claim and waits before it starts that issue again: 15, 30, 60, then every 120 min. A held issue is not claimed and takes no `--max-running` slot. Other issues are not affected.
+A turn fails when the harness is not logged in, the model is wrong, the folder is missing, and so on. Then zk-auto releases the claim and waits before it starts that issue again: 15, 30, 60, then every 120 min. A held issue is not claimed and takes no slot. Other issues are not affected.
 
 - A series of failures comments on the issue once: why, where the log is, and when the next try is. Later failures release the claim in silence; the log has a line with the attempt and the next try. If the board did not take the comment, the next failure posts it. The next try is named only when zk-auto would start the issue: it is in a `--status`, assigned to the agent and not paused.
 - A comment or a change on the issue by a person (a member with `kind: "human"`) ends the wait: a comment, a status move, an edit, an answer, a resume. The next pass tries again, also when the change arrived while the failing turn ran. It starts a new series, so a new failure comments again. What agents do, this one or another, changes nothing.
@@ -181,7 +184,7 @@ A turn fails when the harness is not logged in, the model is wrong, the folder i
 
 ## Several workspaces
 
-One watcher serves every workspace its token's member is in: one feed, one state folder, one `--max-running`. Two workspaces may both have a `ZIR-1`, so zk-auto keeps each issue with its workspace.
+One watcher serves every workspace its token's member is in: one feed, one state folder, one `--max-running`. `--max-per-project` counts `ZIR` of each workspace on its own. Two workspaces may both have a `ZIR-1`, so zk-auto keeps each issue with its workspace.
 
 - Every issue call names it (`?workspace=<slug>`), also when there is only one.
 - New claims are `hermes:<slug>/<KEY>`, and the session title and the state folder are `<slug>/<KEY>`; logs and `status` name issues the same way.
@@ -198,7 +201,7 @@ A comment by someone else that mentions the agent, or replies to one of its comm
 - This member holds it for another session (`chat:...`): left alone, one log line.
 - No claim, a stale one, or another member's: zk-auto starts the issue's session, or resumes it. It makes no claim. The session makes the claim itself only if it takes on the work, and answers even when the claim is refused (409).
 - If such a turn fails and the session holds no claim, zk-auto posts one short comment on the issue (it could not answer, the exit code, where the log is), so the person who asked knows. A turn that does hold the claim follows [Failed turns](#failed-turns).
-- These turns run outside `--max-running`. A mention that arrives during a live turn of that issue waits in `SLUG/KEY/pending.json`. If the issue is started while a mention waits, the mention goes out as a wake after that turn.
+- These turns run outside `--max-running` and `--max-per-project`. A mention that arrives during a live turn of that issue waits in `SLUG/KEY/pending.json`. If the issue is started while a mention waits, the mention goes out as a wake after that turn.
 - `status` lists `would answer mention SLUG/KEY (by Name)`. When the issue later goes to Todo for the agent, the normal start resumes the same session by title. Done archives it as before.
 
 ## Nobody waits
@@ -255,8 +258,8 @@ Give one of the two, not both.
 For a service: `zk-auto install --profile NAME --harness NAME` (or `--harness-cmd CMD`).
 It writes the drop-in `zk-auto@NAME.service.d/harness.conf`, for that profile only, with a program as an absolute path.
 Installing again without them, or `uninstall`, removes it. The variables in your shell do not count for `install`.
-A service that already runs keeps its old adapter until `systemctl --user restart zk-auto@NAME`.
-On a Mac the variable goes into the LaunchAgent of that profile, and `install` restarts the service.
+On a Mac the variable goes into the LaunchAgent of that profile.
+`install` restarts a service that already runs, so that it uses the new code and options. Running sessions go on.
 
 ### The rules of every call
 
@@ -467,7 +470,7 @@ What zk-auto does next depends on the model of the session. A model is **routed*
 
 State is in `<home>/cache/zk-auto/`, where the adapter names the home: `feed.cursor`, `first-workspace`, `limit.json` during a usage limit, `fallback.json` for routed models that hit one, the lock files `pass.lock`, `runs.lock` and `failed.lock`, and in a folder `SLUG/KEY/` per issue `run.lock`, `prompt.md`, `route.json`, `pending.json`, `retry.json`, `retry-prompt.md`, `failed.json`, `stopped.json`, `answer-turn` (its latest turn acts on an answer without a claim), `zk-auto.log`, `harness.log` (what the adapter and the harness printed).
 To try another board without touching the profile: `--url`, `--token-var NAME`, `--state-dir DIR`, `--title-prefix PREFIX`.
-Other options: `--status` (repeatable), `--interval` (120 s), `--label`, `--model`, `--router`, `--harness`, `--harness-cmd`.
+Other options: `--max-running`, `--max-per-project`, `--status` (repeatable), `--interval` (120 s), `--label`, `--model`, `--router`, `--harness`, `--harness-cmd`.
 Exit codes: 0 ok, 1 local or usage error, 3 token rejected, 4 other API error. The token is never printed or logged.
 Tests: `python3 tools/zk-auto/test_zk_auto.py` (a fake board, a fake `hermes`, a fake `systemctl` and `launchctl`; no network) and
 `python3 tools/zk-auto/test_adapters.py` (a fake of each CLI, with recorded output). CI runs both on Linux and on a Mac.
