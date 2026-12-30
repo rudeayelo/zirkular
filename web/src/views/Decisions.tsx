@@ -89,7 +89,8 @@ export function Decisions() {
   // An answer leaves the list with a short collapse; until then it stays where it was.
   const gone = leaving && !pending.some((e) => e.id === leaving) ? answered.find((e) => e.id === leaving) : undefined
   const shown = gone ? [...pending, gone] : pending
-  const selected = id ? entryFor(id, [...every.pending, ...every.answered], requests, me) : measured && !single ? pending[0] : undefined
+  const defaultEntry = useKeptEntry(pending, id, caughtUp)
+  const selected = id ? entryFor(id, [...every.pending, ...every.answered], requests, me) : measured && !single ? defaultEntry : undefined
   const selId = selected?.id
   /** A link, from a push say, to a request that sync has not delivered yet. */
   const awaited = !!id && !selected && !caughtUp
@@ -383,6 +384,24 @@ function useStepKeys(step: (dir: 1 | -1) => void, on: boolean) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [step, on])
+}
+
+/** Whether a pending entry holds the request `id`: as its row, or as a member of its group. */
+const holds = (e: InboxEntry, id?: string) => e.id === id || (e.kind === 'group' && e.requests.some((r) => r.id === id))
+
+/**
+ * The entry the detail shows when the address names none: the one it showed last, while it is still
+ * pending, else the first. A request that arrives on top takes the top row and leaves the detail as it is.
+ * Until sync has caught up it keeps nothing, so a cached list does not hold on to a request that is no longer the newest.
+ */
+function useKeptEntry(pending: InboxEntry[], addressed: string | undefined, caughtUp: boolean): InboxEntry | undefined {
+  const [kept, setKept] = useState<string>()
+  const entry = pending.find((e) => holds(e, kept)) ?? pending[0]
+  useEffect(() => {
+    const shown = addressed ?? (caughtUp ? entry?.id : undefined)
+    if (shown) setKept(shown)
+  }, [addressed, entry?.id, caughtUp])
+  return entry
 }
 
 function Short({ id }: { id: string }) {
